@@ -14,7 +14,35 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'chat_reply.dart';
 
-typedef CatalogLookup = Future<ChatCatalog?> Function(Suggestion, CancelToken);
+typedef CatalogLookup = Future<ChatCatalog?> Function(
+  CatalogQuery,
+  CancelToken,
+);
+
+final _restricted = RegExp(
+  r'付[费費]|[试試][读讀看]|VIP|[请請]先?登[录錄入]|登[錄录入][后後]|[购購][买買]本|[会會][员員][专專]享|解[锁鎖]本|preview only|sign in to read|subscribe to (read|continue)',
+  caseSensitive: false,
+);
+
+/// Keep the highest observed chapter even if that source cannot be used.
+class CatalogQuery {
+  CatalogQuery(this.reply);
+  final ChatReply reply;
+  Suggestion get book => reply.books.single;
+  int? minimumLatest;
+
+  bool accepts(ChatCatalog value) {
+    final rows = value.select(reply);
+    if (rows.isEmpty) return false;
+    if (reply.chapter == null) {
+      final number = rows.first.number;
+      final minimum = minimumLatest;
+      if (minimum != null && (number == null || number < minimum)) return false;
+      if (number != null && number > 0) minimumLatest = number;
+    }
+    return rows.every((e) => !e.locked && !_restricted.hasMatch(e.title));
+  }
+}
 
 class CatalogEntry {
   const CatalogEntry(
@@ -22,11 +50,18 @@ class CatalogEntry {
     this.url,
     this.date = '',
     this.locked = false,
+    this.pages = const [],
   });
   final String title;
   final Uri? url;
   final String date;
   final bool locked;
+  final List<Uri> pages;
+  int? get number {
+    final match = RegExp(r'^(?:第\s*)?(\d{1,6})(?!\d|\.\d)')
+        .firstMatch(title.trim());
+    return match == null ? null : int.parse(match[1]!);
+  }
 }
 
 class ChatCatalog {
@@ -40,36 +75,55 @@ class ChatCatalog {
   List<CatalogEntry> select(ChatReply reply) {
     final number = reply.chapter;
     if (number == null) return entries.take(reply.count).toList();
-    final pattern = RegExp('^(?:第\\s*)?0*$number(?![0-9]|[.]\\d)');
-    return entries
-        .where((e) => pattern.hasMatch(e.title.trim()))
-        .take(1)
-        .toList();
+    final matches = entries.where((e) => e.number == number).take(2).toList();
+    return matches.length == 1 ? matches : const [];
   }
 
   factory ChatCatalog.fromLibrary(Map<String, dynamic> data) {
-    if (data['url'] is! String || data['chapters'] is! List) {
+    final collection = data['collection'] == true;
+    if (data['free_checked'] != true ||
+        (!collection && data['url'] is! String) ||
+        data['chapters'] is! List) {
       throw const FormatException();
     }
-    final index = Uri.parse(data['url'] as String);
-    if (!_web(index)) throw const FormatException();
+    final index = collection ? null : Uri.parse(data['url'] as String);
+    if (index != null && !_web(index)) throw const FormatException();
     final entries = <CatalogEntry>[];
-    for (final row in (data['chapters'] as List).take(5000)) {
+    for (final row in (data['chapters'] as List).take(20)) {
       if (row is! Map || row['url'] is! String || row['title'] is! String) {
-        continue;
+        throw const FormatException();
       }
       final url = Uri.tryParse(row['url'] as String);
-      if (url == null) continue;
+      if (url == null) throw const FormatException();
       final title = (row['title'] as String).trim();
-      if (_web(url) &&
-          url.origin == index.origin &&
-          url != index &&
-          title.isNotEmpty) {
-        entries.add(CatalogEntry(title, url: url));
+      if (!_web(url) ||
+          (index != null && (url.origin != index.origin || url == index)) ||
+          title.isEmpty) {
+        throw const FormatException();
       }
+      final pages = <Uri>[];
+      if (collection || row.containsKey('pages')) {
+        final values = row['pages'];
+        if (values is! List || values.isEmpty || values.length > 180) {
+          throw const FormatException();
+        }
+        for (final item in values) {
+          if (item is! Map ||
+              item['page'] != pages.length + 1 ||
+              item['url'] is! String) {
+            throw const FormatException();
+          }
+          final image = Uri.parse(item['url'] as String);
+          if (!_web(image) || pages.contains(image) || image == url) {
+            throw const FormatException();
+          }
+          pages.add(image);
+        }
+      }
+      entries.add(CatalogEntry(title, url: url, pages: pages));
     }
     if (entries.isEmpty) throw const FormatException();
-    return ChatCatalog(index.host, entries, index: index);
+    return ChatCatalog(index?.host ?? '公開貼文', entries, index: index);
   }
 
   static bool _web(Uri uri) =>
@@ -126,7 +180,9 @@ ChatCatalog? comicDirectory(
     entries[path] = CatalogEntry(
       title,
       url: Uri.https(_host, path),
-      locked: item.querySelector('.ui-icon-pay') != null,
+      locked:
+          item.querySelector('.ui-icon-pay') != null ||
+          item.querySelector('.ui-icon-free') == null,
       date: date.firstMatch(link?.attributes['title'] ?? '')?.group(0) ?? '',
     );
   }
@@ -171,7 +227,8 @@ bool allowsComicLookup(String rules, Uri url) {
   return true;
 }
 
-Future<ChatCatalog?> publicComic(Suggestion book, CancelToken token) async {
+Future<ChatCatalog?> publicComic(CatalogQuery query, CancelToken token) async {
+  final book = query.book;
   if (book.kind != 'comic') return null;
   final name = UiLanguageText.toSimplified(book.title);
   if (name == '.' || name == '..' || name.contains(RegExp(r'[/\\?#]'))) {
@@ -221,11 +278,29 @@ Future<ChatCatalog?> publicComic(Suggestion book, CancelToken token) async {
   }
 }
 
+/// Preserve a known latest number while letting the server collect page URLs.
+Future<ChatCatalog?> comicProgress(
+  CatalogQuery query,
+  CancelToken token,
+) async {
+  try {
+    final catalog = await publicComic(query, token);
+    if (catalog != null) query.accepts(catalog);
+  } on Exception {
+    if (token.isCancelled) rethrow;
+  }
+  return null;
+}
+
 Uri? _parseSearch((String, String) input) => comicIndex(input.$1, input.$2);
 ChatCatalog? _parseDirectory((String, String, Uri, String) input) =>
     comicDirectory(input.$1, input.$2, input.$3, author: input.$4);
 
-Future<ChatCatalog?> sourceCatalog(Suggestion book, CancelToken token) async {
+Future<ChatCatalog?> sourceCatalog(
+  CatalogQuery query,
+  CancelToken token,
+) async {
+  final book = query.book;
   final scope = SearchScope.fromPrefs(await SharedPreferences.getInstance());
   if (token.isCancelled ||
       (await scope.getBookSources()).isEmpty ||
@@ -248,13 +323,35 @@ Future<ChatCatalog?> sourceCatalog(Suggestion book, CancelToken token) async {
   );
   var failed =
       found.sources > 0 && found.failed + found.pending >= found.sources;
-  for (final b in exact.take(3)) {
+  for (final b in exact.take(5)) {
     if (token.isCancelled) break;
     try {
       final toc = await library.catalog(b, token);
-      return ChatCatalog(b.originName ?? '已有書源', [
-        for (final c in toc.reversed) CatalogEntry(c.title, locked: c.isLocked),
+      final result = ChatCatalog(b.originName ?? '已有書源', [
+        for (final c in toc.reversed)
+          CatalogEntry(
+            c.title,
+            locked: c.isVip || _restricted.hasMatch(c.tag ?? ''),
+          ),
       ], local: b);
+      if (!query.accepts(result)) continue;
+      var readable = true;
+      for (final row in result.select(query.reply)) {
+        if (token.isCancelled) return null;
+        final chapter = await library.chapter(
+          b,
+          toc.length - result.entries.indexOf(row),
+          token,
+        );
+        if (_restricted.hasMatch(chapter.text) ||
+            (book.kind == 'comic'
+                ? !chapter.text.contains('（插圖）')
+                : chapter.text.length < 60)) {
+          readable = false;
+          break;
+        }
+      }
+      if (readable) return result;
     } on Exception {
       if (token.isCancelled) rethrow;
       failed = true;
@@ -265,35 +362,45 @@ Future<ChatCatalog?> sourceCatalog(Suggestion book, CancelToken token) async {
 }
 
 Future<ChatCatalog?> lookupCatalog(
-  Suggestion book,
+  ChatReply reply,
   CancelToken token,
   List<CatalogLookup> providers,
 ) async {
+  final query = CatalogQuery(reply);
   var failed = false;
+  ChatCatalog? partial;
   for (final lookup in providers) {
     if (token.isCancelled) return null;
     try {
       final current = CancelToken();
       final result =
           await Future.any<ChatCatalog?>([
-            lookup(book, current),
+            lookup(query, current),
             token.whenCancel.then((_) {
               current.cancel();
               return null;
             }),
           ]).timeout(
-            const Duration(seconds: 100),
+            Duration(seconds: query.book.kind == 'comic' ? 600 : 100),
             onTimeout: () {
               current.cancel();
               throw TimeoutException('目錄查詢逾時');
             },
           );
       if (token.isCancelled || current.isCancelled) return null;
-      if (result != null && result.entries.isNotEmpty) return result;
+      if (result == null || !query.accepts(result)) continue;
+      final rows = result.select(reply);
+      if (reply.chapter != null || rows.length == reply.count) return result;
+      if (partial == null ||
+          !query.accepts(partial) ||
+          partial.entries.length < rows.length) {
+        partial = result;
+      }
     } on Exception {
       failed = true;
     }
   }
+  if (partial != null && query.accepts(partial)) return partial;
   if (failed) throw const FormatException();
   return null;
 }

@@ -22,22 +22,34 @@ class PersonalLibrary {
   bool _busy = false;
   bool get connected => _api != null;
 
-  Future<ChatCatalog?> catalog(Suggestion book, CancelToken token) async {
+  Future<ChatCatalog?> catalog(CatalogQuery query, CancelToken token) async {
+    final book = query.book;
     final api = _api;
     if (api == null) return null;
     final kind = book.kind == 'comic' ? '漫畫' : '小說';
     final response = await api.post<Map<String, dynamic>>(
       '/catalog',
       cancelToken: token,
+      options: book.kind == 'comic'
+          ? Options(receiveTimeout: const Duration(minutes: 10))
+          : null,
       data: {
         'title': book.title,
         'author': book.author,
         'kind': book.kind,
-        'query': '${book.title} ${book.author} $kind 目錄',
+        'query': '${book.title} ${book.author} $kind 免費閱讀 目錄',
+        'count': query.reply.count,
+        'chapter': ?query.reply.chapter,
+        'minimum_latest': ?query.minimumLatest,
       },
     );
     if (api != _api || response.data == null) return null;
-    return ChatCatalog.fromLibrary(response.data!);
+    final result = ChatCatalog.fromLibrary(response.data!);
+    if (book.kind == 'comic' &&
+        result.entries.any((row) => row.pages.isEmpty)) {
+      throw const FormatException();
+    }
+    return result;
   }
 
   void close() {
@@ -54,7 +66,7 @@ class PersonalLibrary {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(context.ui('連線後，查目錄時也能用個人書庫搜尋。權杖只保留到這次關閉 App。')),
+          Text(context.ui('連線後，書庫會搜尋免費來源，並保存漫畫的來源及逐頁圖片連結。權杖只保留到這次關閉 App。')),
           TextField(
             autocorrect: false,
             keyboardType: TextInputType.url,

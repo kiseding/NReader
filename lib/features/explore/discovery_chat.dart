@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:night_reader/core/ai_repair/ai_chat_client.dart';
 import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
@@ -15,6 +16,7 @@ import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
+import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 
 import 'chat_catalog.dart';
 import 'chat_reply.dart';
@@ -90,8 +92,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         discoveryPrompt(libraryConnected: _library.connected),
         for (final turn in _turns.skip(
           _turns.length > 6 ? _turns.length - 6 : 0,
-        )) ...[AiMessage.user(turn.question), AiMessage.assistant(turn.raw)],
-        AiMessage.user(text),
+        )) ...[
+          AiMessage.user(discoveryText(turn.question)),
+          AiMessage.assistant(discoveryText(turn.raw)),
+        ],
+        AiMessage.user(discoveryText(text)),
       ];
       final String raw;
       if (explicit != null) {
@@ -118,11 +123,17 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (!mounted || token.isCancelled) return;
       final previous = _turns.reversed
           .take(6)
-          .map((t) => t.reply.books)
-          .where((b) => b.isNotEmpty)
+          .map((t) => t.reply)
+          .where((reply) => reply.books.isNotEmpty)
           .firstOrNull;
       final parsed = ChatReply.parse(raw);
-      final reply = explicit ?? parsed.resolve(text, previous ?? const []);
+      final reply =
+          explicit ??
+          parsed.resolve(
+            text,
+            previous?.books ?? const [],
+            lastQuery: previous?.catalog == true ? previous : null,
+          );
       ChatCatalog? catalog;
       String? notice;
       String? status;
@@ -131,30 +142,31 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         setState(() => _checking = book.title);
         try {
           catalog = await lookupCatalog(
-            book,
+            reply,
             token,
             widget.lookup != null
                 ? [widget.lookup!]
                 : [
-                    publicComic,
+                    if (_library.connected) comicProgress else publicComic,
                     if (_library.connected) _library.catalog,
-                    sourceCatalog,
+                    if (!_library.connected || book.kind != 'comic')
+                      sourceCatalog,
                   ],
           );
           if (catalog == null) {
-            status = 'missing';
+            status = reply.chapter == null ? 'missing' : 'chapter_missing';
             notice = _library.connected
-                ? '沒有找到相符的公開目錄。可核對書名或作者後再試。'
-                : '沒有找到相符的目錄。可從「更多」連上個人追更書庫，再查其他網站。';
-          } else if (catalog.select(reply).isEmpty) {
-            status = 'chapter_missing';
-            notice = '這份目錄沒有標出指定的章號。';
+                ? '暫時找不到這些章節的免費來源。'
+                : '目前找不到這些章節的免費來源。從「更多」連上個人追更書庫後，可跨網站搜尋。';
           } else {
             status = 'found';
+            if (reply.chapter == null && catalog.entries.length < reply.count) {
+              notice = '目前只找到 ${catalog.entries.length} 個可免費閱讀的章節。';
+            }
           }
         } on Exception {
           status = 'error';
-          notice = '目錄查詢失敗，暫時無法確認更新。請檢查連線後再試。';
+          notice = '暫時無法確認免費來源。請檢查連線或更新書庫伺服器後重試。';
         }
       }
       if (!mounted || token.isCancelled) return;
@@ -197,7 +209,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       context: context,
       title: book.title,
       actions: const [
-        AppSheetAction(label: '查最新目錄', value: 'catalog', icon: Icons.list_alt),
+        AppSheetAction(label: '找免費章節', value: 'catalog', icon: Icons.list_alt),
         AppSheetAction(
           label: '交給個人書庫找書並追更',
           value: 'subscribe',
@@ -209,7 +221,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     if (!mounted || action == null) return;
     if (action == 'catalog') {
       await _send(
-        context.ui('查《${book.title}》最新目錄'),
+        context.ui('找《${book.title}》最新免費章節'),
         ChatReply('', [book], catalog: true),
       );
     } else if (action == 'subscribe') {
@@ -300,7 +312,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                               context.ui(
                                 _checking == null
                                     ? '正在想適合你的書…'
-                                    : '正在查《$_checking》的目錄…',
+                                    : '正在找《$_checking》的免費章節…',
                               ),
                               false,
                             ),
@@ -431,6 +443,40 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     );
   }
 
+  Future<void> _images(CatalogEntry row) async {
+    final selected = await showAppActionSheet<int>(
+      context: context,
+      title: row.title,
+      message: '${row.url!.host} · ${row.pages.length} 頁',
+      actions: [
+        const AppSheetAction(value: -1, label: '複製整話圖片連結', icon: Icons.copy),
+        for (final (i, page) in row.pages.indexed)
+          AppSheetAction(
+            value: i,
+            label: '第 ${i + 1} 頁',
+            subtitle: page.host,
+            icon: Icons.open_in_new_rounded,
+          ),
+      ],
+    );
+    if (!mounted || selected == null) return;
+    if (selected == -1) {
+      try {
+        await Clipboard.setData(ClipboardData(text: row.pages.join('\n')));
+      } on PlatformException {
+        if (mounted) AppNotice.of(context).show('無法複製圖片連結');
+        return;
+      }
+      if (mounted) AppNotice.of(context).show('已依頁序複製圖片連結');
+      return;
+    }
+    await launchExternalUrlWithFeedback(
+      context,
+      row.pages[selected].toString(),
+      launcher: widget.launcher,
+    );
+  }
+
   List<Widget> _rows(ChatCatalog catalog, ChatReply reply) {
     final local = catalog.local;
     void openIndex() {
@@ -458,18 +504,22 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         ListTile(
           dense: true,
           title: Text(row.title),
-          subtitle: row.date.isEmpty && !row.locked
-              ? null
-              : Text(
-                  [
-                    if (row.date.isNotEmpty) row.date,
-                    if (row.locked) context.ui('付費'),
-                  ].join(' · '),
-                ),
-          trailing: row.url == null
+          subtitle: Text(
+            [
+              context.ui('免費'),
+              if (row.date.isNotEmpty) row.date,
+              if (row.pages.isNotEmpty)
+                context.ui('${row.pages.length} 頁 · 圖片連結'),
+            ].join(' · '),
+          ),
+          trailing: row.pages.isNotEmpty
+              ? const Icon(Icons.collections_outlined, size: 18)
+              : row.url == null
               ? null
               : const Icon(Icons.open_in_new_rounded, size: 18),
-          onTap: row.url == null
+          onTap: row.pages.isNotEmpty
+              ? () => _images(row)
+              : row.url == null
               ? null
               : () => launchExternalUrlWithFeedback(
                   context,
@@ -477,13 +527,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   launcher: widget.launcher,
                 ),
         ),
-      ListTile(
-        dense: true,
-        leading: const Icon(Icons.list_alt),
-        title: Text(context.ui('打開完整目錄')),
-        subtitle: Text(catalog.source),
-        onTap: openIndex,
-      ),
+      if (catalog.index != null || local != null)
+        ListTile(
+          dense: true,
+          leading: const Icon(Icons.list_alt),
+          title: Text(context.ui('打開完整目錄')),
+          subtitle: Text(catalog.source),
+          onTap: openIndex,
+        ),
     ];
   }
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/features/explore/chat_catalog.dart';
 import 'package:night_reader/features/explore/chat_reply.dart';
@@ -11,13 +12,105 @@ const book = (title: '星河', author: '', kind: 'comic');
 const search = '''<a title="星河番外" href="/Comic/comicInfo/id/42"></a>
 <a title="星河" href="/Comic/comicInfo/id/2"></a>''';
 const page = '''<h1>星河</h1><a class="works-ft-new" href="/ComicView/index/id/2/cid/71"></a>
-<span class="works-chapter-item"><a href="/ComicView/index/id/2/cid/50">9 啟程</a></span>
+<span class="works-chapter-item"><a href="/ComicView/index/id/2/cid/50">9 啟程</a><i class="ui-icon-free"></i></span>
 <span class="works-chapter-item"><a href="/ComicView/index/id/42/cid/4">別本書</a></span>
 <span class="works-chapter-item"><a href="/ComicView/index/id/2/cid/71" title="更新時間 2026-10-03">10 重逢</a><i class="ui-icon-pay"></i></span>''';
 final index = comicIndex(search, book.title)!;
 final catalog = comicDirectory(page, book.title, index)!;
+final freeCatalog = comicDirectory(
+  page.replaceAll('ui-icon-pay', 'ui-icon-free'),
+  book.title,
+  index,
+)!;
+const query = ChatReply('', [book], catalog: true, count: 1);
 
 void main() {
+  test('找書訊息只傳文字，移除圖片網址和內嵌資料', () {
+    expect(
+      discoveryText('第1話 https://cdn.example/a.jpg data:image/png;base64,ABC'),
+      '第1話 [已省略] [已省略]',
+    );
+  });
+  ChatCatalog strip({
+    int last = 2,
+    String second = 'https://cdn.example/10.png?x=3',
+  }) => ChatCatalog.fromLibrary({
+    'free_checked': true,
+    'collection': true,
+    'chapters': [
+      {
+        'title': '第10話',
+        'url': 'https://weibo.com/user/post',
+        'pages': [
+          {'page': 1, 'url': 'https://cdn.example/2.png'},
+          {'page': last, 'url': second},
+        ],
+      },
+    ],
+  });
+  test('跨站圖片清單須連續、可開啟且無重複', () {
+    expect(strip().entries.single.pages.length, 2);
+    expect(() => strip(last: 3), throwsFormatException);
+    for (final url in [
+      'javascript:test',
+      'http://cdn.example/img',
+      'https://cdn.example/2.png',
+    ]) {
+      expect(() => strip(second: url), throwsFormatException);
+    }
+    const prior = ChatReply('', [book], chapter: 10, catalog: true);
+    for (final question in ['微博也是', '我说的链接是图片链接', '贴吧和知乎也找找']) {
+      final reply = const ChatReply(
+        '好',
+        [],
+      ).resolve(question, [book], lastQuery: prior);
+      expect(reply.catalog, isTrue);
+      expect(reply.chapter, 10);
+    }
+  });
+  testWidgets('逐頁開圖和複製整話都使用圖片直連', (t) async {
+    Uri? opened;
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: DiscoveryChat(
+          ask: (_, _) async => query.catalogHistory(),
+          lookup: (_, _) async => strip(),
+          launcher: (uri) async {
+            opened = uri;
+            return true;
+          },
+        ),
+      ),
+    );
+    await t.enterText(find.byType(TextField), '帮我整理《星河》第10话图片链接');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await t.pumpAndSettle();
+    expect(find.text('打開完整目錄'), findsNothing);
+    for (final action in ['第 2 頁', '複製整話圖片連結']) {
+      await t.tap(find.text('第10話'));
+      await t.pumpAndSettle();
+      await t.tap(find.text(action));
+      await t.pumpAndSettle();
+    }
+    expect(opened.toString(), 'https://cdn.example/10.png?x=3');
+    expect(copied, 'https://cdn.example/2.png\nhttps://cdn.example/10.png?x=3');
+  });
   test('只在連線後提供書庫介面，動作、參數和實作一致', () {
     final offline = discoveryPrompt(libraryConnected: false);
     expect(offline.role, 'system');
@@ -110,31 +203,62 @@ void main() {
     expect(catalog.entries.last.locked, isFalse);
   });
   test('書庫只接受同站 HTTPS 作品與章節頁', () {
-    final result = ChatCatalog.fromLibrary({
-      'url': 'https://book.example/book',
-      'chapters': [
-        for (final link in [
-          'javascript:alert(0)',
-          'https://book.example/',
-          'https://bad.example/1',
-          'https://book.example/2',
-        ])
-          {'title': '章節', 'url': link},
-      ],
-    });
-    expect(result.entries.single.url.toString(), 'https://book.example/2');
+    ChatCatalog result(String link, {bool verified = true}) =>
+        ChatCatalog.fromLibrary({
+          if (verified) 'free_checked': true,
+          'url': 'https://book.example/book',
+          'chapters': [
+            {'title': '章節', 'url': link},
+          ],
+        });
+    for (final link in [
+      'javascript:alert(0)',
+      'https://book.example/',
+      'https://bad.example/1',
+    ]) {
+      expect(() => result(link), throwsFormatException);
+    }
+    const valid = 'https://book.example/2';
+    expect(() => result(valid, verified: false), throwsFormatException);
+    expect(result(valid).entries.single.url.toString(), valid);
+  });
+  test('收費、舊章、試讀都接著找，無免費來源時不放寬', () async {
+    final token = CancelToken();
+    final lookups = <CatalogLookup>[
+      (_, _) async => catalog,
+      (q, _) async {
+        expect(q.minimumLatest, 10);
+        return const ChatCatalog('舊目錄', [CatalogEntry('9 啟程')]);
+      },
+      (_, _) async => const ChatCatalog('預覽', [CatalogEntry('10 试读')]),
+    ];
+    expect(await lookupCatalog(query, token, lookups), isNull);
+    expect(
+      await lookupCatalog(query, token, [
+        ...lookups,
+        (_, _) async => freeCatalog,
+      ]),
+      freeCatalog,
+    );
+    const specific = ChatReply('', [book], catalog: true, chapter: 9);
+    final retry = const ChatReply(
+      '我再找找',
+      [],
+    ).resolve('我要免费的', [book], lastQuery: specific);
+    expect(retry.chapter, 9);
+    expect(await lookupCatalog(retry, token, lookups), catalog);
   });
   test('一個來源失敗會接著找，取消後不再請求', () async {
     final token = CancelToken();
     expect(
-      await lookupCatalog(book, token, [
+      await lookupCatalog(query, token, [
         (_, _) async => throw const FormatException(),
-        (_, _) async => catalog,
+        (_, _) async => freeCatalog,
       ]),
-      catalog,
+      freeCatalog,
     );
     expect(
-      await lookupCatalog(book, token, [
+      await lookupCatalog(query, token, [
         (_, t) async {
           t.cancel();
           return null;
@@ -185,8 +309,8 @@ void main() {
             return calls == 2 ? '更新到999話，https://fake.example/' : '還想看什麼？';
           },
           lookup: (b, _) async {
-            queries.add(b);
-            return catalog;
+            queries.add(b.book);
+            return freeCatalog;
           },
           launcher: (uri) async {
             opened = uri;

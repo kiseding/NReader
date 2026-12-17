@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 import unittest
 from io import BytesIO
@@ -13,6 +14,7 @@ from zipfile import ZipFile
 import httpx
 from PIL import Image
 
+import albums
 import discovery as d
 from app import create_app
 from books import build
@@ -52,6 +54,18 @@ class LibraryTest(unittest.TestCase):
         return url, self.pages[url]
 
     def model(self, schema, _, data):
+        if schema is d.Post:
+            chapter_id, part, parts = map(
+                int, re.search(r"第(\d+)话 (\d+)/(\d+)", data[1]).groups()
+            )
+            return d.Post(
+                content="article img",
+                matches="讨论" not in data[1],
+                chapter=chapter_id,
+                part=part,
+                parts=parts,
+                publisher="小雨",
+            )
         if schema is d.Index:
             return d.Index(
                 links="nav a" if "<nav>" in data[1] else "main a",
@@ -196,6 +210,228 @@ class LibraryTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(book.read("chapters.json")), ["第1章", "第2章"])
             self.assertTrue(book.read("00001/001.jpg").startswith(b"\xff\xd8"))
+        records = albums.manifest(self.lib, WORK.model_copy(update={"kind": "comic"}))
+        self.assertEqual([entry["chapter"] for entry in records], [1, 2])
+        self.assertEqual(records[-1]["pages"][0]["url"], "https://old.example/2.png")
+
+    def social(self):
+        first = "https://weibo.com/user/first"
+        second = "https://weibo.com/user/second"
+        other = "https://tieba.baidu.com/p/123"
+        discussion = "https://zhihu.com/question/456"
+        self.pages = {
+            first: '星河 小雨 第10话 1/2<img src="/avatar"><article><img data-page="2" data-original="https://cdn.example/b" src="/thumb"><img data-page="1" src="https://cdn.example/a"></article>'.encode(),
+            second: '星河 小雨 第10话 2/2<article><img src="https://cdn.example/duplicate"><img data-src="https://cdn.example/c?version=1"></article>'.encode(),
+            other: '星河 小雨<title>星河 小雨 第9话 1/1</title><div class="l_post" data-floor="1" data-author-id="7"><article class="d_post_content"><img src="/9.png"></article></div>'.encode(),
+            discussion: '星河 小雨 第11话 1/1 讨论<article><img src="/spoiler"></article>'.encode(),
+        }
+        for i, link in enumerate(
+            [
+                "https://cdn.example/a",
+                "https://cdn.example/b",
+                "https://cdn.example/c?version=1",
+                "https://tieba.baidu.com/9.png",
+            ]
+        ):
+            buf = BytesIO()
+            Image.new("RGB", (160, 160), (i * 60, 0, 0)).save(buf, format="PNG")
+            self.pages[link] = buf.getvalue()
+        self.pages["https://cdn.example/duplicate"] = self.pages[
+            "https://cdn.example/b"
+        ]
+        results = {
+            "site:weibo.com": [second, first, first],
+            "site:tieba.baidu.com": [other],
+            "site:zhihu.com": [discussion],
+        }
+        self.search.side_effect = lambda work: results.get(work.query.split()[-1], [])
+        return WORK.model_copy(update={"kind": "comic"}), first, second, other
+
+    def test_post_order_refresh_and_backfill(self):
+        work, first, second, other = self.social()
+        file = self.run_job(work=work)
+        self.lib = Library(self.lib.root)
+        rows = albums.manifest(self.lib, work)
+        self.assertEqual([row["chapter"] for row in rows], [9, 10])
+        self.assertEqual(rows[-1]["posts"], [first, second])
+        pages = rows[-1]["pages"]
+        self.assertEqual([p["part"] for p in pages], [1, 1, 2])
+        self.assertEqual([p["page"] for p in pages], [1, 2, 3])
+        self.assertEqual(
+            [p["url"] for p in pages],
+            [
+                "https://cdn.example/a",
+                "https://cdn.example/b",
+                "https://cdn.example/c?version=1",
+            ],
+        )
+        with ZipFile(file) as cbz:
+            self.assertEqual(json.loads(cbz.read("chapters.json")), ["第9話", "第10話"])
+            for page in pages:
+                self.assertEqual(
+                    cbz.read(f"00002/{page['page']:03d}.jpg"),
+                    (file.parent / page["sha256"]).read_bytes(),
+                )
+        self.pages[second] = self.pages[second].replace(b"version=1", b"version=2")
+        self.pages["https://cdn.example/c?version=2"] = self.pages.pop(
+            "https://cdn.example/c?version=1"
+        )
+        self.search.side_effect = None
+        self.search.return_value = []
+        self.assertEqual(self.run_job(work=work), file)
+        self.assertTrue(
+            albums.manifest(self.lib, work, 10)[0]["pages"][-1]["url"].endswith(
+                "version=2"
+            )
+        )
+        self.pages["https://blog.example/id"] = self.pages[other].replace(b"9", b"8")
+        self.pages["https://blog.example/8.png"] = self.pages["https://cdn.example/a"]
+        self.search.return_value = ["https://blog.example/id"]
+        with ZipFile(self.run_job(work=work)) as cbz:
+            self.assertEqual(
+                json.loads(cbz.read("chapters.json")), ["第8話", "第9話", "第10話"]
+            )
+
+    def test_thread_only_fetches_owner_images_in_floor_order(self):
+        work, _, _, url = self.social()
+
+        def floor(seq, author, body):
+            field = json.dumps(
+                {"author": {"user_id": author}, "content": {"post_no": seq}}
+            )
+            return f"""<div class="l_post j_l_post" data-field='{field}'>
+            <img src="/avatar"><div class="d_post_content">{body}</div></div>"""
+
+        self.pages[url] = (
+            """<title>星河 小雨 第9话 1/1</title>"""
+            + floor(10, 55, '<img src="/9.png">')
+            + floor(2, 77, 'other reader<img src="/foreign">')
+            + floor(
+                3,
+                55,
+                '<blockquote><img src="/quote"></blockquote><img src="https://cdn.example/c?version=1">',
+            )
+            + floor(
+                1,
+                55,
+                '<img data-page="2" src="https://cdn.example/b"><div class="j_lzl_container"><img src="/nested"></div>'
+                '<span data-user-id="77"><img src="/other"></span><img data-page="1" src="https://cdn.example/a">',
+            )
+        ).encode()
+        self.search.side_effect = None
+        self.search.return_value = [url]
+        posts = albums.scan(
+            self.lib, Web(), work, d.CatalogRequest(**work.model_dump(), chapter=9)
+        )
+        expected = [
+            "https://cdn.example/b",
+            "https://cdn.example/a",
+            "https://cdn.example/c?version=1",
+            "https://tieba.baidu.com/9.png",
+        ]
+        self.assertEqual([p["url"] for p in posts[9]["pages"]], expected)
+        self.assertEqual(
+            [call.args[0] for call in self.fetch.call_args_list], [url, *expected]
+        )
+        self.assertNotIn("other reader", str(self.ask.call_args))
+        self.assertNotIn("cdn.example", str(self.ask.call_args))
+        self.fetch.reset_mock()
+        with ZipFile(self.run_job(work=work)) as cbz:
+            self.assertEqual(
+                cbz.namelist(),
+                ["chapters.json", *[f"00001/{i:03d}.jpg" for i in range(1, 5)]],
+            )
+        self.assertEqual(
+            [
+                call.args[0]
+                for call in self.fetch.call_args_list
+                if call.kwargs.get("image")
+            ],
+            expected,
+        )
+        # A generic or cached CSS selector cannot bypass the same checks.
+        _, links = d.chapter_page(
+            work, d.document(self.pages[url]), url, d.Chapter(content="img")
+        )
+        self.assertEqual(links, expected)
+        for bad in [
+            floor(2, 55, '<img src="/foreign">'),
+            floor(1, 0, '<img src="/foreign">'),
+            '<div data-thread-author-id="77"></div>'
+            + floor(1, 55, '<img src="/foreign">'),
+            floor(1, 55, '<img src="/foreign">').replace(
+                "data-field=", 'data-author-id="77" data-field='
+            ),
+            '<article><img src="/foreign"></article>',
+        ]:
+            with self.assertRaises(Rejected):
+                d.chapter_page(
+                    work, d.document(bad.encode()), url, d.Chapter(content="img")
+                )
+
+    def test_forum_parts_must_share_owner_id(self):
+        work, _, _, url = self.social()
+        other = url + "4"
+        self.pages[url] = self.pages[url].replace(b"1/1", b"1/2")
+        self.pages[other] = (
+            self.pages[url].replace(b"1/2", b"2/2").replace(b'id="7"', b'id="8"')
+        )
+        self.search.side_effect = None
+        self.search.return_value = [other, url]
+        request = d.CatalogRequest(**work.model_dump(), chapter=9)
+        self.assertEqual(albums.scan(self.lib, Web(), work, request), {})
+        self.assertEqual(albums.manifest(self.lib, work), [])
+        self.assertFalse(
+            any(call.kwargs.get("image") for call in self.fetch.call_args_list)
+        )
+
+    def test_incomplete_posts_skip_whole_chapter(self):
+        work, first, second, _ = self.social()
+        request = d.CatalogRequest(**work.model_dump(), chapter=10)
+        for link in (
+            first,
+            second,
+            "https://cdn.example/b",
+            "https://cdn.example/c?version=1",
+        ):
+            data = self.pages.pop(link)
+            self.assertEqual(albums.scan(self.lib, Web(), work, request), {})
+            self.pages[link] = data
+        self.pages[first] = self.pages[first].replace(
+            b'data-page="2"', b'data-page="3"'
+        )
+        self.assertEqual(albums.scan(self.lib, Web(), work, request), {})
+        self.assertEqual(albums.manifest(self.lib, work), [])
+
+    def test_post_catalog(self):
+        asyncio.run(self.post_requests())
+
+    async def post_requests(self):
+        work, *_ = self.social()
+        with patch.dict(
+            os.environ, LIBRARY_TOKEN="z" * 32, DATA_DIR=str(self.lib.root)
+        ):
+            transport = httpx.ASGITransport(app=create_app())
+        async with httpx.AsyncClient(
+            transport=transport, base_url="https://library.example"
+        ) as client:
+            data = work.model_dump()
+            self.assertEqual((await client.post("/images", json=data)).status_code, 401)
+            client.headers.update({"Authorization": "Bearer " + "z" * 32})
+            result = (await client.post("/catalog", json=data)).json()
+            self.assertTrue(result["collection"])
+            self.assertEqual(
+                [r["title"] for r in result["chapters"]], ["第10話", "第9話"]
+            )
+            rows = (await client.post("/images", json={**data, "chapter": 10})).json()
+            self.assertEqual(rows[0]["pages"], result["chapters"][0]["pages"])
+            self.assertEqual(rows[0]["host"], "weibo.com")
+            self.assertIsNone(
+                (
+                    await client.post("/catalog", json={**data, "minimum_latest": 11})
+                ).json()
+            )
+            self.assertEqual(self.lib.list(), [])
 
     def test_api(self):
         asyncio.run(self.api_requests())
@@ -209,14 +445,18 @@ class LibraryTest(unittest.TestCase):
         ) as client:
             self.assertEqual((await client.get("/books")).status_code, 401)
 
-            async def lookup():
-                return await client.post("/catalog", json=WORK.model_dump())
+            async def lookup(**options):
+                return await client.post(
+                    "/catalog", json={**WORK.model_dump(), **options}
+                )
 
             self.assertEqual((await lookup()).status_code, 401)
             self.search.assert_not_called()
             client.headers.update({"Authorization": "Bearer " + token})
             self.search.return_value = [OTHER, URL]
             result = (await lookup()).json()
+            self.assertTrue(result["free_checked"])
+            self.assertIn("免费阅读", self.search.call_args.args[0].query)
             self.assertEqual(result["url"], URL)
             self.assertEqual(
                 result["chapters"],
@@ -226,7 +466,41 @@ class LibraryTest(unittest.TestCase):
                 ],
             )
             self.assertEqual(
-                [call.args[0] for call in self.fetch.call_args_list], [OTHER, URL]
+                [call.args[0] for call in self.fetch.call_args_list],
+                [OTHER, URL, "https://old.example/2", "https://old.example/1"],
+            )
+            self.pages[OTHER] = index([1, 2])
+            for wall in [
+                "请先登录",
+                "限时试读",
+                "開通會員專享",
+                '<div class="paywall">更多</div>',
+            ]:
+                self.pages["https://new.example/2"] = chapter(2) + wall.encode()
+                self.fetch.reset_mock()
+                result = (await lookup(chapter=2)).json()
+                self.assertEqual(result["url"], URL)
+                self.assertEqual(len(result["chapters"]), 1)
+                self.assertIn("第2章", self.search.call_args.args[0].query)
+                self.assertEqual(
+                    [c.args[0] for c in self.fetch.call_args_list],
+                    [OTHER, "https://new.example/2", URL, "https://old.example/2"],
+                )
+            self.assertIsNone((await lookup(minimum_latest=3)).json())
+            self.assertIsNone((await lookup(chapter=3)).json())
+            self.assertEqual((await lookup(count=21)).status_code, 422)
+            self.pages[OTHER] = index([1, 2, 3])
+            self.pages["https://new.example/3"] = "只有試讀".encode()
+            self.assertIsNone((await lookup(count=1)).json())
+            self.pages[OTHER] = index([1])
+            self.pages["https://new.example/1"] = b'<img src="/one.jpg">'
+            self.pages["https://new.example/one.jpg"] = b"not a picture"
+            self.assertEqual((await lookup(kind="comic", count=1)).status_code, 502)
+            im = BytesIO()
+            Image.new("RGB", (150, 150)).save(im, format="PNG")
+            self.pages["https://new.example/one.jpg"] = im.getvalue()
+            self.assertTrue(
+                (await lookup(kind="comic", count=1)).json()["free_checked"]
             )
             self.assertEqual(self.lib.list(), [])
             self.search.return_value = [OTHER]
@@ -320,6 +594,35 @@ class PipelineTest(unittest.IsolatedAsyncioTestCase):
 
 
 class PolicyTest(unittest.TestCase):
+    def test_text_only_model_request(self):
+        html = b'<article><img src="data:image/png;base64,SECRET" data-original="https://cdn.example/image"><img src="/photo.jpg">https://cdn.example/body</article>'
+        response = httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://model.example"),
+            json={"choices": [{"message": {"content": '{"content":"article img"}'}}]},
+        )
+        with (
+            patch.dict(os.environ, MODEL="local", MODEL_URL="https://model.example"),
+            patch.object(httpx, "post", return_value=response) as send,
+        ):
+            d.ask(
+                d.Chapter,
+                "Select tags",
+                [d.sample(d.document(html)), "data:image/png;base64,SECRET"],
+            )
+        payload = send.call_args.kwargs["json"]
+        self.assertEqual(set(payload), {"model", "temperature", "messages"})
+        for message in payload["messages"]:
+            self.assertIsInstance(message["content"], str)
+            for forbidden in [
+                "cdn.example",
+                "photo.jpg",
+                "base64",
+                "SECRET",
+                "image_url",
+            ]:
+                self.assertNotIn(forbidden, message["content"])
+
     def test_local_addresses(self):
         for address in ["127.0.0.1", "::1", "192.168.0.1", "169.254.169.254"]:
             with self.assertRaises(Rejected):

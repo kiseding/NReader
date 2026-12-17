@@ -12,8 +12,9 @@ from uuid import uuid4
 
 import httpx
 
+import albums
 import discovery as d
-from books import build, picture
+from books import build
 from web import Rejected, Web, target
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class Library:
                 due REAL, checked REAL, error TEXT DEFAULT '', snapshot TEXT DEFAULT '{}',
                 previous TEXT DEFAULT '{}')""")
             db.execute("UPDATE books SET status='queued' WHERE status='checking'")
+            albums.initialize(db)
 
     @contextmanager
     def db(self):
@@ -48,9 +50,7 @@ class Library:
             db.close()
 
     def add(self, work):
-        identity = json.dumps(
-            [work.kind, d.normalized(work.title), d.normalized(work.author)]
-        )
+        identity = albums.identity(work)
         if not d.normalized(work.title):
             raise Rejected("書名無效")
         with self.db() as db:
@@ -171,14 +171,23 @@ class Library:
     def update(self, uid, work, old, folder):
         web = Web()
 
+        if old.get("posts"):
+            try:
+                return self.from_posts(uid, web, work, old, folder, ())
+            except Rejected:
+                # If the posts disappear, allow a complete directory to replace them.
+                pass
+
         def sources():
-            if old:
+            if old and not old.get("posts"):
                 yield old["url"]
             self.active(uid)
+            if work.kind == "comic":
+                yield from albums.known(self, work, True)
             try:
                 candidates = list(d.search(work))
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
-                if not fallback:
+                if not fallback and work.kind != "comic":
                     raise
                 logger.warning("Optional source refresh failed for %s", uid)
                 return
@@ -206,7 +215,7 @@ class Library:
             try:
                 url, raw = web.fetch(source)
                 page = d.document(raw)
-                cached = old if old.get("url") == url else {}
+                cached = old if not old.get("posts") and old.get("url") == url else {}
                 if cached:
                     try:
                         index, items = d.index_page(
@@ -220,7 +229,7 @@ class Library:
                     check_order(items, old)
                 if fallback and len(items) <= len(old["chapters"]):
                     continue
-                snap = self.collect(uid, web, work, folder, items, old, cached)
+                snap = self.collect(uid, web, work, folder, items, old, cached, url)
                 snap.update(url=url, index=index.model_dump())
                 if old.get("file") == snap["file"] and url == old.get("url"):
                     snap["rescan"] = old.get("rescan", now + RESCAN_SECONDS)
@@ -238,10 +247,70 @@ class Library:
                     reason = str(exc)
                 logger.warning("Candidate failed: %s (%s)", uid, type(exc).__name__)
         if fallback:
+            if work.kind == "comic":
+                try:
+                    return self.from_posts(uid, web, work, old, folder, visited)
+                except Rejected:
+                    pass
             return fallback
+        if work.kind == "comic" and not old.get("posts"):
+            return self.from_posts(uid, web, work, old, folder, visited)
         raise Rejected(reason)
 
-    def collect(self, uid, web, work, folder, items, old, cached):
+    def from_posts(self, uid, web, work, old, folder, seeds):
+        chapters = old.get("chapters", {}).copy()
+        numbers = {albums.number(title): title for title in chapters}
+        if None in numbers or len(numbers) != len(chapters):
+            raise Rejected("原有話號不明，保留原版本")
+        used = 0
+
+        def store(key, blob):
+            nonlocal used
+            self.active(uid)
+            used += len(blob)
+            if used > 1_000_000_000:
+                raise Rejected("作品超過 1 GB")
+            cache(folder, key, blob)
+
+        request = d.CatalogRequest(**work.model_dump(), count=20)
+        posts = albums.scan(
+            self, web, work, request, store, lambda: self.active(uid), seeds
+        )
+        if not posts:
+            raise Rejected("找不到可驗證的公開漫畫圖片")
+        overlap = False
+        for n, row in posts.items():
+            paths = [page["sha256"] for page in row["pages"]]
+            if n in numbers:
+                if chapters[numbers[n]] != paths:
+                    raise Rejected("新來源的樣本與原書不符")
+                overlap = True
+            else:
+                chapters[row["title"]] = paths
+        if old and not overlap:
+            raise Rejected("找不到可比對的舊章，保留原版本")
+        chapters = dict(
+            sorted(chapters.items(), key=lambda pair: albums.number(pair[0]))
+        )
+        if len(chapters) > 5000 or len(set(map(tuple, chapters.values()))) != len(
+            chapters
+        ):
+            raise Rejected("話數過多或內容重複")
+        paths = [key for keys in chapters.values() for key in keys]
+        if (
+            len(paths) > 49999
+            or sum((folder / key).stat().st_size for key in paths) > 1_000_000_000
+        ):
+            raise Rejected("作品超過匯入上限")
+        self.active(uid)
+        return {
+            "posts": True,
+            "url": posts[max(posts)]["url"],
+            "chapters": chapters,
+            "file": self.publish(uid, work, folder, chapters, old),
+        }
+
+    def collect(self, uid, web, work, folder, items, old, cached, directory):
         prior = old.get("chapters", {})
         rule = d.Chapter(**cached["rule"]) if cached else None
         chapters = {}
@@ -256,7 +325,12 @@ class Library:
             # Even when the index added an earlier chapter, compare an overlapping one.
             if not valid or not rule or probe or i % 100 == 0:
                 self.active(uid)
-            if not valid or not rule or probe:
+            if (
+                not valid
+                or not rule
+                or probe
+                or (work.kind == "comic" and i == len(items) - 1)
+            ):
                 final, raw = web.fetch(link)
                 page = d.document(raw)
                 try:
@@ -267,20 +341,31 @@ class Library:
                     repairs += 1
                     rule, body = d.chapter_page(work, page, final)
 
-                paths = []
-                for blob in self.blobs(uid, web, work, body):
+                def store(key, blob):
+                    nonlocal size
+                    self.active(uid)
                     size += len(blob)
                     if size > 1_000_000_000:
                         raise Rejected("作品超過 1 GB")
+                    cache(folder, key, blob)
+
+                if work.kind == "comic":
+                    if (
+                        target(final).hostname != target(directory).hostname
+                        or final == directory
+                    ):
+                        raise Rejected("章節轉址不符")
+                    strip = albums.verify(web, [body], store)
+                    paths = [row["sha256"] for row in strip]
+                else:
+                    blob = body.encode()
                     key = hashlib.sha256(blob).hexdigest()
-                    paths.append(key)
-                    dest = folder / key
-                    if not dest.exists():
-                        tmp = folder / "chapter.part"
-                        tmp.write_bytes(blob)
-                        tmp.replace(dest)
+                    store(key, blob)
+                    paths = [key]
                 if name in prior and paths != prior[name]:
                     raise Rejected("新來源的樣本與原書不符")
+                if work.kind == "comic":
+                    albums.remember(self, work, name, [final], strip, directory)
                 if name in prior:
                     probe = False
             else:
@@ -294,6 +379,14 @@ class Library:
                 raise Rejected("超過手機匯入上限")
             hashes.add(tuple(paths))
             chapters[name] = paths
+        return {
+            "rule": rule.model_dump(),
+            "chapters": chapters,
+            "file": self.publish(uid, work, folder, chapters, old),
+        }
+
+    def publish(self, uid, work, folder, chapters, old):
+        prior = old.get("chapters", {})
         if chapters != prior or not (folder / old["file"]).exists():
             filename = uuid4().hex + (".epub" if work.kind == "novel" else ".cbz")
             tmp = folder / "book.part"
@@ -308,15 +401,15 @@ class Library:
             tmp.replace(folder / filename)
         else:
             filename = old["file"]
-        return {"rule": rule.model_dump(), "chapters": chapters, "file": filename}
+        return filename
 
-    def blobs(self, uid, web, work, body):
-        if work.kind == "novel":
-            yield body.encode()
-        else:
-            for image in body:
-                self.active(uid)
-                yield picture(web.fetch(image, image=True)[1])
+
+def cache(folder, key, blob):
+    dest = folder / key
+    if not dest.exists():
+        tmp = folder / "chapter.part"
+        tmp.write_bytes(blob)
+        tmp.replace(dest)
 
 
 def check_order(items, old):
