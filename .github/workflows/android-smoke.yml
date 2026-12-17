@@ -11,6 +11,10 @@ on:
         description: 要檢查的 APK 所在的 artifact；先裝最新已發布的版本開一次，再蓋上這份
         type: string
         required: true
+      fresh-install:
+        description: 臨時簽章無法覆蓋已發布的 APK，改測全新安裝
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -36,24 +40,31 @@ jobs:
           name: ${{ inputs.apk-artifact }}
           path: ${{ runner.temp }}/new
 
-      - name: Download the latest published APK
+      - name: Prepare APKs for an upgrade or a fresh install
         env:
           GH_TOKEN: ${{ github.token }}
           NEW_APK_DIR: ${{ runner.temp }}/new
+          FRESH_INSTALL: ${{ inputs.fresh-install }}
         run: |
           set -euo pipefail
-          tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName')"
-          echo "最新已發布：$tag"
-          gh release download "$tag" --pattern '*arm64-v8a*.apk' --output "$RUNNER_TEMP/published.apk"
-          if [[ -d "$NEW_APK_DIR" ]]; then
-            new="$(find "$NEW_APK_DIR" -name '*.apk' | head -n 1)"
-            test -n "$new"
-            mv "$new" "$RUNNER_TEMP/app.apk"
-            echo "PREVIOUS_APK=$RUNNER_TEMP/published.apk" >> "$GITHUB_ENV"
-          else
-            mv "$RUNNER_TEMP/published.apk" "$RUNNER_TEMP/app.apk"
-            echo "PREVIOUS_APK=" >> "$GITHUB_ENV"
+          previous=''
+          if [[ "$FRESH_INSTALL" != true ]]; then
+            tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')"
+            if [[ -n "$tag" ]]; then
+              previous="$RUNNER_TEMP/published.apk"
+              gh release download "$tag" --pattern '*arm64-v8a*.apk' --output "$previous"
+            fi
           fi
+          if [[ -d "$NEW_APK_DIR" ]]; then
+            mv "$NEW_APK_DIR/app-arm64-v8a-release.apk" "$RUNNER_TEMP/app.apk"
+          elif [[ -n "$previous" ]]; then
+            mv "$previous" "$RUNNER_TEMP/app.apk"
+            previous=''
+          else
+            echo '::error::尚無已發布的 APK，請先執行 Android APK 測試建置。'
+            exit 1
+          fi
+          echo "PREVIOUS_APK=$previous" >> "$GITHUB_ENV"
 
       - name: Set up Java
         uses: actions/setup-java@v5

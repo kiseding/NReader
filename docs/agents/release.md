@@ -22,6 +22,10 @@
 2. 在 `beta` 推一個只改版號的提交（`release: bump version to X.Y.Z`）：`pubspec.yaml` 的 `version` 升到還沒發布的版本（只寫 `X.Y.Z`，versionCode 由 CI 取提交數），`CHANGELOG.md` 最上面加 `## X.Y.Z`，從那份清單整理成一兩句介紹加最多八條平鋪條列，不寫具名書源與網址。
 3. 這個提交的 CI 通過後，`git push origin <這個提交>:main` 快轉 `main`。CI 建置簽章 APK、打 `vX.Y.Z` tag、以 `## X.Y.Z` 當說明發 Release。確認 Android Release 開始建置就走。
 
-`v*` tag 只由 CI 建，本機不建也不推。`channel=test` 的手動執行與 `internal-test/**` 分支只建測試 APK，不打 tag、不發布。
+`v*` tag 只由 CI 建，本機不建也不推。`internal-test/**` 分支會分別觸發兩套測試建置，不打 tag、不發布。
 
-IPA 要先過 iPhone 模擬器上的檢查（ADR 0003）。沒過時那一版只有 APK：看發版紀錄裡 `iOS simulator smoke test` 那一項，它印出卡在哪一步與當時畫面上的字，失敗時另存一張模擬器截圖（artifact `ios-smoke-screenshot`）。
+手動跑 Android APK 選 `channel=test`。四項 Android 簽章設定全空時用臨時簽章測全新安裝，無法覆蓋不同簽章的版本。發布仍須完整設定簽章。
+
+單獨建置未簽章 IPA 用 `gh workflow run ios-ipa.yml --ref <分支>`。預設 `macos-26-intel`，可加 `-f runner=macos-26` 改用 Apple Silicon。建好即上傳 `ios-ipa`，保留七天。
+
+APK 發布後用同一個 tag 啟動 iOS IPA。通過 iPhone 模擬器檢查（ADR 0003）才附上 IPA。失敗時看 iOS IPA 的 `iOS simulator smoke test` 和模擬器截圖（artifact `ios-smoke-screenshot`）。補發可執行 `gh workflow run ios-ipa.yml --ref <已發布的標籤> -F publish=true`。
