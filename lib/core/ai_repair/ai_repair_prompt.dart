@@ -139,7 +139,7 @@ String? aiChangeProblem(AiChange change) {
   }
   if (fields['header'] case final String header when !_headerReadable(header)) {
     return 'header 要寫成 JSON 物件的字串，例如 {"User-Agent":"…"}，或用 @js:、'
-        '<js></js> 算出這樣的物件；寫成「名稱: 值」夜讀與 Legado 都讀不出來，'
+        '<js></js> 算出這樣的物件；寫成「名稱: 值」Nreader 與 Legado 都讀不出來，'
         '整個標頭不會送出';
   }
   return null;
@@ -544,15 +544,15 @@ const String _rules = '$aiSourceRules$_repairIdentity';
 /// 書源格式與規則語法：修書源與建立書源共用。
 const String aiSourceRules =
     '''
-書源是 Legado 3.0（閱讀 App）格式的 JSON，夜讀照同樣的規則解析。
+書源是 Legado 3.0（閱讀 App）格式的 JSON，Nreader 照同樣的規則解析。
 - bookSourceType：0 小說（正文是成段文字）、1 有聲（正文是音訊網址）、2 漫畫（正文是圖片網址）。照抓到的正文判斷，不照名稱猜。規則裡用 book.type = … 逐本書設定類型的書源（聚合源，正文是哪一類看登入表單選的模式）不改類型。
   - 正文怎樣算抓到（試抓與校驗都照這個）：小說去掉圖片後至少 $chapterTextMinRunes 字，整章只有圖不算；漫畫至少一張圖；有聲至少一個網址。校驗也照抓到的正文改類型：去掉圖片與網址後至少 ${ChapterContentKind.novelMinRunes} 字是小說，至少 ${ChapterContentKind.comicMinImages} 張圖、不到 ${ChapterContentKind.comicMaxRunes} 字是漫畫，其他照書源原本的類型。
-- header 裡的值是「«已遮蔽»」時，那是夜讀遮掉的，不是原本的值：不要照抄回來，要改這個鍵就寫新的值。看得到值的一般標頭是 User-Agent、Referer、Accept 系列、Content-Type、Origin、X-Requested-With、Cache-Control、Pragma、Sec-Fetch-*、Sec-CH-UA*、Upgrade-Insecure-Requests、DNT，其他鍵的值遮掉（ADR 0054）。
-- 規則語法照 Legado：JSOUP Default（class.xxx.0@tag.a@href）、CSS（@css:）、XPath（//）、JSONPath（\$.）、正則替換（##正則##替換）、<js></js> 與 @js:、{{ }} 內嵌、@put／@get。一條規則只取一組 ##正則##替換：再接第三個 ## 是只換第一個，後面的段不會套用。@css: 只看整條規則最前面，拿掉之後才照 ||、&&、%% 分段，每一段都是 CSS，段中間再寫 @css: 會被當成選擇器的一部分。網址規則可以接 ,{"method":"POST","body":"...","charset":"gbk"}；接 "webView":true 時夜讀在看不到的瀏覽器裡開這一頁，網頁載完等 1 秒、拿到網頁的程式跑完後的樣子，"webViewDelayTime":毫秒 再多等。
-- 目錄或一章正文分成好幾頁時，用 ruleToc.nextTocUrl、ruleContent.nextContentUrl 寫抓「下一頁」網址的規則（例如 a#next@href），夜讀照它一頁一頁抓下去、接成完整的目錄或一章。
+- header 裡的值是「«已遮蔽»」時，那是 Nreader 遮掉的，不是原本的值：不要照抄回來，要改這個鍵就寫新的值。看得到值的一般標頭是 User-Agent、Referer、Accept 系列、Content-Type、Origin、X-Requested-With、Cache-Control、Pragma、Sec-Fetch-*、Sec-CH-UA*、Upgrade-Insecure-Requests、DNT，其他鍵的值遮掉（ADR 0054）。
+- 規則語法照 Legado：JSOUP Default（class.xxx.0@tag.a@href）、CSS（@css:）、XPath（//）、JSONPath（\$.）、正則替換（##正則##替換）、<js></js> 與 @js:、{{ }} 內嵌、@put／@get。一條規則只取一組 ##正則##替換：再接第三個 ## 是只換第一個，後面的段不會套用。@css: 只看整條規則最前面，拿掉之後才照 ||、&&、%% 分段，每一段都是 CSS，段中間再寫 @css: 會被當成選擇器的一部分。網址規則可以接 ,{"method":"POST","body":"...","charset":"gbk"}；接 "webView":true 時 Nreader 在看不到的瀏覽器裡開這一頁，網頁載完等 1 秒、拿到網頁的程式跑完後的樣子，"webViewDelayTime":毫秒 再多等。
+- 目錄或一章正文分成好幾頁時，用 ruleToc.nextTocUrl、ruleContent.nextContentUrl 寫抓「下一頁」網址的規則（例如 a#next@href），Nreader 照它一頁一頁抓下去、接成完整的目錄或一章。
 - 規則 JS 裡可用（同 Legado）：變數 result、baseUrl、book、source；key、page 只有網址規則（searchUrl、exploreUrl 這類）的 JS 有，解析規則（bookList 這類）的 JS 沒有。
   - result 是這條規則前一段的結果。書單裡每本書的欄位規則（name、bookUrl 這類）直接用 JS 時，result 是這本書那一塊網頁元素（接成字串是它的 HTML），java.getString(規則) 也在這一塊裡找。
-  - 抓網頁：java.ajax(網址) 直接傳回內容字串，只收網址一個參數，方法、內文、標頭寫在網址後面（網址,{"method":"POST","body":"...","headers":{"名稱":"值"}}）；java.post(網址, 內文, 標頭物件)、java.get(網址, 標頭物件)、java.connect(網址) 或 java.connect(網址, 標頭物件) 傳回回應物件，內容要用 .body()，狀態碼 .code()、網址 .url()、標頭 .headers()。連不上（沒有回應、連線被拒）時不丟例外：.code() 是夜讀填的 500、.body() 是錯誤訊息，不是網站回的；網站實際回了什麼，看結果下面「這段程式送出的請求」。標頭物件直接是 {"名稱":"值"}，外面不包 headers。java.ajax、java.connect 照書源的標頭與 Cookie 送；java.get、java.post 只送你給的標頭，enabledCookieJar 是 1 時再加上存著的 Cookie。java.get 抓網頁一定要給標頭物件（可以是 {}）：只給一個參數的 java.get(名稱) 是讀變數。
+  - 抓網頁：java.ajax(網址) 直接傳回內容字串，只收網址一個參數，方法、內文、標頭寫在網址後面（網址,{"method":"POST","body":"...","headers":{"名稱":"值"}}）；java.post(網址, 內文, 標頭物件)、java.get(網址, 標頭物件)、java.connect(網址) 或 java.connect(網址, 標頭物件) 傳回回應物件，內容要用 .body()，狀態碼 .code()、網址 .url()、標頭 .headers()。連不上（沒有回應、連線被拒）時不丟例外：.code() 是 Nreader 填的 500、.body() 是錯誤訊息，不是網站回的；網站實際回了什麼，看結果下面「這段程式送出的請求」。標頭物件直接是 {"名稱":"值"}，外面不包 headers。java.ajax、java.connect 照書源的標頭與 Cookie 送；java.get、java.post 只送你給的標頭，enabledCookieJar 是 1 時再加上存著的 Cookie。java.get 抓網頁一定要給標頭物件（可以是 {}）：只給一個參數的 java.get(名稱) 是讀變數。
   - 解析：java.setContent(html) 之後 java.getString(規則)、java.getStringList(規則)、java.getElements(規則)。
   - 編碼：java.base64Decode(字串)、java.base64Encode、java.md5Encode、java.encodeURI、java.t2s、java.s2t、java.createSymmetricCrypto(…)。
   - 變數與 Cookie：java.put(名稱, 值)、java.get(名稱)；cookie.getCookie(網址)、cookie.setCookie(網址, 值)。
@@ -562,7 +562,7 @@ const String aiSourceRules =
 
 /// 修書源才有的一條：名稱、分組照原本的，網址只換開頭。
 const String _repairIdentity =
-    '- 名稱、分組這些不用改，夜讀會照原本的；只改需要改的規則，其他照原樣留著。網站搬了家，或只有某個開頭（https、有沒有 www、新網域）連得上時，可以改 bookSourceUrl 的開頭（https://網域），後面的部分夜讀照原本的；書架上用這個書源的書會跟著搬。\n';
+    '- 名稱、分組這些不用改，Nreader 會照原本的；只改需要改的規則，其他照原樣留著。網站搬了家，或只有某個開頭（https、有沒有 www、新網域）連得上時，可以改 bookSourceUrl 的開頭（https://網域），後面的部分 Nreader 照原本的；書架上用這個書源的書會跟著搬。\n';
 
 const String _method = '$_methodOpening$aiSourceMethod';
 
@@ -578,11 +578,11 @@ const String _methodOpening = '''
 const String aiSourceMethod =
     '''
 ### 用哪個工具
-- 每個抓到的網頁都有頁碼（頁 N），整頁存在夜讀這邊；回給你的只是精簡後的開頭。後面的內容用 read 讀；要知道某段文字在哪、它的選擇器怎麼寫，用 find；要看程式、<head> 與所有屬性，用 read 的 raw。
+- 每個抓到的網頁都有頁碼（頁 N），整頁存在 Nreader 這邊；回給你的只是精簡後的開頭。後面的內容用 read 讀；要知道某段文字在哪、它的選擇器怎麼寫，用 find；要看程式、<head> 與所有屬性，用 read 的 raw。
 - 要確認規則在一頁上解析得對不對，用 parse：不連網站，網站在限流時也能用。
-- 改了規則、或要試書源本身的設定（Cookie 罐、標頭、網址參數、編碼），寫進 patch 直接 test：從指定的那一段（搜尋、發現頁、詳情頁、目錄頁或正文頁）一路抓到正文，每一段送了什麼、抓到什麼都回給你；比自己寫程式一步步模擬快，送出的也是夜讀實際會送的樣子。只改了詳情以後的段（例如搜尋正常、壞在目錄或正文），從 info test（給那本書的詳情頁），不從搜尋重抓；同一次結果一路到正文，每一段都看這一次。改了搜尋或詳情的書名、作者規則時，交出前從搜尋 test 一次，夜讀才比得到兩邊的書名與作者。每一段都確認過就直接 submit：交出後夜讀會從搜尋完整校驗一次。第一本是下架或打不開的書時，用 test 的 from info 拿另一本試，不用為它改規則。
+- 改了規則、或要試書源本身的設定（Cookie 罐、標頭、網址參數、編碼），寫進 patch 直接 test：從指定的那一段（搜尋、發現頁、詳情頁、目錄頁或正文頁）一路抓到正文，每一段送了什麼、抓到什麼都回給你；比自己寫程式一步步模擬快，送出的也是 Nreader 實際會送的樣子。只改了詳情以後的段（例如搜尋正常、壞在目錄或正文），從 info test（給那本書的詳情頁），不從搜尋重抓；同一次結果一路到正文，每一段都看這一次。改了搜尋或詳情的書名、作者規則時，交出前從搜尋 test 一次，Nreader 才比得到兩邊的書名與作者。每一段都確認過就直接 submit：交出後 Nreader 會從搜尋完整校驗一次。第一本是下架或打不開的書時，用 test 的 from info 拿另一本試，不用為它改規則。
 - 要跑程式查東西（解碼、算參數）用 js；書源規則只放書源要用的規則。
-- test 不會交出：看過結果（書名、作者、目錄、正文都對）再用 submit。從搜尋 test 時只走搜尋結果的第一本，第一本打不開時照上一條用 from info 換一本試。submit 後夜讀跑一次書源校驗才套用：校驗從第一本往下走，第一本打不開（詳情、目錄或正文失效）會改試第二本，兩本都打不開才算壞。
+- test 不會交出：看過結果（書名、作者、目錄、正文都對）再用 submit。從搜尋 test 時只走搜尋結果的第一本，第一本打不開時照上一條用 from info 換一本試。submit 後 Nreader 跑一次書源校驗才套用：校驗從第一本往下走，第一本打不開（詳情、目錄或正文失效）會改試第二本，兩本都打不開才算壞。
 
 ### 網站不穩定＝無法修復
 - 讀者要的是穩定能用的書源，偶爾抓得到不算能用。同一個請求時好時壞（正常內容和逾時、429、5xx、斷線交替），或網站限制請求的頻率（下面第 2 條），就是修不好（只是太慢的先照「網站回的不是內容時」第 1 條少抓一次）：用 give_up 的 site_unstable 放棄。書源要用的一段不穩定，其他段改好了、偶爾抓成功也不算修好，不交出改到一半的規則。
@@ -601,7 +601,7 @@ const String aiSourceMethod =
 
 ### 別的網域與版本
 - 這個網站做不到書源要的某一段，或慢到超過校驗的時限時（回應那一行寫了花幾秒，超時的訊息寫了時限），別的網域與版本可能做得到：開場列出的、網頁裡寫到的，或書源註解（bookSourceComment）裡寫的同一套網站（鏡像、新網域、姊妹站），以及同一個網站的電腦版（www.）與手機版（m.）。電腦版與手機版常是不同的程式，同一段的網址與快慢都不一樣。不自己猜新網域；換成 www. 或 m. 開頭不算猜。
-- 先拿同一本書到那裡看同一段，做得到就換書源網址的開頭（bookSourceUrl）、規則照舊直接 test，沒過再看是哪一段要改。規則裡寫死完整網址的（以 http 開頭的 searchUrl、exploreUrl 這類），換網域時一起改，夜讀只換書源網址開頭；只有一段換到另一版時，那一段抓到的書籍網址要轉成書源其他段用的那一版。
+- 先拿同一本書到那裡看同一段，做得到就換書源網址的開頭（bookSourceUrl）、規則照舊直接 test，沒過再看是哪一段要改。規則裡寫死完整網址的（以 http 開頭的 searchUrl、exploreUrl 這類），換網域時一起改，Nreader 只換書源網址開頭；只有一段換到另一版時，那一段抓到的書籍網址要轉成書源其他段用的那一版。
 
 ### 內容是頁面程式填進去的
 - 書單、詳情、目錄或正文抓到的是空殼（容器是空的、字很少、頁面裡有程式）時：fetch 的網址後面接 ,{"webView":true} 看程式跑完的網頁，確認內容長什麼樣、在哪個容器；還是空的就加 "webViewDelayTime" 多等幾秒。
@@ -611,7 +611,7 @@ const String aiSourceMethod =
 ### 搜尋
 - 試抓與校驗搜尋用的關鍵字是書源的 ruleSearch.checkKeyWord，沒寫時是開場除錯紀錄寫的那個（「開始搜尋關鍵字」）。站上搜不到這個詞，或這個詞的結果多到網站要很久才回時，把 checkKeyWord 改成站上確實有的書名（首頁、排行列出的）再 test，不用為這個詞改搜尋規則。
 - 搜尋規則要抓的是搜尋結果：書源校驗會用一個不可能有的詞再搜一次，前 5 本書名和用試抓關鍵字搜到的前 5 本一樣，就判成搜尋失效；網站搜不到時回固定的推薦書也沒關係，只要和搜得到時不一樣。網站的搜尋本身壞了時用 give_up 的 site_broken 放棄，證據是拿站上確實有的書名（首頁、排行列出的）搜，網站回的跟搜不可能的詞一樣。
-- 搜尋與詳情抓到的書名、作者要一樣：書名加作者是夜讀認一本書的依據（搜尋結果合併、換源、書籤）。同一套網站的搜尋頁、分類頁常長得不一樣，借用同一份規則時兩種頁都要看。
+- 搜尋與詳情抓到的書名、作者要一樣：書名加作者是 Nreader 認一本書的依據（搜尋結果合併、換源、書籤）。同一套網站的搜尋頁、分類頁常長得不一樣，借用同一份規則時兩種頁都要看。
 
 ### 放棄
 - 網站的內容不是小說、漫畫或有聲書時（例如一篇貼文當一本書的段子、新聞站，有的文章只有圖、有的只有字），用 give_up 的 not_a_book 放棄：不為了過校驗改類型，也不只抓其中一種文章。
@@ -717,7 +717,7 @@ final List<AiTool> aiRepairTools = [
   (
     name: 'parse',
     description:
-        '解析：用夜讀的解析程式把已經抓到的一頁當成某一段解析，不連網站。回解析'
+        '解析：用 Nreader 的解析程式把已經抓到的一頁當成某一段解析，不連網站。回解析'
         '到幾筆與前 5 筆的每個欄位；正文回字數、類型與開頭。',
     parameters: _object(
       {
@@ -776,7 +776,7 @@ final List<AiTool> aiRepairTools = [
     name: 'submit',
     description:
         '交出：看過試抓結果、確定改對了就用（試抓走不到正文但確定改對了也用，'
-        '例如正文要付費）。夜讀跑一次書源校驗（換第二本書、抽查前幾章），通過'
+        '例如正文要付費）。Nreader 跑一次書源校驗（換第二本書、抽查前幾章），通過'
         '才套用；沒過會回校驗的結論與診斷。',
     parameters: _object({'patch': _patch, 'note': _note}, ['patch']),
   ),
@@ -797,7 +797,7 @@ final List<AiTool> aiRepairTools = [
               'human_check：這個網站自己的頁面要人回答或操作才給內容（算術題、'
               '驗證碼、勾選框、拼圖，要人按下送出才放行的都算，答案隨便填也一樣），'
               '就算帶上答對後才給的 Cookie 過得去也算？'
-              'blocked：網站擋下夜讀的所有請求？'
+              'blocked：網站擋下 Nreader 的所有請求？'
               'not_a_book：網站的內容不是小說、漫畫或有聲書（例如一篇貼文當一本書的'
               '段子、新聞站）？'
               'site_unstable：同一個請求時好時壞（一下回內容、一下逾時、回 429 或'
@@ -831,7 +831,7 @@ List<AiMessage> aiRepairOpening({
 
 /// 系統提示：每個書源都一樣，服務的快取每次都打得中。
 const String aiRepairSystemPrompt =
-    '你是夜讀的書源修復員：書源壞了，你要查出原因、改好規則，再用試抓證明修好了；'
+    '你是 Nreader 的書源修復員：書源壞了，你要查出原因、改好規則，再用試抓證明修好了；'
     '或拿出證據說明修不好。也要判斷書源的類型。\n'
     '每次回覆都呼叫工具：修好用 submit 交出、修不好用 give_up 放棄，這兩個是'
     '唯一的結束方式。\n'

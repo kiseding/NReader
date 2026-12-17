@@ -58,7 +58,7 @@ const List<HelpSection> aiSentSections = [
     ],
   ),
   (heading: '找替換規則時不送', items: ['已知的書源登入資料、Cookie 的值與書源變數', '插圖與本地檔案路徑']),
-  (heading: null, items: ['送出的內容由那個服務依它自己的政策處理，夜讀不經手']),
+  (heading: null, items: ['送出的內容由那個服務依它自己的政策處理，Nreader 不經手']),
 ];
 
 /// 「找書的模型」選單裡「同修書源」那一項的值（空字串是自己輸入）。

@@ -540,7 +540,7 @@ class LocalBookSync {
 
   static String _reasonOf(Object error) => switch (error) {
     FileSystemException() => '這台手機讀寫檔案失敗',
-    FormatException() => '同步空間裡的紀錄不是夜讀寫的',
+    FormatException() => '同步空間裡的紀錄不是 Nreader 寫的',
     _ => '$error',
   };
 

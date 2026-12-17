@@ -24,6 +24,7 @@ import 'package:night_reader/features/association/association_handler_service.da
 import 'package:night_reader/features/association/import_content.dart';
 import 'package:night_reader/shared/theme/app_style.dart';
 import 'package:night_reader/shared/theme/custom_app_theme.dart';
+import 'package:night_reader/shared/widgets/text/clause_text.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 // 源倉庫（yckceo.com）各個「3.x一键导入」按鈕給的連結與內容格式（2026-11-10）：
@@ -583,7 +584,7 @@ void main() {
       expect(find.text('成功匯入 1 個替換規則'), findsOneWidget);
     });
 
-    testWidgets('認不出的分享檔案說明不是夜讀能匯入的格式', (tester) async {
+    testWidgets('認不出的分享檔案說明不是 Nreader 能匯入的格式', (tester) async {
       final context = await pumpHost(tester);
       final dir = Directory.systemTemp.createTempSync('nr_external_import');
       addTearDown(() => dir.deleteSync(recursive: true));
@@ -598,12 +599,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('無法辨識'), findsOneWidget);
-      // 提示框的說明照子句換行（ClauseText），比對內容時不看換行。
+      // 換行時會去掉行尾空白，直接核對排版前的完整文案。
       expect(
         find.byWidgetPredicate(
-          (w) =>
-              w is Text &&
-              w.data?.replaceAll('\n', '') == '「notes.json」不是夜讀能匯入的格式。',
+          (w) => w is ClauseText && w.text == '「notes.json」不是 Nreader 能匯入的格式。',
         ),
         findsOneWidget,
       );

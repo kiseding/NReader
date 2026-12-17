@@ -283,7 +283,7 @@ final _shots = <_Shot>[
               sortOrder: i,
             ),
         ]);
-      await _openMine(t, '關於夜讀');
+      await _openMine(t, '關於 Nreader');
       await _tapText(t, '背景下載佇列');
       await _waitSkeletons(t);
     },

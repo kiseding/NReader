@@ -4,6 +4,7 @@ import 'package:night_reader/core/exception/user_error.dart';
 import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:night_reader/core/app_lock/app_lock.dart';
+import 'package:night_reader/core/constant/app_name.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/app_update/app_version.dart';
 import 'package:night_reader/core/app_update/update_preferences.dart';
@@ -284,7 +285,7 @@ class _AboutPageState extends State<AboutPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: const GlassNavHeader(title: '關於夜讀'),
+      appBar: const GlassNavHeader(title: '關於 $kAppDisplayName'),
       body: GroupedListView(
         children: [
           _AppLogo(package: _package),
@@ -527,7 +528,7 @@ class _AppLogo extends StatelessWidget implements GroupedSkeletonItem {
   }) {
     final name = GroupedItemShape.text(
       context,
-      '夜讀',
+      kAppDisplayName,
       style: _nameStyle,
       width: width,
     ).centeredIn(width);
@@ -564,12 +565,12 @@ class _AppLogo extends StatelessWidget implements GroupedSkeletonItem {
             width: _iconSize,
             height: _iconSize,
             fit: BoxFit.cover,
-            semanticLabel: context.ui('夜讀應用程式圖示'),
+            semanticLabel: context.ui('$kAppDisplayName 應用程式圖示'),
           ),
         ),
         const SizedBox(height: _nameGap),
         UiText(
-          '夜讀',
+          kAppDisplayName,
           style: _nameStyle.copyWith(
             color: Theme.of(context).colorScheme.onSurface,
           ),

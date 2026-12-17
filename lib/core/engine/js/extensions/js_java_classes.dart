@@ -926,7 +926,7 @@ extension JsJavaClasses on JsExtensionsBase {
       });
     }
   });
-  function noSocket() { throw javaError('java.lang.UnsupportedOperationException', '夜讀不支援規則 JS 直接開網路連線（java.net.Socket）'); }
+  function noSocket() { throw javaError('java.lang.UnsupportedOperationException', 'Nreader 不支援規則 JS 直接開網路連線（java.net.Socket）'); }
   /// okhttp3.HttpUrl：只收 http／https，parse 失敗傳回 null；queryParameter
   /// 取第一個值；topPrivateDomain 照公共字尾表（`_topPrivateDomain`），網址是
   /// IP 位址或本身就是公共字尾時是 null。

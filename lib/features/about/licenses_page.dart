@@ -8,7 +8,7 @@ import 'package:night_reader/shared/widgets/app_state_view.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
 
-/// 開源許可證：App 用到的套件，點了看那個套件的授權全文。從「關於夜讀」
+/// 開源許可證：App 用到的套件，點了看那個套件的授權全文。從「關於 Nreader」
 /// 進來。授權來自 [LicenseRegistry]（建置時收集的 NOTICES），讀檔與解壓在
 /// 背景 isolate。
 class LicensesPage extends StatefulWidget {

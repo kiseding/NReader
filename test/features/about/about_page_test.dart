@@ -79,7 +79,7 @@ void main() {
       await SharedPreferences.getInstance(),
     );
     PackageInfo.setMockInitialValues(
-      appName: '夜讀',
+      appName: 'Nreader',
       packageName: 'com.inkpage.reader',
       version: '0.4.0',
       buildNumber: '1',
@@ -123,6 +123,12 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('關於頁的標題和圖示下方顯示 Nreader', (tester) async {
+    await pumpPage(tester);
+    expect(find.text('關於 Nreader'), findsOneWidget);
+    expect(find.text('Nreader'), findsOneWidget);
+  });
 
   testWidgets('one row picks manual, auto-check or Wi-Fi download', (
     tester,
