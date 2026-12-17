@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:night_reader/features/explore/discovery_chat.dart';
 import 'package:night_reader/features/explore/explore_page.dart';
 import 'package:night_reader/shared/navigation/app_transition_switch.dart';
 import 'package:night_reader/shared/widgets/glass/floating_tab_bar.dart';
@@ -23,14 +24,15 @@ void main() {
     });
     await pumpApp(tester);
 
-    // 建好了、不在畫面上；是書源清單，不是骨架；動畫停著。
-    final explore = find.byType(ExplorePage, skipOffstage: false);
+    // 預建聊天頁，手動打開選單才會載入書源清單。
+    final explore = find.byType(DiscoveryChat, skipOffstage: false);
     expect(explore, findsOneWidget);
-    expect(find.byType(ExplorePage), findsNothing);
+    expect(find.byType(DiscoveryChat), findsNothing);
+    expect(find.byType(ExplorePage, skipOffstage: false), findsNothing);
     expect(
       find.descendant(
         of: explore,
-        matching: find.text(kSiteName, skipOffstage: false),
+        matching: find.byType(TextField, skipOffstage: false),
         skipOffstage: false,
       ),
       findsOneWidget,
@@ -61,6 +63,26 @@ void main() {
     expect(TickerMode.valuesOf(tester.element(explore)).enabled, isTrue);
     await settle(tester);
     expect(transition().outgoing, isNull);
+
+    await tester.enterText(find.byType(TextField), '還沒送出的草稿');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await settle(tester);
+    for (final tab in ['書架', '發現']) {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FloatingTabBar),
+          matching: find.text(tab),
+        ),
+      );
+      await settle(tester);
+    }
+    expect(find.text('還沒送出的草稿'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('更多'));
+    await settle(tester);
+    await tester.tap(find.text('瀏覽書源'));
+    await settle(tester);
+    expect(find.text(kSiteName), findsOneWidget);
 
     await tearDownApp(tester);
   });

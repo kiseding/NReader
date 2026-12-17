@@ -45,11 +45,13 @@ class LocalComicService {
   /// 同步本地書下載時：[related] 是雲端那本的每一話（有其中一話的書就是
   /// 同一本），[titles] 照章指紋給章名（下載的檔是照順序編號的），
   /// [fingerprint] 是新書的原檔指紋。
+  /// [libraryTitles] 只用於個人書庫下載的完整目錄，和編號資料夾一一對應。
   Future<Book?> importPath(
     String path, {
     String? name,
     Set<String> related = const {},
     Map<String, String> titles = const {},
+    List<String>? libraryTitles,
     String? fingerprint,
     void Function(int done, int total)? onProgress,
   }) async {
@@ -58,7 +60,13 @@ class LocalComicService {
     final prints = await _fingerprintsOn(run, [
       for (final source in sources) source.path,
     ]);
-    final existing = await _bookWithAnyOf({...prints, ...related});
+    final allPrints = prints.toSet();
+    if (libraryTitles != null &&
+        (libraryTitles.length != sources.length ||
+            allPrints.length != prints.length)) {
+      throw const FormatException();
+    }
+    final existing = await _bookWithAnyOf({...allPrints, ...related});
     final title = name ?? _nameOf(path);
     final book = existing ?? await _newBook(title);
     final bookDir = LocalBookService.filePathOf(book);
@@ -66,6 +74,14 @@ class LocalComicService {
         ? <BookChapter>[]
         : await chapterDao.getByBook(book.bookUrl);
     final knownPrints = {for (final chapter in known) chapter.url};
+    if (libraryTitles != null) {
+      // 較舊的下載或只有部分重疊的別本書，不能覆寫現有目錄。
+      if (!allPrints.containsAll(knownPrints)) throw const FormatException();
+      titles = {
+        for (final (i, print) in prints.indexed)
+          print: '${sources[i].title} · ${libraryTitles[i]}',
+      };
+    }
     // 重新匯入時同一話（同一個檔或資料夾）認的是章名：舊版漏了頁的那一話
     // 章指紋變了，才不會被當成新的一話、和舊的並存。下載回來的章（[titles]
     // 有給章名）不比對：同步的章名可以重複，換掉會少一話。
@@ -77,7 +93,6 @@ class LocalComicService {
     for (final title in titlesOfSources) {
       titleCounts[title] = (titleCounts[title] ?? 0) + 1;
     }
-    final allPrints = prints.toSet();
     final replacedBy = <String, String>{};
     final stale = <String>{};
 
@@ -105,6 +120,9 @@ class LocalComicService {
           ).exists();
       if (!knownPrints.contains(print) || missing) {
         final stored = await _storeOn(run, source, bookDir);
+        if (libraryTitles != null && stored?.fingerprint != print) {
+          throw const FormatException();
+        }
         if (stored != null && knownPrints.add(stored.fingerprint)) {
           added.add(stored);
           if (same.length == 1 &&
@@ -124,7 +142,10 @@ class LocalComicService {
 
     final names = <String, String>{
       for (final chapter in known)
-        if (!stale.contains(chapter.url)) chapter.url: chapter.title,
+        if (!stale.contains(chapter.url))
+          chapter.url: libraryTitles == null
+              ? chapter.title
+              : titles[chapter.url]!,
       for (final chapter in added)
         chapter.fingerprint: titles[chapter.fingerprint] ?? chapter.title,
     };

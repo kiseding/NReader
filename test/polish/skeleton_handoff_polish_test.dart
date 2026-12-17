@@ -125,6 +125,10 @@ Steps _tapMineRow(String row) => (tester) async {
 Future<void> _toExploreSource(WidgetTester tester) async {
   await tester.tap(_tab('發現'));
   await settle(tester, const Duration(milliseconds: 1500));
+  await tester.tap(find.byTooltip('更多'));
+  await settle(tester);
+  await tester.tap(find.text('瀏覽書源'));
+  await settle(tester);
   await tester.tap(find.text(kSiteName));
   await settle(tester, const Duration(milliseconds: 1200));
 }

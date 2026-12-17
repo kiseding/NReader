@@ -409,14 +409,14 @@ class _ExplorePageContentState extends State<_ExplorePageContent>
               translate: false,
             ),
       backgroundColor: AppChrome.of(context).groupedBackground,
-      leading: GlassIconButton(
-        icon: Icons.filter_list_rounded,
-        tooltip: '分組',
-        onPressed: hasGroupSources && !provider.isLoadingSources
-            ? () => showExploreSourceGroupsSheet(context, provider)
-            : null,
-      ),
       actions: [
+        GlassIconButton(
+          icon: Icons.filter_list_rounded,
+          tooltip: '分組',
+          onPressed: hasGroupSources && !provider.isLoadingSources
+              ? () => showExploreSourceGroupsSheet(context, provider)
+              : null,
+        ),
         GlassMenuButton<BookSourceKind>(
           icon: BookKindMark.switchIconOf(provider.kind),
           tooltip: '書源類型',

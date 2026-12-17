@@ -331,6 +331,8 @@ final scenarios = <String, (Map<String, Object>, Steps)>{
     const {},
     (t) async {
       await tapText(t, '發現');
+      await tapTooltip(t, '更多');
+      await tapText(t, '瀏覽書源');
       await tapTooltip(t, '書源類型');
     },
   ),

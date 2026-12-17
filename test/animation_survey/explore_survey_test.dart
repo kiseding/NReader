@@ -93,6 +93,20 @@ void main() {
         await surveyStep(
           tester,
           area: _area,
+          key: 'explore01menu',
+          label: '打開找書選單',
+          action: () => tester.tap(find.byTooltip('更多')),
+        );
+        await surveyStep(
+          tester,
+          area: _area,
+          key: 'explore01sources',
+          label: '瀏覽書源',
+          action: () => tester.tap(find.text('瀏覽書源')),
+        );
+        await surveyStep(
+          tester,
+          area: _area,
           key: 'explore02',
           label: '點書源「夜讀書庫」，展開分類',
           action: () => tester.tap(find.text(kSiteName)),

@@ -1,3 +1,5 @@
+> 此分支的「發現」改為 AI 找書對話。先在右上角「更多 → AI 服務」設定找書模型。點推薦書卡即可搜尋已有書源，或交給[自架書庫](server/README.md)從公開網站找書並追更。下方的上游發行版未包含此功能。
+
 <p align="center">
   <a href="https://bennytsai1234.github.io/Night-Reader/"><img src="docs/readme/hero.webp" width="100%" alt="夜讀：讀網路小說、漫畫、有聲書與 TXT、EPUB，書源相容 Legado。免費、開源、沒有廣告"></a>
 </p>

@@ -1,0 +1,6 @@
+beautifulsoup4>=4.13,<5
+urllib3>=2.6,<3
+fastapi>=0.121,<1
+uvicorn>=0.36,<1
+pillow>=12.2,<14
+httpx>=0.28,<1

@@ -204,6 +204,38 @@ void main() {
       expect(book.charOffset, 4);
     });
 
+    test('個人書庫補話後依整本目錄重編、保留進度，拒絕較舊的下載', () async {
+      imageFolder('00001', [5]);
+      imageFolder('00002', [7]);
+      final first = (await service.importPath(
+        picked.path,
+        libraryTitles: ['開始', '結束'],
+      ))!;
+      await BookDao(db).updateProgress(first.bookUrl, 1, '00002 · 結束', 4);
+      final last = p.join(picked.path, '00003');
+      Directory(p.join(picked.path, '00002')).renameSync(last);
+      imageFolder('00002', [6]);
+      final updated = (await service.importPath(
+        picked.path,
+        libraryTitles: ['開始', '中間', '結束'],
+      ))!;
+      expect(updated.bookUrl, first.bookUrl);
+      final chapters = await ChapterDao(db).getByBook(first.bookUrl);
+      expect(chapters.map((c) => c.title), [
+        '00001 · 開始',
+        '00002 · 中間',
+        '00003 · 結束',
+      ]);
+      expect(updated.chapterIndex, 2);
+      expect(updated.charOffset, 4);
+      Directory(last).deleteSync(recursive: true);
+      await expectLater(
+        service.importPath(picked.path, libraryTitles: ['開始', '中間']),
+        throwsFormatException,
+      );
+      expect(await ChapterDao(db).getByBook(first.bookUrl), hasLength(3));
+    });
+
     test('同一話補上漏掉的頁重新匯入：換成新的那份，不並存', () async {
       imageFolder('第2話', [7]);
       // 舊版匯入時漏了沒有副檔名的圖：這一話只有一張有副檔名的。
