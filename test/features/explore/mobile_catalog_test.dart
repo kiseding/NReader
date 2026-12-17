@@ -296,6 +296,52 @@ void main() {
       expect(offline!.notice, contains('無法確認'));
       expect(offline.book.charOffset, 43);
     });
+    test('已記錄的單篇貼文仍會重搜，目錄頁可直接判斷沒有更新', () async {
+      const postSite = 'https://post.example';
+      const directorySite = 'https://directory.example';
+      CatalogQuery authored(String author) => CatalogQuery(
+        ChatReply(
+          '',
+          [(title: '星河', author: author, kind: 'novel')],
+          catalog: true,
+          count: 1,
+        ),
+      );
+      String chapter(int n) =>
+          '<h1>星河 第$n章</h1><article>${'正文' * 60}</article>';
+      results = [Uri.parse('$postSite/3')];
+      html = {'$postSite/3': chapter(3)};
+      final postCopy = (await mobile.lookup(
+        authored('作者甲'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final post = await shelf.save(postCopy.info, postCopy.toc);
+      searches.clear();
+      results = [Uri.parse('$directorySite/list')];
+      html = {
+        '$directorySite/list': '<h1>星河</h1><main><a href="/3">第3章</a></main>',
+        '$directorySite/3': chapter(3),
+      };
+      await shelf.resume(
+        post.bookUrl,
+        CancelToken(),
+        check: (book) => mobile.check(book, CancelToken()),
+      );
+      expect(searches, isNotEmpty);
+
+      final directoryCopy = (await mobile.lookup(
+        authored('作者甲'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final directory = await shelf.save(directoryCopy.info, directoryCopy.toc);
+      searches.clear();
+      await shelf.resume(
+        directory.bookUrl,
+        CancelToken(),
+        check: (book) => mobile.check(book, CancelToken()),
+      );
+      expect(searches, isEmpty);
+    });
     test('已知更新下限和收費標記阻止誤報，不抓受限章節', () async {
       results = [Uri.parse('https://a.example/book')];
       html['${results.single}'] =

@@ -40,7 +40,6 @@ class PublicBook {
   );
   final verified = <int, BookChapter>{};
   bool hasCurrentDirectory = false;
-  int observedLatest = 0;
 
   static Future<void> rememberImages(BookChapter chapter) async {
     if (!getIt.isRegistered<ChapterDao>()) return;
@@ -233,6 +232,12 @@ class PublicBook {
         if (rows.length == 1 && rows.single.url == url.toString()) {
           cache[url.toString()] = doc;
         }
+        // A self-contained post has one chapter whose URL is the page itself;
+        // it cannot tell us whether a later chapter exists. A page linking to
+        // a separate chapter URL is a directory, even when it has one row.
+        if (rows.any((row) => row.url != url.toString())) {
+          hasCurrentDirectory = true;
+        }
         indexesFound.add(url);
         for (final row in rows) {
           final n = publicNumber(row.title)!;
@@ -264,13 +269,6 @@ class PublicBook {
     }
     if (byNumber.isEmpty) throw const FormatException('沒有可核對的公開目錄');
     final newest = byNumber.keys.reduce((a, b) => a > b ? a : b);
-    if (newest > observedLatest) observedLatest = newest;
-    hasCurrentDirectory = byNumber[newest]!.any(
-      (row) => row.baseUrl != row.url,
-    );
-    if (chapter == null && newest < observedLatest) {
-      throw const FormatException('已有更新的章號');
-    }
     if (chapter == null && minimum != null && newest < minimum) {
       throw const FormatException();
     }
