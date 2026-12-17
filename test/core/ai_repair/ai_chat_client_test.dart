@@ -98,6 +98,89 @@ AiChatClient _client(
 ), dio: Dio()..httpClientAdapter = adapter);
 
 void main() {
+  test('手機找書只收搜尋工具來源與引文，不讀模型正文裡的網址', () async {
+    const source = 'https://books.example/read/1';
+    const prose = 'https://fake.example/title';
+    final provider = _Service(200, {
+      'output': [
+        {
+          'type': 'web_search_call',
+          'action': {
+            'sources': [
+              {'url': source},
+            ],
+          },
+        },
+        {
+          'type': 'message',
+          'content': [
+            {
+              'type': 'output_text',
+              'text': prose,
+              'annotations': [
+                {'url': source},
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(
+      await _client(
+        provider,
+        baseUrl: 'https://api.openai.com/v1',
+      ).searchPages('星河', CancelToken()),
+      [Uri.parse(source)],
+    );
+    final request = jsonEncode(provider.request!.data);
+    expect(request, contains('web_search_call.action.sources'));
+    expect(request, isNot(contains('image_url')));
+    final stream = _Stream([
+      'data: ${jsonEncode({
+        'choices': [
+          {
+            'delta': {
+              'content': prose,
+              'annotations': [
+                {
+                  'url_citation': {'url': source},
+                },
+              ],
+            },
+          },
+        ],
+      })}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+    expect(
+      await _client(
+        stream,
+        baseUrl: 'https://openrouter.ai/api/v1',
+      ).searchPages('星河', CancelToken()),
+      [Uri.parse(source)],
+    );
+    expect(stream.request!.data, contains('plugins'));
+    final claude = _Service(200, {
+      'content': [
+        {
+          'type': 'web_search_tool_result',
+          'content': [
+            {'type': 'web_search_result', 'url': source},
+          ],
+        },
+        {'type': 'text', 'text': prose},
+      ],
+    });
+    expect(
+      await _client(
+        claude,
+        baseUrl: 'https://api.anthropic.com/v1',
+      ).searchPages('星河', CancelToken()),
+      [Uri.parse(source)],
+    );
+    expect(jsonEncode(claude.request!.data), contains('web_search_20250305'));
+  });
+
   test('the endpoint is the base URL plus chat/completions, once', () {
     expect(
       AiChatClient.endpoint('https://ai.example/v1/'),

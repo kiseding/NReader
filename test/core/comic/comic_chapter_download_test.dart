@@ -11,6 +11,8 @@ import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/storage/book_chapter_files.dart';
 import 'package:night_reader/core/download/download_service.dart';
 import 'package:night_reader/core/storage/app_storage_paths.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../features/comic_reader/comic_test_pages.dart';
@@ -38,6 +40,40 @@ void main() {
     ));
   });
   tearDown(() => root.deleteSync(recursive: true));
+
+  test('公開漫畫換簽名後使用已驗證的新清單，舊暫存頁相同可直接打包離線讀', () async {
+    final comic = PublicBook.create('星河', '', true);
+    final image = stripedPng(110, 130, 0, 0);
+    final row = chapter.copyWith(bookUrl: comic.bookUrl)
+      ..putVariable('public.images', jsonEncode(['https://img.example/1?new']))
+      ..putVariable(
+        'public.hashes',
+        jsonEncode([sha256.convert(image).toString()]),
+      );
+    final source = PublicBook.source(comic);
+    final dir = await ComicChapterDownload.partialDirFor(comic, row);
+    dir.createSync(recursive: true);
+    final list = File(p.join(dir.path, 'pages.json'))
+      ..writeAsStringSync('["https://img.example/1?old"]');
+    File(p.join(dir.path, '0001.png')).writeAsBytesSync(image);
+    expect(await ComicChapterDownload.pageUrls(source, comic, row), [
+      'https://img.example/1?new',
+    ]);
+    expect(list.readAsStringSync(), contains('?new'));
+    final cbz = await ComicChapterDownload.download(source, comic, row);
+    expect(dir.existsSync(), isFalse);
+    expect(ComicChapterFiles.readPageSync(cbz.path, '0001.png'), image);
+    expect(
+      await ComicChapterDownload.pageBytes(
+        source,
+        comic,
+        row,
+        0,
+        'https://img.example/1?old',
+      ),
+      image,
+    );
+  });
 
   test('正文裡依序的圖片網址：img 標記與整行網址', () {
     const content =

@@ -6,6 +6,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' as html;
 import 'package:night_reader/core/chinese/ui_language.dart';
+import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/features/search/ai_find/app_ai_find_library.dart';
@@ -51,12 +53,14 @@ class CatalogEntry {
     this.date = '',
     this.locked = false,
     this.pages = const [],
+    this.chapterUrl,
   });
   final String title;
   final Uri? url;
   final String date;
   final bool locked;
   final List<Uri> pages;
+  final String? chapterUrl;
   int? get number {
     final match = RegExp(r'^(?:第\s*)?(\d{1,6})(?!\d|\.\d)')
         .firstMatch(title.trim());
@@ -65,7 +69,14 @@ class CatalogEntry {
 }
 
 class ChatCatalog {
-  const ChatCatalog(this.source, this.entries, {this.index, this.local});
+  const ChatCatalog(
+    this.source,
+    this.entries, {
+    this.index,
+    this.local,
+    this.shelfCopy,
+  });
+  final ({Book info, List<BookChapter> toc})? shelfCopy;
   final String source;
   final Uri? index;
   final SearchBook? local;
@@ -309,6 +320,7 @@ Future<ChatCatalog?> sourceCatalog(
   }
   final library = AppAiFindLibrary(
     scope: scope,
+    requireCompleteCatalog: true,
     searchLimit: const Duration(seconds: 12),
   );
   final found = await library.search(
@@ -327,26 +339,37 @@ Future<ChatCatalog?> sourceCatalog(
     if (token.isCancelled) break;
     try {
       final toc = await library.catalog(b, token);
-      final result = ChatCatalog(b.originName ?? '已有書源', [
-        for (final c in toc.reversed)
-          CatalogEntry(
-            c.title,
-            locked: c.isVip || _restricted.hasMatch(c.tag ?? ''),
-          ),
-      ], local: b);
+      final result = ChatCatalog(
+        b.originName ?? '已有書源',
+        [
+          for (final c in toc.reversed)
+            CatalogEntry(
+              c.title,
+              chapterUrl: c.url,
+              locked: c.isVip || _restricted.hasMatch(c.tag ?? ''),
+            ),
+        ],
+        local: b,
+        shelfCopy: library.shelfCopy(b),
+      );
       if (!query.accepts(result)) continue;
       var readable = true;
       for (final row in result.select(query.reply)) {
         if (token.isCancelled) return null;
+        if (book.kind == 'comic') {
+          final c = toc[toc.length - 1 - result.entries.indexOf(row)];
+          if (!await library.readableComic(b, c, token)) {
+            readable = false;
+            break;
+          }
+          continue;
+        }
         final chapter = await library.chapter(
           b,
           toc.length - result.entries.indexOf(row),
           token,
         );
-        if (_restricted.hasMatch(chapter.text) ||
-            (book.kind == 'comic'
-                ? !chapter.text.contains('（插圖）')
-                : chapter.text.length < 60)) {
+        if (_restricted.hasMatch(chapter.text) || chapter.text.length < 60) {
           readable = false;
           break;
         }

@@ -13,6 +13,7 @@ import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/source/source_interaction.dart';
+import 'package:night_reader/core/source/public_book.dart';
 
 /// 正文完整性優先的抓取器。
 ///
@@ -36,6 +37,9 @@ final class CompleteContentFetcher {
     int? pageConcurrency,
     CancelToken? cancelToken,
   }) async {
+    if (PublicBook.owns(book)) {
+      return PublicBook.content(book, chapter, cancelToken);
+    }
     // 同 Legado `WebBook.getContentAwait`：正文規則空白時正文就是章節網址
     // （有聲書的章節網址本身是音訊），不抓。文字書照舊沒有正文：Legado 把
     // 網址顯示出來但不存，夜讀存成正文的話，下載會把整本記成下載好了。

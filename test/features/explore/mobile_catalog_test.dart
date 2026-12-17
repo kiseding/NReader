@@ -1,0 +1,315 @@
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:night_reader/core/database/app_database.dart';
+import 'package:night_reader/core/database/dao/book_dao.dart';
+import 'package:night_reader/core/database/dao/book_source_dao.dart';
+import 'package:night_reader/core/database/dao/book_group_dao.dart';
+import 'package:night_reader/core/database/dao/chapter_dao.dart';
+import 'package:night_reader/core/di/injection.dart';
+import 'package:night_reader/core/engine/web_book/complete_content_fetcher.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
+import 'package:night_reader/core/source/public_pages.dart';
+import 'package:night_reader/features/bookshelf/ai_shelf.dart';
+import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
+import 'package:night_reader/features/explore/chat_catalog.dart';
+import 'package:night_reader/features/explore/chat_reply.dart';
+import 'package:night_reader/features/explore/mobile_catalog.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../test_helper.dart';
+
+class _Pages extends PublicPages {
+  _Pages(super.token, this.html, this.calls);
+  final Map<String, String> html;
+  final List<String> calls;
+  @override
+  Future<String> read(Uri uri) async {
+    calls.add('$uri');
+    return html['$uri'] ?? (throw const FormatException());
+  }
+
+  @override
+  Future<Uint8List> image(Uri uri) async {
+    calls.add('$uri');
+    return Uint8List.fromList(uri.path.replaceAll('copy', '1').codeUnits);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final thread = Uri.parse('https://tieba.baidu.com/p/123');
+  const post = '''<h1>《星河》第3話</h1>
+  <div data-floor="3" data-user-id="73"><div class="post-body"><img data-page="1" src="/3"><img src="/copy"></div></div>
+  <div data-floor="2" data-user-id="5"><div class="post-body"><img src="/bad"></div></div>
+  <div class="l_post" data-field='{"content":{"post_no":1},"author":{"user_id":73}}'><div class="d_post_content"><img data-original="/1?token=a%2Bb&amp;p=1" src="/thumb"><blockquote><img src="/bad"></blockquote><span class="lzl_panel"><img src="/bad"></span><img src="/2"></div></div>''';
+  test('只取可確認的一樓作者，樓層正序、樓內原序，無法確認時不回退', () {
+    expect(PublicChapterPage(thread, post).images().map((u) => u.path), [
+      '/1',
+      '/2',
+      '/3',
+      '/copy',
+    ]);
+    for (final page in [
+      post.replaceFirst('"user_id":73', '"user_id":0'),
+      post.replaceFirst('"post_no":1', '"post_no":4'),
+      post.replaceFirst('class="l_post"', 'class="l_post" data-user-id="2"'),
+      '<article><img src="/bad"></article>',
+    ]) {
+      expect(
+        () => PublicChapterPage(thread, page).images(),
+        throwsFormatException,
+      );
+    }
+  });
+  test('一般頁只接受連續頁碼，拒絕限制、缺頁、私網和禁止抓取的路徑', () {
+    final uri = Uri.parse('https://work.example/chapters/2');
+    const html =
+        '<article><img data-page="2" src="/2"><img data-page="1" src="/1"></article>';
+    expect(PublicChapterPage(uri, html).images().map((u) => u.path), [
+      '/1',
+      '/2',
+    ]);
+    for (final page in [
+      html.replaceFirst('"2"', '"3"'),
+      html.replaceFirst('/2', 'https://127.0.0.1/2'),
+      html.replaceFirst('/2', 'https://local.lan/2'),
+      '<h1>付费</h1>$html',
+      '<div class="paywall"></div>$html',
+    ]) {
+      expect(
+        () => PublicChapterPage(uri, page).images(),
+        throwsFormatException,
+      );
+    }
+    expect(
+      PublicPages.allowed('User-agent: *\nDisallow: /chapters/*', uri),
+      isFalse,
+    );
+    expect(
+      PublicPages.allowed('User-agent: Nreader\nDisallow: /', uri),
+      isFalse,
+    );
+    expect(PublicPages.allowed('User-agent: *\nDisallow: /paid', uri), isTrue);
+  });
+  group('手機書架', () {
+    late AiShelf shelf;
+    late MobileCatalog mobile;
+    late Map<String, String> html;
+    late List<String> calls;
+    late List<Uri> results;
+    late List<String> searches;
+    setUp(() async {
+      await getIt.reset();
+      setupTestDI();
+      SharedPreferences.setMockInitialValues({});
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      getIt
+        ..registerSingleton<SharedPreferences>(
+          await SharedPreferences.getInstance(),
+        )
+        ..registerSingleton<BookDao>(BookDao(db))
+        ..registerSingleton<BookSourceDao>(BookSourceDao(db))
+        ..registerSingleton<ChapterDao>(ChapterDao(db))
+        ..registerSingleton<BookGroupDao>(BookGroupDao(db));
+      final provider = BookshelfProvider(
+        keepBookDownloaded: (url, {hasNewChapters = false}) async {},
+      );
+      addTearDown(provider.dispose);
+      shelf = AiShelf(provider);
+      html = {};
+      calls = [];
+      results = [];
+      searches = [];
+      mobile = MobileCatalog(
+        shelf,
+        openPages: (t) => _Pages(t, html, calls),
+        search: (q, t) async {
+          searches.add(q);
+          return results;
+        },
+      );
+    });
+    CatalogQuery query(String kind) => CatalogQuery(
+      ChatReply(
+        '',
+        [(title: '星河', author: '', kind: kind)],
+        catalog: true,
+        count: 1,
+      ),
+    );
+    test('同一話按段號合併，缺段、換樓主、重號都不採用，換簽名仍須核對舊頁序', () async {
+      final second = thread.resolve('/p/124');
+      results = [second, thread];
+      String part(int n, {int id = 73, String tag = 'old'}) =>
+          '<h1>星河第3話（$n/2）</h1><div data-floor="1" data-user-id="$id"><div class="post-body"><img src="/$n?key=$tag"></div></div>';
+      html['$thread'] = part(1);
+      for (final bad in ['', part(1), part(2, id: 5)]) {
+        html['$second'] = bad;
+        await expectLater(
+          mobile.lookup(query('comic'), CancelToken()),
+          throwsFormatException,
+        );
+      }
+      html['$second'] = part(2);
+      final copy = (await mobile.lookup(
+        query('comic'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final saved = await shelf.save(copy.info, copy.toc);
+      final row = (await shelf.provider.chapterDao.getByBook(saved.bookUrl))
+          .single;
+      expect(PublicBook.parts(row), [thread, second]);
+      expect(PublicBook.images(row).map((u) => u.path), ['/1', '/2']);
+      final client = _Pages(CancelToken(), html, calls);
+      addTearDown(client.close);
+      Future<String> refresh() => PublicBook.content(
+        saved,
+        row,
+        client.token,
+        force: true,
+        client: client,
+      );
+      html['$second'] = part(2, tag: 'new').replaceFirst('/2?', '/4?');
+      await expectLater(refresh(), throwsFormatException);
+      expect(PublicBook.images(row).last.query, 'key=old');
+      html['$second'] = part(2, tag: 'new');
+      expect(await refresh(), endsWith('/2?key=new'));
+      await PublicBook.rememberImages(row);
+      final updated = await shelf.provider.chapterDao.getByUrl(
+        saved.bookUrl,
+        row.url,
+      );
+      expect(PublicBook.images(updated!).last.query, 'key=new');
+    });
+    test('不同網站補齊免費章節，收費的同話不拿來當備援，取消不入架', () async {
+      results = [
+        Uri.parse('https://a.example/list'),
+        Uri.parse('https://b.example/list'),
+      ];
+      html = {
+        '${results.first}': '<h1>星河</h1><main><a href="/1">第1章</a><a class="vip" href="/2">第2章</a></main>',
+        '${results.last}': '<h1>星河</h1><main><a href="/2">第2章</a></main>',
+        'https://a.example/1': '<h1>第1章</h1><article>${'正文' * 60}</article>',
+        'https://b.example/2': '<h1>第2章</h1><article>${'正文' * 60}</article>',
+      };
+      final result = await mobile.lookup(
+        CatalogQuery(
+          ChatReply('', query('novel').reply.books, catalog: true, count: 2),
+        ),
+        CancelToken(),
+      );
+      final copy = result!.shelfCopy!;
+      expect(copy.toc.map(PublicBook.primary).map((u) => u.host), [
+        'a.example',
+        'b.example',
+      ]);
+      expect(calls, isNot(contains('https://a.example/2')));
+      final token = CancelToken()..cancel();
+      await expectLater(
+        shelf.save(copy.info, copy.toc, token: token),
+        throwsFormatException,
+      );
+      expect(await shelf.books(), isEmpty);
+    });
+    test('樓主直鏈經本機去重，入架後從資料庫開漫畫仍保留完整網址', () async {
+      results = [thread];
+      html['$thread'] = post;
+      final found = (await mobile.lookup(query('comic'), CancelToken()))!;
+      expect(found.entries.single.pages.map((u) => u.path), ['/1', '/2', '/3']);
+      expect(calls.join(), isNot(contains('/bad')));
+      final copy = found.shelfCopy!;
+      await shelf.save(copy.info, copy.toc);
+      final saved = (await shelf.books()).single;
+      expect(PublicBook.owns(saved), isTrue);
+      final row = (await shelf.provider.chapterDao.getByBook(saved.bookUrl))
+          .single;
+      final source = await shelf.provider.sourceDao.getByUrl(saved.origin);
+      expect(source!.enabled, isFalse);
+      expect(
+        await CompleteContentFetcher.fetch(source, saved, row),
+        'https://tieba.baidu.com/1?token=a%2Bb&p=1\nhttps://tieba.baidu.com/2\nhttps://tieba.baidu.com/3',
+      );
+    });
+    test('續讀先查已記錄目錄，失效才重搜，換域名補章保留快取鍵與字元位置', () async {
+      const site = 'https://a.example';
+      const next = 'https://b.example';
+      String toc(List<int> chapters) =>
+          '<h1>星河</h1><main>${chapters.map((n) => '<a href="/$n">第$n章</a>').join()}</main>';
+      String chapter(int n) => '<h1>第$n章</h1><article>${'正文' * 60}</article>';
+      results = [Uri.parse('$site/book')];
+      html = {
+        '$site/book': toc([3, 1]),
+        '$site/3': chapter(3),
+      };
+      final copy = (await mobile.lookup(
+        query('novel'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final book = await shelf.save(copy.info, copy.toc);
+      await shelf.provider.bookDao.upsert(
+        book
+          ..chapterIndex = 1
+          ..durChapterTime = 90
+          ..durChapterTitle = '第3章'
+          ..charOffset = 43,
+      );
+      searches.clear();
+      final token = CancelToken();
+      final checked = await shelf.resume(
+        book.bookUrl,
+        token,
+        check: (b) => mobile.check(b, token),
+      );
+      expect(checked!.notice, contains('沒有新增'));
+      expect(searches, isEmpty);
+      results = [Uri.parse('$next/new')];
+      html = {
+        '$next/new': toc([1, 2, 3]),
+        '$next/3': chapter(3),
+      };
+      final fixed = await shelf.resume(
+        book.bookUrl,
+        token,
+        check: (b) => mobile.check(b, token),
+      );
+      expect(searches.single, isNot(contains('第3章')));
+      expect(fixed!.book.chapterIndex, 2);
+      expect(fixed.book.charOffset, 43);
+      expect(PublicBook.indexes(fixed.book).first.host, 'b.example');
+      final rows = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+      expect(rows.map((r) => r.title), ['第1章', '第2章', '第3章']);
+      expect(rows.last.url, '$site/3');
+      expect(PublicBook.primary(rows.last).toString(), '$next/3');
+      expect(await shelf.chapterIndex(book, rows.last.url), 2);
+      html.clear();
+      results.clear();
+      final offline = await shelf.resume(
+        book.bookUrl,
+        token,
+        check: (b) => mobile.check(b, token),
+      );
+      expect(offline!.notice, contains('無法確認'));
+      expect(offline.book.charOffset, 43);
+    });
+    test('已知更新下限和收費標記阻止誤報，不抓受限章節', () async {
+      results = [Uri.parse('https://a.example/book')];
+      html['${results.single}'] =
+          '<h1>星河</h1><main><a class="vip" href="/3">第3章</a></main>';
+      await expectLater(
+        mobile.lookup(query('novel'), CancelToken()),
+        throwsFormatException,
+      );
+      await expectLater(
+        mobile.lookup(query('novel')..minimumLatest = 4, CancelToken()),
+        throwsFormatException,
+      );
+      expect(calls, ['${results.single}', '${results.single}']);
+      expect(await shelf.books(), isEmpty);
+    });
+  });
+}

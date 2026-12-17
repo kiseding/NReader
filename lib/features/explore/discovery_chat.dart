@@ -4,6 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:night_reader/core/ai_repair/ai_chat_client.dart';
 import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
+import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/features/bookshelf/ai_shelf.dart';
+import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
+import 'package:night_reader/features/reader/session/reader_open_target.dart';
+import 'package:night_reader/shared/navigation/book_open_route.dart';
+import 'package:provider/provider.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/features/about/external_url_launcher.dart';
@@ -22,11 +29,19 @@ import 'chat_catalog.dart';
 import 'chat_reply.dart';
 import 'explore_page.dart';
 import 'personal_library.dart';
+import 'mobile_catalog.dart';
 
 enum _Action { library, sources, agent, settings }
 
 class DiscoveryChat extends StatefulWidget {
-  const DiscoveryChat({super.key, this.ask, this.lookup, this.launcher});
+  const DiscoveryChat({
+    super.key,
+    this.ask,
+    this.lookup,
+    this.launcher,
+    this.shelfMode = false,
+  });
+  final bool shelfMode;
   final Future<String> Function(List<AiMessage>, CancelToken)? ask;
   final CatalogLookup? lookup;
   final Future<bool> Function(Uri)? launcher;
@@ -52,6 +67,138 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   String? _pending, _error;
   String? _endpoint;
   String? _checking;
+  String? _reading;
+  List<Book> _books = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.shelfMode) _reloadShelf();
+  }
+
+  Future<void> _reloadShelf() async {
+    try {
+      final books = await AiShelf(context.read<BookshelfProvider>()).books();
+      if (mounted) setState(() => _books = books);
+    } catch (_) {
+      if (mounted) setState(() => _error = '無法讀取 AI 書架');
+    }
+  }
+
+  Future<void> _resume(String title, {String? url, String? chapterUrl}) async {
+    if (_token != null) return;
+    final token = CancelToken();
+    final provider = context.read<BookshelfProvider>();
+    final shelf = AiShelf(provider);
+    setState(() {
+      _token = token;
+      _error = null;
+      _reading = '正在讀取 AI 書架…';
+    });
+    _bottom();
+    try {
+      final books = await shelf.books();
+      if (!mounted || token.isCancelled) return;
+      _books = books;
+      final matches = url == null
+          ? await AiShelf.matches(books, title)
+          : books.where((b) => b.bookUrl == url).toList();
+      if (!mounted || token.isCancelled) return;
+      if (matches.isEmpty) {
+        _error = books.isEmpty
+            ? 'AI 書架還沒有書。告訴我想看的作品，或在書架長按書籍加入。'
+            : 'AI 書架中找不到這本書。';
+        return;
+      }
+      Book? book = matches.first;
+      if (matches.length > 1) {
+        book = await showAppActionSheet<Book>(
+          context: context,
+          title: '要繼續讀哪一本？',
+          actions: [
+            for (final choice in matches)
+              AppSheetAction(
+                value: choice,
+                label: choice.name,
+                subtitle: _summary(choice),
+              ),
+          ],
+        );
+      }
+      if (!mounted || book == null || token.isCancelled) return;
+      setState(
+        () => _reading = book!.isLocal ? '正在開啟本地書…' : '正在用原書源檢查《${book.name}》…',
+      );
+      final selected = book;
+      final index = chapterUrl == null
+          ? null
+          : await shelf.chapterIndex(selected, chapterUrl);
+      if (chapterUrl != null && index == null) {
+        _error = '章節已變更或無法免費閱讀，請重新查詢。';
+        return;
+      }
+      final checking = CancelToken();
+      final result = index != null
+          ? (book: selected, notice: '開啟《${selected.name}》')
+          : await shelf.resume(
+              selected.bookUrl,
+              token,
+              check: PublicBook.owns(selected)
+                  ? (b) => MobileCatalog(shelf).check(b, checking)
+                  : null,
+            );
+      checking.cancel();
+      if (!mounted ||
+          token.isCancelled ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      if (result == null) {
+        _error = '書籍或書源已變更，請重新選書。';
+        return;
+      }
+      _error = result.notice;
+      AppNotice.of(context).show(result.notice);
+      await Navigator.of(context).push(
+        BookOpenRoute(
+          book: result.book,
+          openTarget: index == null
+              ? ReaderOpenTarget.resume(result.book)
+              : ReaderOpenTarget.chapterStart(index),
+        ),
+      );
+      if (mounted) await provider.loadBooks();
+      if (mounted) await _reloadShelf();
+    } catch (_) {
+      if (mounted && !token.isCancelled) _error = '無法開啟這本書，請檢查書架與下載內容。';
+    } finally {
+      if (mounted && identical(token, _token)) {
+        setState(() {
+          _token = null;
+          _reading = null;
+        });
+      }
+    }
+  }
+
+  String _metadata(Book book) => [
+    context.ui(book.bookKind == BookSourceKind.comic ? '漫畫' : '小說'),
+    if (book.author.isNotEmpty) book.author,
+    if (book.originName.isNotEmpty) book.originName,
+  ].join(' · ');
+
+  String _progress(Book book) => [
+    if (book.durChapterTime > 0)
+      context.ui(
+        '讀至 ${book.durChapterTitle ?? '第 ${book.chapterIndex + 1} ${book.bookKind == BookSourceKind.comic ? '話' : '章'}'}',
+      )
+    else
+      context.ui('未讀'),
+    if (book.latestChapterTitle case final latest? when latest.isNotEmpty)
+      context.ui('更新至 $latest'),
+  ].join(' · ');
+
+  String _summary(Book book) => '${_metadata(book)}\n${_progress(book)}';
 
   @override
   void dispose() {
@@ -68,7 +215,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     setState(() {
       _turns.clear();
       _token = null;
-      _pending = _error = _endpoint = _checking = null;
+      _pending = _error = _endpoint = _checking = _reading = null;
     });
   }
 
@@ -78,6 +225,15 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   Future<void> _send([String? choice, ChatReply? explicit]) async {
     final text = choice ?? _draft.text.trim();
     if (text.isEmpty || _token != null) return;
+    if (widget.shelfMode && explicit == null) {
+      final title = AiShelf.resumeTitle(text);
+      if (title != null) {
+        if (choice == null) _draft.clear();
+        FocusScope.of(context).unfocus();
+        await _resume(title);
+        return;
+      }
+    }
     final token = CancelToken();
     setState(() {
       _token = token;
@@ -89,7 +245,10 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     _bottom();
     try {
       final messages = [
-        discoveryPrompt(libraryConnected: _library.connected),
+        discoveryPrompt(
+          libraryConnected: _library.connected,
+          shelfMode: widget.shelfMode,
+        ),
         for (final turn in _turns.skip(
           _turns.length > 6 ? _turns.length - 6 : 0,
         )) ...[
@@ -147,26 +306,55 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             widget.lookup != null
                 ? [widget.lookup!]
                 : [
-                    if (_library.connected) comicProgress else publicComic,
-                    if (_library.connected) _library.catalog,
-                    if (!_library.connected || book.kind != 'comic')
+                    if (widget.shelfMode) ...[
                       sourceCatalog,
+                      comicProgress,
+                      MobileCatalog(
+                        AiShelf(context.read<BookshelfProvider>()),
+                        endpoint: _endpoint,
+                      ).lookup,
+                    ] else ...[
+                      if (_library.connected) comicProgress else publicComic,
+                      if (_library.connected) _library.catalog,
+                      if (!_library.connected || book.kind != 'comic')
+                        sourceCatalog,
+                    ],
                   ],
           );
           if (catalog == null) {
             status = reply.chapter == null ? 'missing' : 'chapter_missing';
-            notice = _library.connected
+            notice = widget.shelfMode
+                ? '沒有找到可核對的免費章節。請確認找書模型支援聯網搜尋並回傳來源，或檢查已啟用的書源。'
+                : _library.connected
                 ? '暫時找不到這些章節的免費來源。'
-                : '目前找不到這些章節的免費來源。從「更多」連上個人追更書庫後，可跨網站搜尋。';
+                : '目前找不到這些章節的免費來源，可檢查已啟用的書源或稍後重試。';
           } else {
             status = 'found';
+            if (widget.shelfMode && mounted && !token.isCancelled) {
+              final copy = catalog.shelfCopy;
+              if (copy != null) {
+                try {
+                  await AiShelf(context.read<BookshelfProvider>())
+                      .save(copy.info, copy.toc, token: token);
+                  if (mounted) await _reloadShelf();
+                  notice = '已加入 AI 書架，點書名即可閱讀。';
+                } catch (_) {
+                  notice = '找到章節，但無法加入 AI 書架。請確認分組是否已滿。';
+                }
+              } else {
+                notice = '只找到外部章節連結，尚未加入 AI 書架。';
+              }
+            }
             if (reply.chapter == null && catalog.entries.length < reply.count) {
-              notice = '目前只找到 ${catalog.entries.length} 個可免費閱讀的章節。';
+              notice =
+                  '${notice ?? ''}目前只找到 ${catalog.entries.length} 個可免費閱讀的章節。';
             }
           }
         } on Exception {
           status = 'error';
-          notice = '暫時無法確認免費來源。請檢查連線或更新書庫伺服器後重試。';
+          notice = widget.shelfMode
+              ? '暫時無法核對免費章節。請檢查網路和找書模型的聯網搜尋功能。'
+              : '暫時無法確認免費來源。請檢查連線或稍後重試。';
         }
       }
       if (!mounted || token.isCancelled) return;
@@ -208,14 +396,23 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     final action = await showAppActionSheet<String>(
       context: context,
       title: book.title,
-      actions: const [
-        AppSheetAction(label: '找免費章節', value: 'catalog', icon: Icons.list_alt),
+      actions: [
         AppSheetAction(
-          label: '交給個人書庫找書並追更',
-          value: 'subscribe',
-          icon: Icons.cloud_outlined,
+          label: widget.shelfMode ? '找免費章節並加入 AI 書架' : '找免費章節',
+          value: 'catalog',
+          icon: Icons.list_alt,
         ),
-        AppSheetAction(label: '搜尋已有書源', value: 'search', icon: Icons.search),
+        if (!widget.shelfMode)
+          const AppSheetAction(
+            label: '交給個人書庫找書並追更',
+            value: 'subscribe',
+            icon: Icons.cloud_outlined,
+          ),
+        const AppSheetAction(
+          label: '搜尋已有書源',
+          value: 'search',
+          icon: Icons.search,
+        ),
       ],
     );
     if (!mounted || action == null) return;
@@ -247,34 +444,43 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     return Scaffold(
       backgroundColor: bg,
       appBar: GlassNavHeader(
-        title: 'AI 找書',
+        title: widget.shelfMode ? 'AI 書架' : 'AI 找書',
         backgroundColor: bg,
-        leading: GlassIconButton(
-          icon: Icons.add_rounded,
-          tooltip: '新對話',
-          onPressed: _reset,
-        ),
+        leading: widget.shelfMode
+            ? null
+            : GlassIconButton(
+                icon: Icons.add_rounded,
+                tooltip: '新對話',
+                onPressed: _reset,
+              ),
         actions: [
+          if (widget.shelfMode)
+            GlassIconButton(
+              icon: Icons.add_rounded,
+              tooltip: '新對話',
+              onPressed: _reset,
+            ),
           GlassMenuButton<_Action>(
             icon: Icons.more_horiz_rounded,
             tooltip: '更多',
-            entriesBuilder: (_) => const [
-              GlassMenuItem(
-                value: _Action.library,
-                label: '個人追更書庫',
-                icon: Icons.cloud_outlined,
-              ),
-              GlassMenuItem(
+            entriesBuilder: (_) => [
+              if (!widget.shelfMode)
+                const GlassMenuItem(
+                  value: _Action.library,
+                  label: '個人追更書庫',
+                  icon: Icons.cloud_outlined,
+                ),
+              const GlassMenuItem(
                 value: _Action.sources,
                 label: '瀏覽書源',
                 icon: Icons.explore_outlined,
               ),
-              GlassMenuItem(
+              const GlassMenuItem(
                 value: _Action.agent,
                 label: '在書源中用 AI 找書',
                 icon: Icons.manage_search,
               ),
-              GlassMenuItem(
+              const GlassMenuItem(
                 value: _Action.settings,
                 label: 'AI 服務',
                 icon: Icons.settings_outlined,
@@ -294,6 +500,53 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           padding: ReadableWidth.cardInsetOf(context),
           child: Column(
             children: [
+              if (widget.shelfMode &&
+                  _books.isNotEmpty &&
+                  MediaQuery.viewInsetsOf(context).bottom == 0)
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _books.length,
+                    itemBuilder: (context, i) {
+                      final book = _books[i];
+                      return Card(
+                        elevation: 0,
+                        color: scheme.surface,
+                        child: ListTile(
+                          leading: Icon(
+                            Icons.menu_book_outlined,
+                            color: scheme.primary,
+                          ),
+                          title: Text(
+                            book.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          isThreeLine: true,
+                          subtitle: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final line in [
+                                _metadata(book),
+                                _progress(book),
+                              ])
+                                Text(
+                                  line,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: busy
+                              ? null
+                              : () => _resume('', url: book.bookUrl),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               Expanded(
                 child: ListView.builder(
                   controller: _scroll,
@@ -304,6 +557,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   itemCount: _turns.length + 1,
                   itemBuilder: (context, index) {
                     if (index == 0) {
+                      if (_reading case final status?) {
+                        return _line(context.ui(status), false);
+                      }
                       if (_pending case final question?) {
                         return Column(
                           children: [
@@ -324,7 +580,13 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                       }
                       if (empty) {
                         return _line(
-                          context.ui('今天想看什麼？說說喜歡的故事、想找的書，或不想踩的雷。'),
+                          context.ui(
+                            widget.shelfMode
+                                ? _books.isEmpty
+                                      ? '告訴我想看的作品，找到可讀書源就會加入這裡。也可以在書架長按一本書，選「加入 AI 書架」。'
+                                      : '說「繼續閱讀」，我會先用原書源檢查更新，再回到上次的位置。'
+                                : '今天想看什麼？說說喜歡的故事、想找的書，或不想踩的雷。',
+                          ),
                           false,
                         );
                       }
@@ -363,7 +625,24 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                                   trailing: const Icon(
                                     Icons.chevron_right_rounded,
                                   ),
-                                  onTap: busy ? null : () => _open(book),
+                                  onTap: busy
+                                      ? null
+                                      : () {
+                                          final url = turn
+                                              .catalog
+                                              ?.shelfCopy
+                                              ?.info
+                                              .bookUrl;
+                                          if (widget.shelfMode &&
+                                              url != null &&
+                                              _books.any(
+                                                (b) => b.bookUrl == url,
+                                              )) {
+                                            _resume('', url: url);
+                                          } else {
+                                            _open(book);
+                                          }
+                                        },
                                 ),
                                 if (turn.catalog case final catalog?)
                                   ..._rows(catalog, turn.reply),
@@ -389,6 +668,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      if (widget.shelfMode && _books.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ActionChip(
+                            label: Text(context.ui('繼續閱讀')),
+                            onPressed: () => _resume(''),
+                          ),
+                        ),
                       for (final s
                           in empty
                               ? ['懸疑漫畫', '輕鬆的小說', '推薦一本完結作品']
@@ -479,6 +766,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   List<Widget> _rows(ChatCatalog catalog, ChatReply reply) {
     final local = catalog.local;
+    final url = catalog.shelfCopy?.info.bookUrl;
+    final saved =
+        widget.shelfMode && url != null && _books.any((b) => b.bookUrl == url);
     void openIndex() {
       if (local != null) {
         _page(
@@ -512,12 +802,22 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 context.ui('${row.pages.length} 頁 · 圖片連結'),
             ].join(' · '),
           ),
-          trailing: row.pages.isNotEmpty
+          trailing: saved && row.pages.isNotEmpty
+              ? IconButton(
+                  tooltip: context.ui('圖片連結'),
+                  onPressed: () => _images(row),
+                  icon: const Icon(Icons.collections_outlined, size: 18),
+                )
+              : saved && row.chapterUrl != null
+              ? const Icon(Icons.menu_book_outlined, size: 18)
+              : row.pages.isNotEmpty
               ? const Icon(Icons.collections_outlined, size: 18)
               : row.url == null
               ? null
               : const Icon(Icons.open_in_new_rounded, size: 18),
-          onTap: row.pages.isNotEmpty
+          onTap: saved && row.chapterUrl != null
+              ? () => _resume('', url: url, chapterUrl: row.chapterUrl)
+              : row.pages.isNotEmpty
               ? () => _images(row)
               : row.url == null
               ? null

@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/exception/app_exception.dart';
 import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
@@ -118,6 +119,7 @@ class WebBook {
     Book book, {
     CancelToken? cancelToken,
   }) async {
+    if (PublicBook.owns(book)) return book;
     if (book.infoHtml != null && book.infoHtml!.isNotEmpty) {
       final parsed = await BookInfoParser.parse(
         source: source,
@@ -164,6 +166,7 @@ class WebBook {
     CancelToken? cancelToken,
     bool requireComplete = false,
   }) async {
+    if (PublicBook.owns(book)) return PublicBook.refresh(book, cancelToken);
     final effectivePageConcurrency = pageConcurrency ?? _pageConcurrency;
     final rule = AnalyzeRule(source: source, ruleData: book);
     try {
