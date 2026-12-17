@@ -204,12 +204,14 @@ class AppAiFindLibrary implements AiFindLibrary {
     );
   }
 
-  @override
-  Future<AiFindChapter> chapter(
+  /// 只取目錄。發現頁查更新時不需要讀取任何正文。
+  Future<List<BookChapter>> catalog(SearchBook book, CancelToken cancelToken) =>
+      _describeFailure(cancelToken, () => _catalog(book, cancelToken));
+
+  Future<List<BookChapter>> _catalog(
     SearchBook book,
-    int number,
     CancelToken cancelToken,
-  ) => _describeFailure(cancelToken, () async {
+  ) async {
     final source = await _source(book.origin);
     final info = await _info(book, cancelToken);
     final toc = _tocs[book.bookUrl] ??= [
@@ -221,6 +223,18 @@ class AppAiFindLibrary implements AiFindLibrary {
         if (!chapter.isVolume) chapter,
     ];
     if (toc.isEmpty) throw const AiFindUnreadable('目錄是空的');
+    return toc;
+  }
+
+  @override
+  Future<AiFindChapter> chapter(
+    SearchBook book,
+    int number,
+    CancelToken cancelToken,
+  ) => _describeFailure(cancelToken, () async {
+    final toc = await _catalog(book, cancelToken);
+    final source = await _source(book.origin);
+    final info = await _info(book, cancelToken);
     final index = number == aiFindLastChapter ? toc.length : number;
     if (index > toc.length) {
       throw AiFindUnreadable('沒有第 $index 章，共 ${toc.length} 章');

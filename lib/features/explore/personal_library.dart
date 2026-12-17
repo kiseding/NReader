@@ -13,12 +13,33 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
+import 'chat_catalog.dart';
 import 'chat_reply.dart';
 
 /// Only the lifetime of this tab. Never send library credentials to a redirect.
 class PersonalLibrary {
   Dio? _api;
   bool _busy = false;
+  bool get connected => _api != null;
+
+  Future<ChatCatalog?> catalog(Suggestion book, CancelToken token) async {
+    final api = _api;
+    if (api == null) return null;
+    final kind = book.kind == 'comic' ? '漫畫' : '小說';
+    final response = await api.post<Map<String, dynamic>>(
+      '/catalog',
+      cancelToken: token,
+      data: {
+        'title': book.title,
+        'author': book.author,
+        'kind': book.kind,
+        'query': '${book.title} ${book.author} $kind 目錄',
+      },
+    );
+    if (api != _api || response.data == null) return null;
+    return ChatCatalog.fromLibrary(response.data!);
+  }
+
   void close() {
     _api?.close(force: true);
     _api = null;
@@ -33,7 +54,7 @@ class PersonalLibrary {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(context.ui('連到自己的伺服器。權杖只保留到這次關閉 App。')),
+          Text(context.ui('連線後，查目錄時也能用個人書庫搜尋。權杖只保留到這次關閉 App。')),
           TextField(
             autocorrect: false,
             keyboardType: TextInputType.url,

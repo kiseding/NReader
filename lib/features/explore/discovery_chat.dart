@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:night_reader/core/ai_repair/ai_chat_client.dart';
 import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
+import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
+import 'package:night_reader/features/about/external_url_launcher.dart';
+import 'package:night_reader/features/book_detail/book_detail_page.dart';
 import 'package:night_reader/features/search/ai_find/ai_find_page.dart';
 import 'package:night_reader/features/search/search_page.dart';
 import 'package:night_reader/features/source_manager/ai_repair/ai_repair_settings_page.dart';
@@ -13,6 +16,7 @@ import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 
+import 'chat_catalog.dart';
 import 'chat_reply.dart';
 import 'explore_page.dart';
 import 'personal_library.dart';
@@ -20,8 +24,10 @@ import 'personal_library.dart';
 enum _Action { library, sources, agent, settings }
 
 class DiscoveryChat extends StatefulWidget {
-  const DiscoveryChat({super.key, this.ask});
+  const DiscoveryChat({super.key, this.ask, this.lookup, this.launcher});
   final Future<String> Function(List<AiMessage>, CancelToken)? ask;
+  final CatalogLookup? lookup;
+  final Future<bool> Function(Uri)? launcher;
   @override
   State<DiscoveryChat> createState() => _DiscoveryChatState();
 }
@@ -29,11 +35,21 @@ class DiscoveryChat extends StatefulWidget {
 class _DiscoveryChatState extends State<DiscoveryChat> {
   final _draft = TextEditingController();
   final _scroll = ScrollController();
-  final _turns = <({String question, String raw, ChatReply reply})>[];
+  final _turns =
+      <
+        ({
+          String question,
+          String raw,
+          ChatReply reply,
+          ChatCatalog? catalog,
+          String? notice,
+        })
+      >[];
   final _library = PersonalLibrary();
   CancelToken? _token;
   String? _pending, _error;
   String? _endpoint;
+  String? _checking;
 
   @override
   void dispose() {
@@ -50,14 +66,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     setState(() {
       _turns.clear();
       _token = null;
-      _pending = _error = _endpoint = null;
+      _pending = _error = _endpoint = _checking = null;
     });
   }
 
   Future<void> _page(Widget page) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
-  Future<void> _send([String? choice]) async {
+  Future<void> _send([String? choice, ChatReply? explicit]) async {
     final text = choice ?? _draft.text.trim();
     if (text.isEmpty || _token != null) return;
     final token = CancelToken();
@@ -71,14 +87,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     _bottom();
     try {
       final messages = [
-        discoveryPrompt,
+        discoveryPrompt(libraryConnected: _library.connected),
         for (final turn in _turns.skip(
           _turns.length > 6 ? _turns.length - 6 : 0,
         )) ...[AiMessage.user(turn.question), AiMessage.assistant(turn.raw)],
         AiMessage.user(text),
       ];
       final String raw;
-      if (widget.ask case final ask?) {
+      if (explicit != null) {
+        raw = explicit.catalogHistory();
+      } else if (widget.ask case final ask?) {
         raw = await ask(messages, token);
       } else {
         final service = await AiRepairSettings().findService();
@@ -98,7 +116,60 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         ).complete(messages, cancelToken: token)).content;
       }
       if (!mounted || token.isCancelled) return;
-      _turns.add((question: text, raw: raw, reply: ChatReply.parse(raw)));
+      final previous = _turns.reversed
+          .take(6)
+          .map((t) => t.reply.books)
+          .where((b) => b.isNotEmpty)
+          .firstOrNull;
+      final parsed = ChatReply.parse(raw);
+      final reply = explicit ?? parsed.resolve(text, previous ?? const []);
+      ChatCatalog? catalog;
+      String? notice;
+      String? status;
+      if (reply.catalog) {
+        final book = reply.books.single;
+        setState(() => _checking = book.title);
+        try {
+          catalog = await lookupCatalog(
+            book,
+            token,
+            widget.lookup != null
+                ? [widget.lookup!]
+                : [
+                    publicComic,
+                    if (_library.connected) _library.catalog,
+                    sourceCatalog,
+                  ],
+          );
+          if (catalog == null) {
+            status = 'missing';
+            notice = _library.connected
+                ? '沒有找到相符的公開目錄。可核對書名或作者後再試。'
+                : '沒有找到相符的目錄。可從「更多」連上個人追更書庫，再查其他網站。';
+          } else if (catalog.select(reply).isEmpty) {
+            status = 'chapter_missing';
+            notice = '這份目錄沒有標出指定的章號。';
+          } else {
+            status = 'found';
+          }
+        } on Exception {
+          status = 'error';
+          notice = '目錄查詢失敗，暫時無法確認更新。請檢查連線後再試。';
+        }
+      }
+      if (!mounted || token.isCancelled) return;
+      final history = reply.catalog
+          ? reply.catalogHistory(status: status)
+          : identical(parsed, reply)
+          ? raw
+          : reply.text;
+      _turns.add((
+        question: text,
+        raw: history,
+        reply: reply,
+        catalog: catalog,
+        notice: notice,
+      ));
     } catch (_) {
       if (mounted && !token.isCancelled) _error = '沒有收到完整回覆，請檢查 AI 服務或再試一次。';
     } finally {
@@ -107,7 +178,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           _draft.text = text;
         }
         setState(() {
-          _pending = null;
+          _pending = _checking = null;
           _token = null;
         });
         _bottom();
@@ -122,20 +193,26 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   }
 
   Future<void> _open(Suggestion book) async {
-    final cloud = await showAppActionSheet<bool>(
+    final action = await showAppActionSheet<String>(
       context: context,
       title: book.title,
       actions: const [
+        AppSheetAction(label: '查最新目錄', value: 'catalog', icon: Icons.list_alt),
         AppSheetAction(
           label: '交給個人書庫找書並追更',
-          value: true,
+          value: 'subscribe',
           icon: Icons.cloud_outlined,
         ),
-        AppSheetAction(label: '搜尋已有書源', value: false, icon: Icons.search),
+        AppSheetAction(label: '搜尋已有書源', value: 'search', icon: Icons.search),
       ],
     );
-    if (!mounted || cloud == null) return;
-    if (cloud) {
+    if (!mounted || action == null) return;
+    if (action == 'catalog') {
+      await _send(
+        context.ui('查《${book.title}》最新目錄'),
+        ChatReply('', [book], catalog: true),
+      );
+    } else if (action == 'subscribe') {
       await _library.open(context, book: book);
     } else {
       await _page(
@@ -219,7 +296,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         return Column(
                           children: [
                             _line(question, true),
-                            _line(context.ui('正在想適合你的書…'), false),
+                            _line(
+                              context.ui(
+                                _checking == null
+                                    ? '正在想適合你的書…'
+                                    : '正在查《$_checking》的目錄…',
+                              ),
+                              false,
+                            ),
                           ],
                         );
                       }
@@ -240,28 +324,47 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         _line(turn.question, true),
                         if (turn.reply.text.isNotEmpty)
                           _line(turn.reply.text, false),
+                        if (turn.notice case final notice?)
+                          _line(context.ui(notice), false),
                         for (final book in turn.reply.books)
                           Card(
                             margin: const EdgeInsets.only(bottom: 14),
                             elevation: 0,
                             color: scheme.surface,
                             clipBehavior: Clip.antiAlias,
-                            child: ListTile(
-                              leading: Icon(
-                                Icons.menu_book_outlined,
-                                color: scheme.primary,
-                              ),
-                              title: Text(book.title),
-                              subtitle: Text(
-                                [
-                                  context.ui(
-                                    book.kind == 'comic' ? '漫畫' : '小說',
+                            child: Column(
+                              children: [
+                                ListTile(
+                                  leading: Icon(
+                                    Icons.menu_book_outlined,
+                                    color: scheme.primary,
                                   ),
-                                  if (book.author.isNotEmpty) book.author,
-                                ].join(' · '),
-                              ),
-                              trailing: const Icon(Icons.chevron_right_rounded),
-                              onTap: () => _open(book),
+                                  title: Text(book.title),
+                                  subtitle: Text(
+                                    [
+                                      context.ui(
+                                        book.kind == 'comic' ? '漫畫' : '小說',
+                                      ),
+                                      if (book.author.isNotEmpty) book.author,
+                                    ].join(' · '),
+                                  ),
+                                  trailing: const Icon(
+                                    Icons.chevron_right_rounded,
+                                  ),
+                                  onTap: busy ? null : () => _open(book),
+                                ),
+                                if (turn.catalog case final catalog?)
+                                  ..._rows(catalog, turn.reply),
+                                if (turn.reply.catalog && turn.catalog == null)
+                                  TextButton.icon(
+                                    onPressed: busy
+                                        ? null
+                                        : () =>
+                                              _send(turn.question, turn.reply),
+                                    icon: const Icon(Icons.refresh),
+                                    label: Text(context.ui('重試查詢')),
+                                  ),
+                              ],
                             ),
                           ),
                       ],
@@ -326,6 +429,62 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         ),
       ),
     );
+  }
+
+  List<Widget> _rows(ChatCatalog catalog, ChatReply reply) {
+    final local = catalog.local;
+    void openIndex() {
+      if (local != null) {
+        _page(
+          BookDetailPage(
+            searchBook: AggregatedSearchBook(
+              book: local,
+              sources: local.origins.toList(),
+            ),
+          ),
+        );
+      } else if (catalog.index case final uri?) {
+        launchExternalUrlWithFeedback(
+          context,
+          uri.toString(),
+          launcher: widget.launcher,
+        );
+      }
+    }
+
+    return [
+      const Divider(height: 1),
+      for (final row in catalog.select(reply))
+        ListTile(
+          dense: true,
+          title: Text(row.title),
+          subtitle: row.date.isEmpty && !row.locked
+              ? null
+              : Text(
+                  [
+                    if (row.date.isNotEmpty) row.date,
+                    if (row.locked) context.ui('付費'),
+                  ].join(' · '),
+                ),
+          trailing: row.url == null
+              ? null
+              : const Icon(Icons.open_in_new_rounded, size: 18),
+          onTap: row.url == null
+              ? null
+              : () => launchExternalUrlWithFeedback(
+                  context,
+                  row.url.toString(),
+                  launcher: widget.launcher,
+                ),
+        ),
+      ListTile(
+        dense: true,
+        leading: const Icon(Icons.list_alt),
+        title: Text(context.ui('打開完整目錄')),
+        subtitle: Text(catalog.source),
+        onTap: openIndex,
+      ),
+    ];
   }
 
   Widget _line(String text, bool mine) {

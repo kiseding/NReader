@@ -208,7 +208,30 @@ class LibraryTest(unittest.TestCase):
             transport=transport, base_url="https://library.example"
         ) as client:
             self.assertEqual((await client.get("/books")).status_code, 401)
+
+            async def lookup():
+                return await client.post("/catalog", json=WORK.model_dump())
+
+            self.assertEqual((await lookup()).status_code, 401)
+            self.search.assert_not_called()
             client.headers.update({"Authorization": "Bearer " + token})
+            self.search.return_value = [OTHER, URL]
+            result = (await lookup()).json()
+            self.assertEqual(result["url"], URL)
+            self.assertEqual(
+                result["chapters"],
+                [
+                    {"title": f"第{i}章", "url": f"https://old.example/{i}"}
+                    for i in [2, 1]
+                ],
+            )
+            self.assertEqual(
+                [call.args[0] for call in self.fetch.call_args_list], [OTHER, URL]
+            )
+            self.assertEqual(self.lib.list(), [])
+            self.search.return_value = [OTHER]
+            self.assertIsNone((await lookup()).json())
+            self.search.return_value = [URL]
             uid = (await client.post("/books", json=WORK.model_dump())).json()["id"]
             url = "/books/" + uid
             self.assertEqual((await client.get(url + "/file")).status_code, 404)

@@ -6,12 +6,15 @@ from contextlib import asynccontextmanager
 from uuid import UUID
 
 import httpx
+import urllib3
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+import discovery as d
 from discovery import Work, interpret
 from library import Library
+from web import Rejected, Web, target
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +61,48 @@ def create_app():
     @app.get("/books")
     def books():
         return library.list()
+
+    @app.post("/catalog")
+    def catalog(work: Work):
+        # No subscription, content requests or database writes for a chat preview.
+        web = Web()
+        try:
+            candidates = list(d.search(work))
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            raise HTTPException(502, "搜尋服務無法使用") from None
+        failed = False
+        for candidate in candidates:
+            try:
+                url, raw = web.fetch(candidate)
+                index = target(url)
+                if index.scheme != "https" or len(index.path) < 2:
+                    continue
+                _, entries = d.index_page(work, d.document(raw), url)
+                chapters = [
+                    {"title": title, "url": link}
+                    for link, title in reversed(entries)
+                    if link != url
+                    and target(link).scheme == "https"
+                    and len(target(link).path) > 1
+                ]
+                if chapters:
+                    return {"url": url, "chapters": chapters}
+            except Rejected:
+                continue
+            except (
+                httpx.HTTPError,
+                urllib3.exceptions.HTTPError,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                IndexError,
+            ):
+                failed = True
+        if failed:
+            raise HTTPException(502, "目錄暫時無法讀取")
+        return None
 
     @app.post("/books", status_code=202)
     def subscribe(work: Work):
