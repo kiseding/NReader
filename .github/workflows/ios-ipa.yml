@@ -1,0 +1,180 @@
+name: iOS IPA
+
+on:
+  push:
+    branches: ["internal-test/**"]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS 建置機器（Intel 或 Apple Silicon）
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
+      publish:
+        description: 附加到既有的 v* 標籤 Release（一般測試請勿勾選）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # iPhone 版的最小自動檢查（ADR 0003）：在 iPhone 模擬器上打開夜讀，走一遍進書架、
+  # 匯入一本 TXT、開書、進「閱讀偏好」（integration_test/ios_smoke_test.dart）。沒過就不附
+  # IPA，Android 版照常發。模擬器只跑得了開發版，只有正式版才出的錯抓不到。
+  # 和建置同時跑，模擬器卡住時設上限。
+  # 平常 9 分鐘，GitHub 的 macOS 機器忙時建置慢一倍、要 20 分鐘。
+  ios-smoke:
+    name: iOS simulator smoke test
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: "3.47.2"
+          channel: stable
+          cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get
+
+      - name: Boot iPhone simulator
+        id: simulator
+        # 機型與 iOS 版本隨 GitHub 的映像檔更新，從現有的 iPhone 裡挑最新的一台，不寫死。
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available --json |
+            jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[]
+                    | select(.name | startswith("iPhone"))] | last | .udid // empty')"
+          if [[ -z "$udid" ]]; then
+            echo "::error::這台機器上找不到 iPhone 模擬器。"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl list devices available | grep "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Open the app and walk through it
+        # 夜讀一開就閃退時 flutter test 會一直等它連上、不會結束：看到模擬器留下的閃退
+        # 報告，或建置完 3 分鐘還沒開始走，就印出報告、判失敗。
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/ios-smoke.log"
+          reports="$HOME/Library/Logs/DiagnosticReports"
+          marker="$RUNNER_TEMP/ios-smoke.start"
+          touch "$marker"
+          flutter test integration_test/ios_smoke_test.dart \
+            --no-pub --reporter expanded -d "$UDID" > >(tee "$log") 2>&1 &
+          test_pid=$!
+          built_at=""
+          while kill -0 "$test_pid" 2>/dev/null; do
+            crash="$(find "$reports" -name 'Runner*' -newer "$marker" 2>/dev/null | head -n 1)"
+            if [[ -n "$crash" ]]; then
+              echo "::error::夜讀在 iPhone 模擬器上閃退，閃退報告：$crash"
+              head -n 120 "$crash"
+              kill "$test_pid"
+              exit 1
+            fi
+            if [[ -z "$built_at" ]] && grep -q 'Xcode build done' "$log"; then
+              built_at=$SECONDS
+            fi
+            if [[ -n "$built_at" ]] && ! grep -q '打開夜讀、匯入 TXT' "$log" &&
+               (( SECONDS - built_at > 180 )); then
+              echo "::error::建置完 3 分鐘，夜讀還沒在 iPhone 模擬器上打開。"
+              kill "$test_pid"
+              exit 1
+            fi
+            sleep 5
+          done
+          wait "$test_pid"
+
+      - name: Screenshot the simulator
+        if: failure() && steps.simulator.outputs.udid != ''
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/ios-smoke.png"
+
+      - name: Upload the screenshot
+        if: failure() && steps.simulator.outputs.udid != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-smoke-screenshot
+          path: ${{ runner.temp }}/ios-smoke.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 未簽章的 iOS IPA（ADR 0003）：沒有 Apple 開發者帳號，使用者自行用 AltStore／Sideloadly
+  # 簽章安裝。建置不等任何檢查，和模擬器檢查同時跑，建好先存成 artifact；附上去在下面的
+  # publish-ipa。
+  build-ios-ipa:
+    name: Build unsigned iOS IPA
+    timeout-minutes: 60
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
+
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: "3.47.2"
+          channel: stable
+          cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get
+
+      - name: Build unsigned iOS app
+        run: flutter build ios --release --no-codesign --build-number "$(git rev-list --count HEAD)"
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R build/ios/iphoneos/Runner.app "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry Nreader-unsigned.ipa Payload)
+          test -s "$RUNNER_TEMP/ipa/Nreader-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ipa
+          path: ${{ runner.temp }}/ipa/Nreader-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  # 只有指定發版標籤且模擬器通過時才附加。手動測試即使模擬器失敗仍可下載建置產物。
+  publish-ipa:
+    name: Attach IPA to GitHub release
+    needs: [ios-smoke, build-ios-ipa]
+    if: inputs.publish && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ios-ipa
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: >-
+          gh release upload "$TAG_NAME"
+          "Nreader-unsigned.ipa#night-reader-${TAG_NAME}-ios-unsigned.ipa" --clobber
