@@ -79,7 +79,7 @@ final class AiRepairLog {
   void header(String details, {String prompt = ''}) {
     final line = [
       if (CrashHandler.appVersionLine.isNotEmpty)
-        '夜讀${CrashHandler.appVersionLine}',
+        'Nreader${CrashHandler.appVersionLine}',
       details,
       if (prompt.isNotEmpty) '提示詞 $prompt',
       DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now()),

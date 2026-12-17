@@ -221,10 +221,10 @@ void main() {
 
     test('the AI is told a failed connect is not the site answering 500', () {
       // 2026-11-14 實跑：望书阁、大白、色情小说、趣书网、饿狼小说兩件，AI 把
-      // java.connect 連不上時夜讀填的 500 當成網站回的，多花一兩輪。
+      // java.connect 連不上時 Nreader 填的 500 當成網站回的，多花一兩輪。
       expect(
         aiRepairSystemPrompt,
-        allOf(contains('夜讀填的 500'), contains('這段程式送出的請求')),
+        allOf(contains('Nreader 填的 500'), contains('這段程式送出的請求')),
       );
     });
 

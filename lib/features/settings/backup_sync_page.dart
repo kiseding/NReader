@@ -196,7 +196,7 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
       if (!mounted) return;
       if (file != null && await file.exists()) {
         await SharePlus.instance.share(
-          ShareParams(files: [XFile(file.path)], text: '夜讀備份檔'),
+          ShareParams(files: [XFile(file.path)], text: 'Nreader 備份檔'),
         );
       } else if (mounted) {
         AppNotice.of(context).show(failureMessage('建立備份', '沒有產生備份檔'));
@@ -234,7 +234,7 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
       if (!mounted) return;
       final failed = result.failedFiles.join('、');
       final message = result.invalidArchive
-          ? failureMessage('還原', '這不是可用的夜讀備份檔')
+          ? failureMessage('還原', '這不是可用的 Nreader 備份檔')
           : result.failedFiles.isEmpty && result.restoredAny
           ? '還原完成，重新啟動 App 後生效'
           : result.failedFiles.isEmpty

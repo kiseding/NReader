@@ -59,7 +59,7 @@ class BackgroundWorkService : Service() {
         // 用 startForegroundService 啟動的，一定要先 startForeground，不然
         // 系統過幾秒就讓 App 崩潰；工作在服務起來前就結束了也一樣。
         val content = BackgroundWork.content
-        startInForeground(build(content ?: BackgroundWork.Content("夜讀", "", -1)))
+        startInForeground(build(content ?: BackgroundWork.Content(getString(R.string.app_name), "", -1)))
         if (content == null) {
             finish()
         } else {

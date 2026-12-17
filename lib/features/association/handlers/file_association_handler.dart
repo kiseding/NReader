@@ -106,7 +106,7 @@ mixin FileAssociationHandler on AssociationBase {
 
   void _showUnsupportedFile(BuildContext context, String path) {
     if (!context.mounted) return;
-    AppNotice.of(context).show('夜讀不能開啟這個檔案：${p.basename(path)}');
+    AppNotice.of(context).show('Nreader 不能開啟這個檔案：${p.basename(path)}');
   }
 
   Future<void> handleSharedBook(BuildContext context, String path) async {

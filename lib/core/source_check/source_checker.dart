@@ -154,11 +154,11 @@ class SourceChecker {
     if (_source.sourceKind != BookSourceKind.unsupported) return null;
     return const CheckIssue(
       stage: 'filter',
-      message: '夜讀不支援的書源（影視、文件）',
+      message: 'Nreader 不支援的書源（影視、文件）',
       health: SourceRuntimeHealth(
         category: SourceHealthCategory.nonNovel,
         label: nonNovelSourceGroupTag,
-        description: '夜讀不支援的書源（影視、文件）',
+        description: 'Nreader 不支援的書源（影視、文件）',
         allowsSearch: false,
         allowsReading: false,
         cleanupCandidate: true,

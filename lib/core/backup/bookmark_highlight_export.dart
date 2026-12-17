@@ -133,7 +133,9 @@ Future<void> shareBookmarksAndHighlights(
       if (book.items.isNotEmpty) book,
   ];
   if (kept.isEmpty) return;
-  final title = kept.length == 1 ? '${kept.single.bookName} 書籤與標註' : '夜讀書籤與標註';
+  final title = kept.length == 1
+      ? '${kept.single.bookName} 書籤與標註'
+      : 'Nreader 書籤與標註';
   final file = await AppStoragePaths.shareExportFile(
     '${title.replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_')}.md',
   );

@@ -111,12 +111,13 @@ mixin BookshelfImportMixin on BookshelfProviderBase {
   /// 沒有漫畫時傳回 null。[onProgress] 每整理好一話呼叫一次。
   Future<Book?> importLocalComic(
     String path, {
+    List<String>? libraryTitles,
     void Function(int done, int total)? onProgress,
   }) async {
     final book = await LocalComicService(
       bookDao: bookDao,
       chapterDao: chapterDao,
-    ).importPath(path, onProgress: onProgress);
+    ).importPath(path, libraryTitles: libraryTitles, onProgress: onProgress);
     if (book != null) await loadBooks();
     return book;
   }

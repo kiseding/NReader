@@ -33,7 +33,7 @@ const _rows = <(String, Type)>[
   ('書源管理', SourceManagerPage),
   ('AI 服務', AiRepairSettingsPage),
   ('備份與同步', BackupSyncPage),
-  ('關於夜讀', AboutPage),
+  ('關於 Nreader', AboutPage),
 ];
 
 void main() {

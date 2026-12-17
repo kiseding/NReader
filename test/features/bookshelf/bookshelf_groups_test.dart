@@ -17,6 +17,7 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'package:night_reader/shared/theme/app_style.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/theme/custom_app_theme.dart';
+import 'package:night_reader/shared/widgets/text/clause_text.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -595,7 +596,7 @@ void main() {
     expect(find.text('已選 2 本'), findsOneWidget);
   });
 
-  testWidgets('移出本地書與混合多選分別說明夜讀保存的原檔', (tester) async {
+  testWidgets('移出本地書與混合多選分別說明 Nreader 保存的原檔', (tester) async {
     await setUpShelf([
       book('甲').copyWith(origin: BookType.localOrigin),
       book('乙'),
@@ -609,7 +610,12 @@ void main() {
     await tester.longPress(find.text('甲').first);
     await tester.pumpAndSettle();
     await tap('移出書架');
-    expect(find.text('夜讀裡的這份原檔與封面一起刪除。'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ClauseText && w.text == 'Nreader 裡的這份原檔與封面一起刪除。',
+      ),
+      findsOneWidget,
+    );
     await tap('取消');
     await tester.longPress(find.text('甲').first);
     await tester.pumpAndSettle();
@@ -618,9 +624,7 @@ void main() {
     await tap('移出書架');
     expect(
       find.byWidgetPredicate(
-        (w) =>
-            w is Text &&
-            w.data?.replaceAll('\n', '') == '下載的正文、封面與本地書在夜讀裡的原檔一起刪除。',
+        (w) => w is ClauseText && w.text == '下載的正文、封面與本地書在 Nreader 裡的原檔一起刪除。',
       ),
       findsOneWidget,
     );

@@ -200,7 +200,7 @@ void _mockPlatformChannels() {
       switch (call.method) {
         case 'getAll':
           return <String, Object>{
-            'appName': '夜讀',
+            'appName': 'Nreader',
             'packageName': 'com.night.reader',
             'version': '0.3.5',
             'buildNumber': '700',

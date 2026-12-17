@@ -237,7 +237,7 @@ class BookshelfExchangeService {
       fileName: fileName ?? 'bookshelf-export.night_reader.json',
     );
     await SharePlus.instance.share(
-      ShareParams(files: [XFile(file.path)], text: '夜讀書架匯出'),
+      ShareParams(files: [XFile(file.path)], text: 'Nreader 書架匯出'),
     );
   }
 

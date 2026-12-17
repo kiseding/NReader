@@ -60,7 +60,7 @@ Future<void> saveCreatedSource(BookSource created, String url) async {
   final dao = getIt<BookSourceDao>();
   final date = DateTime.now().toIso8601String().substring(0, 10);
   created
-    ..bookSourceComment = '夜讀 AI 依 $url 建立（$date）'
+    ..bookSourceComment = 'Nreader AI 依 $url 建立（$date）'
     ..enabled = true
     ..enabledExplore = true;
   // 查重與寫入在同一個交易裡：查完到寫進去之間匯入或同步的書源不會被蓋掉。

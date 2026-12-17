@@ -26,6 +26,12 @@ void main() {
   // 每一種都要說清楚發生什麼、讀者能怎麼處理，不落到含糊的說法。
   final cases = <String, (Object, String, String)>{
     '403': (response(403), '網站拒絕', '換源'),
+    'legacy size limit': (IsolateTaskError('超過夜讀的大小上限'), '內容太大', '上限'),
+    'legacy verification': (
+      IsolateTaskError('網站要求真人驗證，夜讀不能自動通過'),
+      '網站要真人驗證',
+      '換源',
+    ),
     '404': (response(404), '網站找不到', '校驗書源'),
     '429': (response(429), '網站限制頻率', '隔一段時間再重試'),
     '503': (response(503), '網站出錯', '稍後重試'),
@@ -61,9 +67,9 @@ void main() {
       'AI 修復',
     ),
     'empty content': (ContentEmptyException('章節內容為空'), '書源抓不到正文', '校驗'),
-    // #693：回應超過夜讀的大小上限，只有這一章失敗，說得出原因。
+    // #693：回應超過 Nreader 的大小上限，只有這一章失敗，說得出原因。
     'content too large': (
-      ResourceLimitException('這一頁的內容太大，超過夜讀的大小上限（24 MiB），沒有載入'),
+      ResourceLimitException('這一頁的內容太大，超過 Nreader 的大小上限（24 MiB），沒有載入'),
       '內容太大',
       '上限',
     ),
@@ -71,13 +77,13 @@ void main() {
       DioException(
         requestOptions: options,
         type: DioExceptionType.unknown,
-        error: ResourceLimitException('這一頁的內容太大，超過夜讀的大小上限（24 MiB），沒有載入'),
+        error: ResourceLimitException('這一頁的內容太大，超過 Nreader 的大小上限（24 MiB），沒有載入'),
       ),
       '內容太大',
       '上限',
     ),
     'content too large as text from another isolate': (
-      IsolateTaskError('這一頁的內容太大，超過夜讀的大小上限（24 MiB），沒有載入'),
+      IsolateTaskError('這一頁的內容太大，超過 Nreader 的大小上限（24 MiB），沒有載入'),
       '內容太大',
       '上限',
     ),
@@ -149,14 +155,14 @@ void main() {
       '換源',
     ),
     'a timeout on a response over the size limit, as text': (
-      IsolateTaskError('DioException [receive timeout]: 回應超過夜讀的大小上限'),
+      IsolateTaskError('DioException [receive timeout]: 回應超過 Nreader 的大小上限'),
       '內容太大',
       '大小上限',
     ),
     // 書源規則的錯誤訊息引用到 Dio 的字樣：不是連線錯誤。
     'a JS error quoting a Dio error, as text from another isolate': (
       IsolateTaskError('throw "DioException [connection error]"'),
-      '夜讀出錯',
+      'Nreader 出錯',
       'App 日誌',
     ),
     // 規則解析錯誤只剩文字時和保有種類時一樣：引用的規則與原始錯誤裡有

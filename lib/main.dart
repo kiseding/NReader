@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 
+import 'core/constant/app_name.dart';
 import 'core/constant/prefer_key.dart';
 import 'core/fonts/app_font.dart';
 import 'core/fonts/font_library.dart';
@@ -97,7 +98,6 @@ void callbackDispatcher() {
 
 final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
-const String kAppDisplayName = '夜讀';
 final StartupRetryGate _startupRetryGate = StartupRetryGate();
 
 /// 開 App 的進場結束（書架第一次載入、解鎖與換場都做完）。外面進來的分享、
