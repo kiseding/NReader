@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:night_reader/core/constant/app_name.dart';
 import 'package:night_reader/features/bookmarks/bookmarks_page.dart';
 import 'package:night_reader/shared/navigation/app_page_transition.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
@@ -24,7 +25,7 @@ import 'package:night_reader/features/about/check_update_row.dart';
 ///
 /// 依用途分三組：閱讀（偏好、外觀、朗讀），書與資料（閱讀紀錄、書源、AI 服務、
 /// 備份），App（檢查更新、關於）。第一層九個（使用者 2026-10-23：九個剛好；
-/// 崩潰日誌與背景下載佇列在關於夜讀裡，閱讀統計在閱讀紀錄裡），ADR 0030。
+/// 崩潰日誌與背景下載佇列在關於 Nreader裡，閱讀統計在閱讀紀錄裡），ADR 0030。
 ///
 /// 圖示顏料依意義固定：硃砂＝閱讀、點金＝紀錄、石青＝網路與書源、
 /// 茄紫＝外觀、苔綠＝聲音、茶褐＝資料、墨＝App 資訊。
@@ -125,7 +126,7 @@ class SettingsPage extends StatelessWidget {
                   Icons.info_outline_rounded,
                   tint: AppTint.ink,
                 ),
-                title: '關於夜讀',
+                title: '關於 $kAppDisplayName',
                 onTap: () => _push(context, const AboutPage()),
               ),
             ],

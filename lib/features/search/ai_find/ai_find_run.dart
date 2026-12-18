@@ -318,7 +318,7 @@ Future<void> restorePausedAiFind({
   } on FormatException catch (error) {
     AppLog.w('AiFindRun: 暫停的找書讀不出來：$error');
     await store.close();
-    final record = AiFindSession.brokenRecord(progress, '夜讀更新了，這次找書接不下去');
+    final record = AiFindSession.brokenRecord(progress, 'Nreader 更新了，這次找書接不下去');
     if (record != null) {
       try {
         await (save ?? AiFindRun._saveRecord)(record);

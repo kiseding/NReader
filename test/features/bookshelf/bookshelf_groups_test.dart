@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +13,10 @@ import 'package:night_reader/core/database/dao/book_group_dao.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/database/dao/chapter_dao.dart';
 import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/models/book/book_chapter.dart';
+import 'package:night_reader/features/bookshelf/ai_shelf.dart';
+import 'package:night_reader/features/explore/discovery_chat.dart';
+import 'package:night_reader/features/explore/chat_catalog.dart';
 import 'package:night_reader/core/models/book/book_group.dart';
 import 'package:night_reader/core/models/source/book_source_logic.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_page.dart';
@@ -17,6 +24,7 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'package:night_reader/shared/theme/app_style.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/theme/custom_app_theme.dart';
+import 'package:night_reader/shared/widgets/text/clause_text.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -90,6 +98,160 @@ void main() {
     await tester.tap(find.text('分組'));
     await tester.pumpAndSettle();
   }
+
+  test('AI 書架只根據分組內的真實閱讀時間續讀，保留既有分組與進度', () async {
+    final recent = book('星河', group: 1)
+      ..durChapterTime = 30
+      ..charOffset = 50;
+    final outside = book('普通')..durChapterTime = 100;
+    await setUpShelf([recent, outside, book('未讀')]);
+    await provider.createGroup('AI 書架');
+    final shelf = AiShelf(provider);
+    expect(await shelf.books(), isEmpty);
+    await shelf.setMember(recent.bookUrl, true);
+    await shelf.setMember(book('未讀').bookUrl, true);
+    await provider.renameGroup(AiShelf.groupOf(provider.groups)!, '追讀');
+    final rows = await AiShelf(provider).books();
+    expect(rows.map((b) => b.name), ['星河', '未讀']);
+    expect((await AiShelf.matches(rows, '')).single.name, '星河');
+    expect((await AiShelf.matches(rows, '未读')).single.name, '未讀');
+    expect(await AiShelf.matches(rows, '普通'), isEmpty);
+    expect(await shelf.resume(outside.bookUrl, CancelToken()), isNull);
+    final result = await shelf.resume(
+      recent.bookUrl,
+      CancelToken(),
+      check: (b) async {
+        expect(b.origin, recent.origin);
+        await bookDao.upsert(b..chapterIndex = 3);
+        return BookUpdateCheckResult(bookUrl: b.bookUrl, newChapterCount: 2);
+      },
+    );
+    expect(result!.book.chapterIndex, 3);
+    expect(result.book.charOffset, 50);
+    expect(result.notice, contains('新增 2'));
+    await shelf.setMember(recent.bookUrl, false);
+    expect((await bookDao.getByUrl(recent.bookUrl))!.group, 1);
+    expect((await shelf.books()).single.name, '未讀');
+  });
+
+  test('續讀原書源失敗仍打開，取消與移出不再開書，本地書不查網路', () async {
+    final online = book('甲');
+    final local = book('乙')..origin = BookType.localOrigin;
+    await setUpShelf([online, local]);
+    final shelf = AiShelf(provider);
+    await shelf.setMember(online.bookUrl, true);
+    await shelf.setMember(local.bookUrl, true);
+    expect(await AiShelf.matches(await shelf.books(), ''), hasLength(2));
+    var requests = 0;
+    Future<BookUpdateCheckResult> offline(Book b) async {
+      requests++;
+      throw StateError('offline');
+    }
+
+    final fallback = await shelf.resume(
+      online.bookUrl,
+      CancelToken(),
+      check: offline,
+    );
+    expect(fallback!.notice, contains('無法確認更新'));
+    expect(
+      (await shelf.resume(
+        local.bookUrl,
+        CancelToken(),
+        check: offline,
+      ))!.book.isLocal,
+      isTrue,
+    );
+    expect(requests, 1);
+    final token = CancelToken();
+    final cancelled = await shelf.resume(
+      online.bookUrl,
+      token,
+      check: (b) {
+        token.cancel();
+        return Completer<BookUpdateCheckResult>().future;
+      },
+    );
+    expect(cancelled, isNull);
+    final removed = await shelf.resume(
+      online.bookUrl,
+      CancelToken(),
+      check: (b) async {
+        await shelf.setMember(b.bookUrl, false);
+        return BookUpdateCheckResult(bookUrl: b.bookUrl, newChapterCount: 0);
+      },
+    );
+    expect(removed, isNull);
+  });
+
+  test('AI 書架接受簡繁續讀指令，同名請讀者選，推薦與搜尋不當續讀', () async {
+    for (final text in ['继续阅读', '請幫我繼續看上次那本', '接着看！', '续读']) {
+      expect(AiShelf.resumeTitle(text), '');
+    }
+    expect(AiShelf.resumeTitle('继续阅读《星河》'), '星河');
+    expect(AiShelf.resumeTitle('繼續找免費章節'), isNull);
+    expect(AiShelf.resumeTitle('推薦一本'), isNull);
+    expect(await AiShelf.matches([book('星河'), book('星河')], '星河'), hasLength(2));
+  });
+
+  testWidgets('書架可直接進入 AI 書架，普通書不混入，續讀不需要模型', (t) async {
+    await setUpShelf([book('普通書')]);
+    await pumpShelf(t);
+    await t.tap(find.byTooltip('AI 書架'));
+    await t.pumpAndSettle();
+    expect(find.byType(DiscoveryChat), findsOneWidget);
+    expect(find.text('普通書'), findsNothing);
+    await t.enterText(find.byType(TextField), '继续阅读');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await t.pumpAndSettle();
+    expect(find.textContaining('AI 書架還沒有書'), findsOneWidget);
+  });
+
+  testWidgets('驗證的目錄連卷標題與鎖頭入架，重查不複製，對話不夾帶續讀紀錄', (t) async {
+    await setUpShelf([]);
+    final info = book('星河')..isInBookshelf = false;
+    final toc = [
+      BookChapter(url: 'v', title: '卷一', isVolume: true),
+      BookChapter(url: '1', title: '第1章', isVip: true),
+      BookChapter(url: '2', title: '第2章'),
+    ];
+    final calls = <String>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: ChangeNotifierProvider.value(
+          value: provider,
+          child: DiscoveryChat(
+            shelfMode: true,
+            ask: (messages, _) async {
+              calls.add(messages.skip(1).map((m) => m.content).join());
+              return '{"action":"catalog","books":[{"title":"星河","author":"","kind":"novel"}],"count":1}';
+            },
+            lookup: (_, _) async => ChatCatalog(
+              '測試',
+              [const CatalogEntry('第2章')],
+              shelfCopy: (info: info, toc: toc),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    for (final text in ['继续阅读', '找《星河》小說', '找《星河》小說']) {
+      await t.enterText(find.byType(TextField), text);
+      await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await t.pumpAndSettle();
+    }
+    expect(calls, hasLength(2));
+    expect(calls.join(), isNot(contains('继续阅读')));
+    final saved = (await AiShelf(provider).books()).single;
+    expect(saved.totalChapterNum, 3);
+    expect(saved.canUpdate, isFalse);
+    final stored = await provider.chapterDao.getByBook(saved.bookUrl);
+    expect(stored.first.isVolume, isTrue);
+    expect(stored[1].isLocked, isTrue);
+    expect(stored.last.index, 2);
+    expect(find.text('繼續閱讀'), findsOneWidget);
+  });
 
   test('建立、改名、刪分組：刪掉分組後書還在，歸屬一起拿掉', () async {
     await setUpShelf([book('甲'), book('乙')]);
@@ -595,7 +757,7 @@ void main() {
     expect(find.text('已選 2 本'), findsOneWidget);
   });
 
-  testWidgets('移出本地書與混合多選分別說明夜讀保存的原檔', (tester) async {
+  testWidgets('移出本地書與混合多選分別說明 Nreader 保存的原檔', (tester) async {
     await setUpShelf([
       book('甲').copyWith(origin: BookType.localOrigin),
       book('乙'),
@@ -609,7 +771,12 @@ void main() {
     await tester.longPress(find.text('甲').first);
     await tester.pumpAndSettle();
     await tap('移出書架');
-    expect(find.text('夜讀裡的這份原檔與封面一起刪除。'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ClauseText && w.text == 'Nreader 裡的這份原檔與封面一起刪除。',
+      ),
+      findsOneWidget,
+    );
     await tap('取消');
     await tester.longPress(find.text('甲').first);
     await tester.pumpAndSettle();
@@ -618,9 +785,7 @@ void main() {
     await tap('移出書架');
     expect(
       find.byWidgetPredicate(
-        (w) =>
-            w is Text &&
-            w.data?.replaceAll('\n', '') == '下載的正文、封面與本地書在夜讀裡的原檔一起刪除。',
+        (w) => w is ClauseText && w.text == '下載的正文、封面與本地書在 Nreader 裡的原檔一起刪除。',
       ),
       findsOneWidget,
     );

@@ -44,14 +44,14 @@ void main() {
     );
     await rest(tester);
 
-    // 關於夜讀：「啟動時檢查書架更新」走 SettingsProvider，App 根部聽著它。
-    await _open(tester, '關於夜讀', find.byType(AboutPage));
+    // 關於 Nreader：「啟動時檢查書架更新」走 SettingsProvider，App 根部聽著它。
+    await _open(tester, '關於 Nreader', find.byType(AboutPage));
     await tester.ensureVisible(find.text('啟動時檢查書架更新'));
     await rest(tester);
     for (final round in ['第一次', '第二次']) {
       await _measureChange(
         tester,
-        '關於夜讀 $round 切換「啟動時檢查書架更新」',
+        '關於 Nreader $round 切換「啟動時檢查書架更新」',
         action: () => tester.tap(find.text('啟動時檢查書架更新')),
       );
       await rest(tester);

@@ -1,0 +1,17 @@
+services:
+  library:
+    build: .
+    restart: unless-stopped
+    environment:
+      LIBRARY_TOKEN: ${LIBRARY_TOKEN:?Set a random library token}
+      MODEL_URL: ${MODEL_URL:?Specify the model API base URL}
+      MODEL_KEY: ${MODEL_KEY:-}
+      MODEL: ${MODEL:?Specify the model name}
+      SEARXNG_URL: ${SEARXNG_URL:?Specify a SearXNG server with JSON enabled}
+      INTERVAL_SECONDS: ${INTERVAL_SECONDS:-21600}
+    ports:
+      - "127.0.0.1:8787:8000"
+    volumes:
+      - library:/data
+volumes:
+  library:

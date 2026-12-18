@@ -13,7 +13,7 @@ class AppLogPage extends StatelessWidget {
   Widget build(BuildContext context) => LogPage(
     title: 'App 日誌',
     emptyTitle: '目前沒有 App 日誌',
-    fileName: '夜讀App日誌',
+    fileName: 'Nreader App 日誌',
     readLogs: () async =>
         CrashHandler.logChunks(CrashTrail.renderWithPrevious()),
     clearLogs: CrashTrail.clear,

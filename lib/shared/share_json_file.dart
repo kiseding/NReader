@@ -15,7 +15,10 @@ Future<void> shareJsonFile(
   final file = await AppStoragePaths.shareExportFile('$baseName.json');
   await file.writeAsString(json);
   await SharePlus.instance.share(
-    ShareParams(files: [XFile(file.path)], text: '分享夜讀$what ($baseName.json)'),
+    ShareParams(
+      files: [XFile(file.path)],
+      text: '分享 Nreader $what ($baseName.json)',
+    ),
   );
 }
 

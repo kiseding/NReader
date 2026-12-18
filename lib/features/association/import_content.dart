@@ -7,9 +7,9 @@ import 'package:night_reader/features/source_manager/source_manager_provider.dar
 /// 外部匯入的內容類型。
 enum ImportContentKind {
   bookSource('匯入書源？', '下一步再挑要匯入哪些。'),
-  rssSource('無法匯入', '這是訂閱源，夜讀只支援書源。'),
+  rssSource('無法匯入', '這是訂閱源，Nreader 只支援書源。'),
   replaceRule('匯入替換規則？', '下一步再挑要匯入哪些。'),
-  theme('無法匯入', '這是閱讀主題，夜讀沒有主題匯入。'),
+  theme('無法匯入', '這是閱讀主題，Nreader 沒有主題匯入。'),
   bookshelf('匯入書架？', '檔裡的書加進書架，已有的不重複加。');
 
   const ImportContentKind(this.title, this.consequence);

@@ -169,7 +169,7 @@ String _summary(
     '# $title',
     [
       if (CrashHandler.appVersionLine.isNotEmpty)
-        '夜讀${CrashHandler.appVersionLine}',
+        'Nreader${CrashHandler.appVersionLine}',
       'AI：${Uri.tryParse(service.baseUrl)?.host ?? service.baseUrl} · '
           '${service.model}'
           '${service.effort.isEmpty ? '' : '（思考程度 ${service.effort}）'}',

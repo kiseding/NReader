@@ -22,7 +22,7 @@ class CrashLogPage extends StatelessWidget {
   Widget build(BuildContext context) => LogPage(
     title: '崩潰日誌',
     emptyTitle: '目前沒有崩潰日誌',
-    fileName: '夜讀崩潰日誌',
+    fileName: 'Nreader 崩潰日誌',
     readLogs: readLogs ?? CrashHandler.readLogs,
     clearLogs: clearLogs ?? CrashHandler.clearLogs,
     writeClipboard: writeClipboard,

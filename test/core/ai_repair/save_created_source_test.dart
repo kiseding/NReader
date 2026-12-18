@@ -56,7 +56,7 @@ void main() {
     expect(saved.customOrder, 8);
     expect(
       saved.bookSourceComment,
-      startsWith('夜讀 AI 依 https://www.site.example/list 建立'),
+      startsWith('Nreader AI 依 https://www.site.example/list 建立'),
     );
   });
 

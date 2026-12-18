@@ -110,7 +110,7 @@ Future<List<BookSource>?> showImportPreviewSheet(
         final counts = [
           if (p.unchangedSources.isNotEmpty)
             '無變化 ${p.unchangedSources.length} 個，跳過',
-          if (unsupported > 0) '夜讀不支援的（影視、文件）$unsupported 個，以停用狀態匯入',
+          if (unsupported > 0) 'Nreader 不支援的（影視、文件）$unsupported 個，以停用狀態匯入',
         ];
         return AppBottomSheet(
           title: '匯入 ${p.total} 個書源',

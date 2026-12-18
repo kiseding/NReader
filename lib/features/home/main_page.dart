@@ -18,8 +18,7 @@ import 'package:night_reader/core/sync/sync_service.dart';
 import 'package:night_reader/features/audiobook/audiobook_mini_button.dart';
 import 'package:night_reader/features/about/update_check_runner.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_page.dart';
-import 'package:night_reader/features/explore/explore_page.dart';
-import 'package:night_reader/features/explore/explore_provider.dart';
+import 'package:night_reader/features/explore/discovery_chat.dart';
 import 'package:night_reader/features/search/search_page.dart';
 import 'package:night_reader/features/settings/settings_page.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
@@ -36,8 +35,8 @@ import 'package:night_reader/shared/widgets/skeleton/launch_entrance.dart';
 Color _groupedBackground(BuildContext context) =>
     AppChrome.of(context).groupedBackground;
 
-Future<void> _exploreSourcesRead(BuildContext context) =>
-    context.read<ExploreProvider>().firstSources;
+// 聊天分頁沒有開場資料，沿用分頁預建流程但不讀任何書源。
+Future<void> _chatReady(BuildContext _) => Future<void>.value();
 
 const List<MainDestination> _defaultDestinations = [
   MainDestination(
@@ -46,11 +45,11 @@ const List<MainDestination> _defaultDestinations = [
     page: BookshelfPage(),
   ),
   MainDestination(
-    icon: Icons.explore_outlined,
+    icon: Icons.auto_awesome_outlined,
     label: '發現',
-    page: ExplorePage(),
+    page: DiscoveryChat(),
+    prebuild: _chatReady,
     background: _groupedBackground,
-    prebuild: _exploreSourcesRead,
   ),
   MainDestination(
     icon: Icons.person_outline,

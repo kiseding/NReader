@@ -35,6 +35,10 @@ void main() {
       ),
     );
     await rest(tester);
+    await tester.tap(find.byTooltip('更多'));
+    await rest(tester);
+    await tester.tap(find.text('瀏覽書源'));
+    await rest(tester);
     await tester.tap(find.text(kSiteName));
     await rest(tester);
 

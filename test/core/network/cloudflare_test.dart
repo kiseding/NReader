@@ -210,7 +210,7 @@ void main() {
       (first! as DioException).error,
       isA<HumanVerificationRequiredException>(),
     );
-    expect(userErrorReason(first), '網站要求真人驗證，夜讀不能自動通過');
+    expect(userErrorReason(first), '網站要求真人驗證，Nreader 不能自動通過');
 
     await failure();
     expect(solver.calls, 1);

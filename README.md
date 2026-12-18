@@ -1,3 +1,11 @@
+# Nreader
+
+> Nreader 以夜讀為基礎。在書架點星光進入獨立的「AI 書架」，從「更多 → AI 服務」設定找書模型。說出作品名，手機會找免費章節，驗證成功後自動入架。輸入「繼續閱讀」或「繼續看《書名》」即可按需檢查更新並回到上次的位置，無需自架伺服器。也可以在普通書架長按書籍加入。下方網站與下載連結指向夜讀上游發行版，未包含此功能。
+
+AI 書架先查已啟用的書源。來源不足時，AI 找書和 AI 書架都可用找書服務搜尋公開網頁。請選能聯網並回傳搜尋來源的 API 和模型，例如 DeepSeek 官方 `deepseek-flash`、OpenAI Responses、Anthropic Messages 或 OpenRouter。搜尋可能另外計費。OpenCode Go 的 DeepSeek 模型可用於對話及查已啟用的書源，目前無法用於手機跨站搜尋。
+
+手機只解析允許自動存取的公開 HTTPS 靜態網頁，跳過需登入、驗證、付費或無法確認的內容。漫畫按頁序整理，論壇只收樓主正文，全程不用辨識圖片。離線前請先下載。原「發現」頁另有選用的[個人書庫](server/README.md)。
+
 <p align="center">
   <a href="https://bennytsai1234.github.io/Night-Reader/"><img src="docs/readme/hero.webp" width="100%" alt="夜讀：讀網路小說、漫畫、有聲書與 TXT、EPUB，書源相容 Legado。免費、開源、沒有廣告"></a>
 </p>
@@ -46,7 +54,7 @@
 <summary><b>建置、執行與發布</b></summary>
 <br>
 
-**是什麼**：Flutter／Dart 專案 `night_reader`，App 名稱「夜讀」，套件名 `com.inkpage.reader`。Android 只發布 `arm64-v8a` APK，另附未簽章的 iOS IPA（[ADR 0003](docs/adr/0003-android-arm64-only.md)）。本機只用來寫程式與跑測試，發布用的 APK 與 IPA 都由 GitHub Actions 建置（[ADR 0002](docs/adr/0002-build-and-release-only-in-github-actions.md)）。
+**是什麼**：Flutter／Dart 專案 `night_reader`，App 名稱「Nreader」，套件名 `com.inkpage.reader`。Android 只發布 `arm64-v8a` APK，另附未簽章的 iOS IPA（[ADR 0003](docs/adr/0003-android-arm64-only.md)）。本機只用來寫程式與跑測試，發布用的 APK 與 IPA 都由 GitHub Actions 建置（[ADR 0002](docs/adr/0002-build-and-release-only-in-github-actions.md)）。
 
 **環境**：Flutter 3.47.2（stable，Dart 3.13）、JDK 17。Android 要有 Android SDK，`android/local.properties` 的 `sdk.dir` 與 `flutter.sdk` 由 Flutter 自動產生。CI 檢查 `.github/workflows/*.yml` 的 `flutter-version` 設定一致。
 

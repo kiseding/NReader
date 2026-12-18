@@ -15,6 +15,7 @@ import '../models/book/book.dart';
 import '../models/source/book_source.dart';
 import '../models/book/book_chapter.dart';
 import '../storage/book_chapter_files.dart';
+import '../source/public_book.dart';
 import '../utils/illustration_markers.dart';
 import 'comic_chapter_files.dart';
 
@@ -100,7 +101,7 @@ abstract final class ComicChapterDownload {
   }) async {
     final dir = await partialDirFor(book, chapter);
     final list = File(p.join(dir.path, pageListName));
-    if (await list.exists()) {
+    if (await list.exists() && !PublicBook.owns(book)) {
       try {
         final decoded = jsonDecode(await list.readAsString());
         if (decoded is List && decoded.every((url) => url is String)) {
@@ -133,6 +134,7 @@ abstract final class ComicChapterDownload {
     String url, {
     CancelToken? cancelToken,
   }) async {
+    if (PublicBook.owns(book)) return PublicBook.image(url, cancelToken);
     final fetched = await AnalyzeUrl(
       url,
       source: source,
@@ -157,7 +159,14 @@ abstract final class ComicChapterDownload {
     CancelToken? cancelToken,
   }) async {
     final dir = await partialDirFor(book, chapter);
-    if (pageFileIn(dir, index) case final file?) return file.readAsBytes();
+    if (pageFileIn(dir, index) case final file?) {
+      final bytes = await file.readAsBytes();
+      if (!PublicBook.owns(book) ||
+          PublicBook.matchesImage(chapter, index, bytes)) {
+        return bytes;
+      }
+      await file.delete();
+    }
     // 下載剛把這一話打包好、刪了暫存資料夾。
     if (await cbzFor(book, chapter) case final cbz?) {
       final prefix = pageFileName(index, '.');
@@ -171,9 +180,59 @@ abstract final class ComicChapterDownload {
         if (bytes != null) return bytes;
       }
     }
-    final bytes = await fetchImage(source, book, url, cancelToken: cancelToken);
+    final bytes = await _fetchPage(
+      source,
+      book,
+      chapter,
+      index,
+      url,
+      cancelToken,
+    );
     if (keep) await _savePage(dir, index, bytes);
     return bytes;
+  }
+
+  static Future<Uint8List> _fetchPage(
+    BookSource source,
+    Book book,
+    BookChapter chapter,
+    int index,
+    String url,
+    CancelToken? token,
+  ) async {
+    if (!PublicBook.owns(book)) {
+      return fetchImage(source, book, url, cancelToken: token);
+    }
+    final current = PublicBook.images(chapter);
+    final target = index < current.length ? current[index].toString() : url;
+    Future<Uint8List> checked(String link) async {
+      final bytes = await PublicBook.image(link, token);
+      if (!PublicBook.matchesImage(chapter, index, bytes)) {
+        throw const FormatException('圖片內容已改變');
+      }
+      return bytes;
+    }
+
+    try {
+      return await checked(target);
+    } on Exception {
+      if (token?.isCancelled == true) rethrow;
+      final refreshed = await PublicBook.content(
+        book,
+        chapter,
+        token,
+        force: true,
+      );
+      final urls = imageUrlsOf(refreshed);
+      if (index >= urls.length || urls[index] == target) rethrow;
+      final bytes = await checked(urls[index]);
+      await PublicBook.rememberImages(chapter);
+      final list = File(
+        p.join((await partialDirFor(book, chapter)).path, pageListName),
+      );
+      if (await list.exists()) await list.writeAsString(jsonEncode(urls));
+      return bytes;
+    }
   }
 
   /// 暫存資料夾 [dir] 裡前 [count] 張已經抓到的圖的寬高；還沒抓到是 null。
@@ -203,12 +262,20 @@ abstract final class ComicChapterDownload {
     );
     final dir = await partialDirFor(book, chapter);
     for (var i = 0; i < urls.length; i++) {
-      if (pageFileIn(dir, i) != null) continue;
-      final bytes = await fetchImage(
+      if (pageFileIn(dir, i) case final file?) {
+        if (!PublicBook.owns(book) ||
+            PublicBook.matchesImage(chapter, i, await file.readAsBytes())) {
+          continue;
+        }
+        await file.delete();
+      }
+      final bytes = await _fetchPage(
         source,
         book,
+        chapter,
+        i,
         urls[i],
-        cancelToken: cancelToken,
+        cancelToken,
       );
       await _savePage(dir, i, bytes);
     }

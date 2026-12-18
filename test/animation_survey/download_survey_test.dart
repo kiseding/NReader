@@ -92,8 +92,8 @@ void main() {
           tester,
           area: _area,
           key: 'download02',
-          label: '點「關於夜讀」',
-          action: () => tester.tap(find.text('關於夜讀')),
+          label: '點「關於 Nreader」',
+          action: () => tester.tap(find.text('關於 Nreader')),
         );
         await surveyStep(
           tester,

@@ -20,7 +20,7 @@ class AppProviders {
     ChangeNotifierProvider.value(value: DownloadService()),
     // TTSService 從 getIt 獲取單例，保持全域一致性
     ChangeNotifierProvider.value(value: getIt<TTSService>()),
-    // ExploreProvider 提到 root 並 eager 建立,讓首次進入發現時 DB 訂閱已完成
-    ChangeNotifierProvider(create: (_) => ExploreProvider(), lazy: false),
+    // 第一次手動瀏覽書源才訂閱清單。
+    ChangeNotifierProvider(create: (_) => ExploreProvider()),
   ];
 }

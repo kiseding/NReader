@@ -33,6 +33,7 @@ class AppAiFindLibrary implements AiFindLibrary {
     BookSourceService? service,
     this._searchLoader,
     this.searchLimit = aiFindSearchLimit,
+    this.requireCompleteCatalog = false,
     Dio? wikipedia,
     @visibleForTesting this._secretsOf = aiRepairSecretsOf,
   }) : _service = service ?? BookSourceService(),
@@ -43,6 +44,7 @@ class AppAiFindLibrary implements AiFindLibrary {
 
   /// 一次搜尋最多等多久：時間到就用已經回來的結果（同搜尋頁按「停止」）。
   final Duration searchLimit;
+  final bool requireCompleteCatalog;
 
   /// 開始找書時搜尋頁的範圍；找書中途改範圍不影響這次。
   final SearchScope _scope;
@@ -61,6 +63,14 @@ class AppAiFindLibrary implements AiFindLibrary {
 
   /// 抓過的目錄（照書的網址），不含分卷標題。
   final Map<String, List<BookChapter>> _tocs = {};
+  final Map<String, List<BookChapter>> _fullTocs = {};
+
+  ({Book info, List<BookChapter> toc})? shelfCopy(SearchBook book) {
+    final info = _infos[book.bookUrl];
+    final toc = _fullTocs[book.bookUrl];
+    if (info == null || toc == null || info.origin != book.origin) return null;
+    return (info: info.copyWith(bookUrl: book.bookUrl), toc: toc);
+  }
 
   /// 每個發現書源的分類（有網址的那幾個，照順序）。
   final Map<String, List<ExploreKind>> _kinds = {};
@@ -204,23 +214,39 @@ class AppAiFindLibrary implements AiFindLibrary {
     );
   }
 
+  /// 只取目錄。發現頁查更新時不需要讀取任何正文。
+  Future<List<BookChapter>> catalog(SearchBook book, CancelToken cancelToken) =>
+      _describeFailure(cancelToken, () => _catalog(book, cancelToken));
+
+  Future<List<BookChapter>> _catalog(
+    SearchBook book,
+    CancelToken cancelToken,
+  ) async {
+    final source = await _source(book.origin);
+    final info = await _info(book, cancelToken);
+    final full = _fullTocs[book.bookUrl] ??= await _service.getChapterList(
+      source,
+      info,
+      requireComplete: requireCompleteCatalog,
+      cancelToken: cancelToken,
+    );
+    final toc = _tocs[book.bookUrl] ??= [
+      for (final chapter in full)
+        if (!chapter.isVolume) chapter,
+    ];
+    if (toc.isEmpty) throw const AiFindUnreadable('目錄是空的');
+    return toc;
+  }
+
   @override
   Future<AiFindChapter> chapter(
     SearchBook book,
     int number,
     CancelToken cancelToken,
   ) => _describeFailure(cancelToken, () async {
+    final toc = await _catalog(book, cancelToken);
     final source = await _source(book.origin);
     final info = await _info(book, cancelToken);
-    final toc = _tocs[book.bookUrl] ??= [
-      for (final chapter in await _service.getChapterList(
-        source,
-        info,
-        cancelToken: cancelToken,
-      ))
-        if (!chapter.isVolume) chapter,
-    ];
-    if (toc.isEmpty) throw const AiFindUnreadable('目錄是空的');
     final index = number == aiFindLastChapter ? toc.length : number;
     if (index > toc.length) {
       throw AiFindUnreadable('沒有第 $index 章，共 ${toc.length} 章');
@@ -238,6 +264,38 @@ class AppAiFindLibrary implements AiFindLibrary {
     final text = aiFindPlainText(raw);
     if (text.isEmpty) throw const AiFindUnreadable('正文是空的');
     return (title: chapter.title, text: text, number: index, total: toc.length);
+  });
+
+  /// 圖片網址只交給本機閱讀器。驗證時不寫入未入架的書籍目錄。
+  Future<bool> readableComic(
+    SearchBook book,
+    BookChapter chapter,
+    CancelToken token,
+  ) => _describeFailure(token, () async {
+    if (chapter.isVip || chapter.isLocked) return false;
+    final source = await _source(book.origin);
+    final info = await _info(book, token);
+    final pages = await _service.getComicPageUrls(
+      source,
+      info,
+      chapter,
+      remember: false,
+      cancelToken: token,
+    );
+    if (pages.isEmpty || pages.length > 180) return false;
+    for (final (i, url) in pages.indexed) {
+      if (token.isCancelled) return false;
+      await _service.getComicPage(
+        source,
+        info,
+        chapter,
+        i,
+        url,
+        keep: false,
+        cancelToken: token,
+      );
+    }
+    return true;
   });
 
   /// 查中文維基百科：先照名稱拿條目（轉址的別名會轉到正式條目），沒有就用

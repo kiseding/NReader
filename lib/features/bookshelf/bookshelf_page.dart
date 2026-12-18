@@ -24,6 +24,8 @@ import 'package:night_reader/shared/widgets/book/book_cover_widget.dart';
 import 'package:night_reader/shared/widgets/book/default_book_cover.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_import_flow.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
+import 'package:night_reader/features/bookshelf/ai_shelf.dart';
+import 'package:night_reader/features/explore/discovery_chat.dart';
 import 'package:night_reader/features/bookshelf/provider/bookshelf_provider_base.dart';
 import 'package:night_reader/features/association/association_handler_service.dart';
 import 'package:night_reader/features/bookshelf/local_book_update_prompt.dart';
@@ -128,13 +130,14 @@ class _GroupChoice {
 }
 
 /// 「整理」第二層最後一項：打開分組管理。
-enum _GroupMenuAction { manage }
+enum _GroupMenuAction { manage, ai }
 
 /// 長按書籍的情境選單項目。
 enum _BookMenuAction {
   detail,
   select,
   addToGroup,
+  ai,
   checkUpdate,
   autoUpdate,
   remove,
@@ -462,6 +465,11 @@ class _BookshelfPageState extends State<BookshelfPage>
         ),
       ),
       actions: [
+        GlassIconButton(
+          icon: Icons.auto_awesome_outlined,
+          tooltip: 'AI 書架',
+          onPressed: () => _openAiShelf(provider),
+        ),
         GlassMenuButton<Object>(
           icon: Icons.add_rounded,
           tooltip: '加入書籍',
@@ -471,6 +479,16 @@ class _BookshelfPageState extends State<BookshelfPage>
       ],
     );
   }
+
+  Future<void> _openAiShelf(BookshelfProvider provider) =>
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChangeNotifierProvider.value(
+            value: provider,
+            child: const DiscoveryChat(shelfMode: true),
+          ),
+        ),
+      );
 
   List<GlassMenuEntry<Object>> _arrangeMenuEntries(BookshelfProvider provider) {
     return [
@@ -592,7 +610,9 @@ class _BookshelfPageState extends State<BookshelfPage>
         label: '全部',
         checked: active == null,
       ),
-      for (final group in provider.groups)
+      for (final group in provider.groups.where(
+        (g) => g.syncId != AiShelf.identity,
+      ))
         GlassMenuItem(
           value: _GroupChoice(group.groupId),
           label: group.groupName,
@@ -608,6 +628,11 @@ class _BookshelfPageState extends State<BookshelfPage>
   ) async {
     final value = await showGlassSubmenu<Object>(buttonContext, [
       ..._groupItems(provider),
+      const GlassMenuItem(
+        value: _GroupMenuAction.ai,
+        label: 'AI 書架',
+        icon: Icons.auto_awesome_outlined,
+      ),
       const GlassMenuDivider(),
       const GlassMenuItem(
         value: _GroupMenuAction.manage,
@@ -667,6 +692,8 @@ class _BookshelfPageState extends State<BookshelfPage>
         provider.setGroupFilter(groupId);
       case _GroupMenuAction.manage:
         await showShelfGroupsSheet(context, provider);
+      case _GroupMenuAction.ai:
+        await _openAiShelf(provider);
       case BookshelfSortMode mode:
         await provider.setSortMode(mode);
       case _KindFilterChoice choice:
@@ -1448,6 +1475,8 @@ class _BookshelfPageState extends State<BookshelfPage>
             borderRadius: AppRadius.cardXs,
           )
         : BookshelfListCard(book: book);
+    final aiGroup = AiShelf.groupOf(provider.groups);
+    final inAiShelf = aiGroup != null && book.hasGroup(aiGroup.groupId);
     final action = await showContextPreviewMenu<_BookMenuAction>(
       context: context,
       sourceRect: sourceRect,
@@ -1470,6 +1499,12 @@ class _BookshelfPageState extends State<BookshelfPage>
           label: '加入分組',
           icon: Icons.folder_outlined,
         ),
+        if (book.bookKind != BookSourceKind.audio)
+          GlassMenuItem(
+            value: _BookMenuAction.ai,
+            label: inAiShelf ? '移出 AI 書架' : '加入 AI 書架',
+            icon: Icons.auto_awesome_outlined,
+          ),
         // 本地書沒有更新可查，兩項灰著留在原位（ADR 0059）。
         const GlassMenuDivider(),
         GlassMenuItem(
@@ -1503,6 +1538,15 @@ class _BookshelfPageState extends State<BookshelfPage>
         _enterEditMode(book);
       case _BookMenuAction.addToGroup:
         await _openBookGroups(provider, [book]);
+      case _BookMenuAction.ai:
+        try {
+          await AiShelf(provider).setMember(book.bookUrl, !inAiShelf);
+          if (mounted) {
+            AppNotice.of(context).show(inAiShelf ? '已移出 AI 書架' : '已加入 AI 書架');
+          }
+        } catch (_) {
+          if (mounted) AppNotice.of(context).show('無法變更 AI 書架，請確認書籍與分組數量');
+        }
       case _BookMenuAction.checkUpdate:
         await _checkUpdateOne(provider, book);
       case _BookMenuAction.autoUpdate:

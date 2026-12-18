@@ -37,10 +37,12 @@ void main() {
       expect(issue.health.label, timeoutSourceGroupTag);
     });
 
-    // #693：抓到的回應超過夜讀的大小上限，不是網站慢或掛了，標成異常、
+    // #693：抓到的回應超過 Nreader 的大小上限，不是網站慢或掛了，標成異常、
     // 隔離，不換一本書再試。
-    test('回應超過夜讀的大小上限：標成異常並隔離', () {
-      final error = ResourceLimitException('這一頁的內容太大，超過夜讀的大小上限（24 MiB），沒有載入');
+    test('回應超過 Nreader 的大小上限：標成異常並隔離', () {
+      final error = ResourceLimitException(
+        '這一頁的內容太大，超過 Nreader 的大小上限（24 MiB），沒有載入',
+      );
       final wrapped = <Object>[
         error,
         DioException(
@@ -55,7 +57,7 @@ void main() {
         expect(issue.stage, 'toc');
         expect(issue.health.label, quarantineSourceGroupTag);
         expect(issue.health.quarantined, isTrue);
-        expect(issue.message, contains('超過夜讀的大小上限'));
+        expect(issue.message, contains('超過 Nreader 的大小上限'));
       }
     });
 

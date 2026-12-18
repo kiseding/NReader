@@ -44,7 +44,7 @@ const SourceRuntimeHealth loginRequiredSourceHealth = SourceRuntimeHealth(
 const SourceRuntimeHealth paidSourceHealth = SourceRuntimeHealth(
   category: SourceHealthCategory.paid,
   label: paidSourceGroupTag,
-  description: '書源有付費章節，夜讀不接付費內容',
+  description: '書源有付費章節，Nreader 不接付費內容',
   allowsSearch: false,
   allowsReading: false,
   cleanupCandidate: true,
@@ -389,7 +389,7 @@ SourceRuntimeHealth upstreamHealth(String tag) => SourceRuntimeHealth(
     unstableSourceGroupTag => '網站不穩定，AI 已判定無法修復，建議移除',
     timeoutSourceGroupTag => '網站回應太慢，建議移除或交給 AI 修',
     quarantineSourceGroupTag => '校驗中途出錯，建議移除或交給 AI 修',
-    _ => '網站連不上或擋下夜讀，建議移除或交給 AI 修',
+    _ => '網站連不上或擋下 Nreader，建議移除或交給 AI 修',
   },
   allowsSearch: false,
   allowsReading: false,
@@ -614,7 +614,7 @@ extension BookSourceLogic on BookSourceBase {
       return const SourceRuntimeHealth(
         category: SourceHealthCategory.nonNovel,
         label: nonNovelSourceGroupTag,
-        description: '夜讀不支援的書源（影視、文件）',
+        description: 'Nreader 不支援的書源（影視、文件）',
         allowsSearch: false,
         allowsReading: false,
         cleanupCandidate: true,

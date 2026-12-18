@@ -1,5 +1,5 @@
 // 全 App 動畫儀表板探索的「我的」區（下半）：閱讀偏好、朗讀與語音、閱讀
-// 紀錄（含統計）、備份與同步、關於夜讀（含背景下載佇列）。上半（外觀與主題）在
+// 紀錄（含統計）、備份與同步、關於 Nreader（含背景下載佇列）。上半（外觀與主題）在
 // `mine_survey_test.dart`。不碰會連網、會開系統分享或選檔、會刪資料的項目。
 @Tags(['animation_survey'])
 library;
@@ -221,25 +221,25 @@ void main() {
         await step('進入備份與同步', () => _tapInList(tester, '備份與同步'));
         await step('返回我的（離開備份與同步）', () => goBack(tester));
 
-        // ---------- 關於夜讀 ----------
-        await step('進入關於夜讀', () => _tapInList(tester, '關於夜讀'));
+        // ---------- 關於 Nreader ----------
+        await step('進入關於 Nreader', () => _tapInList(tester, '關於 Nreader'));
         await step('開源許可證', () => _tapInList(tester, '開源許可證'));
-        await step('返回關於夜讀（許可證）', () => goBack(tester));
+        await step('返回關於 Nreader（許可證）', () => goBack(tester));
         await step('免責聲明：開', () => _tapInList(tester, '免責聲明'));
         await step('免責聲明：我已閱讀並知曉', () => _tapTop(tester, '我已閱讀並知曉'));
         await step('隱私說明', () => _tapInList(tester, '隱私說明'));
-        await step('返回關於夜讀（隱私）', () => goBack(tester));
+        await step('返回關於 Nreader（隱私）', () => goBack(tester));
         await step('權限', () => _tapInList(tester, '權限'));
-        await step('返回關於夜讀（權限）', () => goBack(tester));
+        await step('返回關於 Nreader（權限）', () => goBack(tester));
         await step('更新紀錄', () => _tapInList(tester, '更新紀錄'));
-        await step('返回關於夜讀（更新紀錄）', () => goBack(tester));
+        await step('返回關於 Nreader（更新紀錄）', () => goBack(tester));
         await step('崩潰日誌', () => _tapInList(tester, '崩潰日誌'));
         // 清除日誌的確認框沒有日誌時開不出來（那顆鈕停用），這裡不列。
-        await step('返回關於夜讀（崩潰日誌）', () => goBack(tester));
+        await step('返回關於 Nreader（崩潰日誌）', () => goBack(tester));
         await step('App 日誌', () => _tapInList(tester, 'App 日誌'));
-        await step('返回關於夜讀（App 日誌）', () => goBack(tester));
+        await step('返回關於 Nreader（App 日誌）', () => goBack(tester));
         await step('進入背景下載佇列', () => _tapInList(tester, '背景下載佇列'));
-        await step('返回關於夜讀（下載佇列）', () => goBack(tester));
+        await step('返回關於 Nreader（下載佇列）', () => goBack(tester));
         // 自動更新：三種模式各選一次，最後選回自動檢查。
         for (final mode in const ['不自動', 'Wi-Fi 下自動下載', '自動檢查']) {
           await step('自動更新：開選單', () => _tapInList(tester, '自動更新'));
@@ -249,7 +249,7 @@ void main() {
         await step('啟動時檢查書架更新：切換', () => _tapInList(tester, '啟動時檢查書架更新'));
         await step('清除網頁資料：開確認', () => _tapInList(tester, '清除網頁資料'));
         await step('清除網頁資料：取消', () => _tapTop(tester, '取消'));
-        await step('返回我的（離開關於夜讀）', () => goBack(tester));
+        await step('返回我的（離開關於 Nreader）', () => goBack(tester));
       },
     );
   });

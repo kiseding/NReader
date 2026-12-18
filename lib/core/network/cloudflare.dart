@@ -216,7 +216,7 @@ abstract final class WebViewUserAgent {
 /// 網站要求真人勾選才能通過 Cloudflare 檢查；夜讀不替你勾，這個網站當成
 /// 不能用。
 class HumanVerificationRequiredException extends AppException {
-  HumanVerificationRequiredException() : super('網站要求真人驗證，夜讀不能自動通過');
+  HumanVerificationRequiredException() : super('網站要求真人驗證，Nreader 不能自動通過');
 }
 
 /// 網站封鎖了目前的網路（IP 或地區）。
