@@ -166,6 +166,7 @@ class PublicBook {
     int count = 1,
     int? minimum,
     bool updating = false,
+    bool allowPartial = false,
   }) async {
     final comic = book.bookKind == BookSourceKind.comic;
     final byNumber = <int, List<BookChapter>>{};
@@ -307,7 +308,14 @@ class PublicBook {
           continue;
         }
       }
-      if (!verified.containsKey(n)) throw const FormatException('目標章節無法免費閱讀');
+      // A missing older chapter must not hide an already verified latest
+      // chapter. Never present an older chapter in place of a requested one.
+      if (!verified.containsKey(n)) {
+        if (!allowPartial || verified.isEmpty) {
+          throw const FormatException('目標章節無法免費閱讀');
+        }
+        break;
+      }
     }
     final merged = {...old};
     for (final MapEntry(key: n, value: rows) in byNumber.entries) {

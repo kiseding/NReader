@@ -25,10 +25,19 @@ class MobileCatalog {
     if (token.isCancelled) return [];
     if (search != null) return search!(query, token);
     final service = await AiRepairSettings().findService();
-    if (service == null ||
-        token.isCancelled ||
-        endpoint != null && endpoint != service.baseUrl) {
-      return [];
+    if (token.isCancelled) return [];
+    if (service == null) throw const CatalogFailure('請先設定找書的 AI 服務。');
+    if (endpoint != null && endpoint != service.baseUrl) {
+      throw const CatalogFailure('AI 服務已變更，請開新對話。');
+    }
+    final uri = Uri.tryParse(service.baseUrl);
+    if (uri != null &&
+        uri.host == 'opencode.ai' &&
+        uri.path.startsWith('/inference/go/openai/') &&
+        service.model.startsWith('deepseek-')) {
+      throw const CatalogFailure(
+        '目前無法用 OpenCode Go 的 DeepSeek 模型跨站搜尋。請啟用書源，或在「AI 服務」選擇支援聯網搜尋的服務與模型後開新對話。',
+      );
     }
     return AiChatClient(service).searchPages(query, token);
   }
@@ -62,7 +71,10 @@ class MobileCatalog {
         .map((c) => publicNumber(c.title))
         .whereType<int>()
         .fold(0, (a, b) => a > b ? a : b);
-    Future<ChatCatalog> read(Iterable<Uri> urls) async {
+    Future<ChatCatalog> read(
+      Iterable<Uri> urls, {
+      bool allowPartial = false,
+    }) async {
       final toc = await reader.collect(
         book,
         urls,
@@ -73,6 +85,7 @@ class MobileCatalog {
             ? query.minimumLatest
             : latest,
         updating: updating,
+        allowPartial: allowPartial,
       );
       final entries = <CatalogEntry>[];
       for (final row in toc.reversed) {
@@ -114,12 +127,32 @@ class MobileCatalog {
       final range = reply.chapter == null
           ? '最新章節 目錄'
           : '第${reply.chapter}${comic ? '話' : '章'}';
-      final candidates = await _search(
-        '$subject $range 免費公開連載，尋找不同網站的目錄或完整章節，包含作者發表的論壇貼文、貼吧、微博、知乎。',
-        token,
-      );
-      if (candidates.isEmpty || token.isCancelled) return null;
-      return await read({...candidates, ...known});
+      final List<Uri> candidates;
+      try {
+        candidates = await _search(
+          '$subject $range 免費公開連載，尋找不同網站的目錄或完整章節，包含作者發表的論壇貼文、貼吧、微博、知乎。',
+          token,
+        );
+      } on AiServiceException catch (e) {
+        throw CatalogFailure(
+          e.retryable
+              ? '聯網搜尋暫時無法連線或服務忙碌，請稍後重試。'
+              : '找書服務無法完成聯網搜尋。請檢查額度和模型是否支援搜尋工具。',
+        );
+      }
+      if (token.isCancelled) return null;
+      if (candidates.isEmpty) {
+        throw const CatalogFailure(
+          '找書服務沒有回傳可用的網頁來源。請確認找書模型支援聯網搜尋並回傳來源，或改用已啟用的書源。',
+        );
+      }
+      try {
+        return await read({...candidates, ...known}, allowPartial: !updating);
+      } on FormatException {
+        throw CatalogFailure(
+          '搜尋傳回 ${candidates.length} 個網頁來源，手機未能核對目標章節可免費閱讀。可指定其他章號再試。',
+        );
+      }
     } finally {
       web.close();
     }

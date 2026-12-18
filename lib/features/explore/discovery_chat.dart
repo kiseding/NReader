@@ -309,16 +309,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                     if (widget.shelfMode) ...[
                       sourceCatalog,
                       comicProgress,
-                      MobileCatalog(
-                        AiShelf(context.read<BookshelfProvider>()),
-                        endpoint: _endpoint,
-                      ).lookup,
                     ] else ...[
                       if (_library.connected) comicProgress else publicComic,
                       if (_library.connected) _library.catalog,
                       if (!_library.connected || book.kind != 'comic')
                         sourceCatalog,
                     ],
+                    MobileCatalog(
+                      AiShelf(context.read<BookshelfProvider>()),
+                      endpoint: _endpoint,
+                    ).lookup,
                   ],
           );
           if (catalog == null) {
@@ -350,6 +350,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   '${notice ?? ''}目前只找到 ${catalog.entries.length} 個可免費閱讀的章節。';
             }
           }
+        } on CatalogFailure catch (error) {
+          status = 'error';
+          notice = error.message;
         } on Exception {
           status = 'error';
           notice = widget.shelfMode

@@ -2,7 +2,9 @@
 
 > Nreader 以夜讀為基礎。在書架點星光進入獨立的「AI 書架」，從「更多 → AI 服務」設定找書模型。說出作品名，手機會找免費章節，驗證成功後自動入架。輸入「繼續閱讀」或「繼續看《書名》」即可按需檢查更新並回到上次的位置，無需自架伺服器。也可以在普通書架長按書籍加入。下方網站與下載連結指向夜讀上游發行版，未包含此功能。
 
-手機先查已啟用的書源。跨站找書需要支援連網搜尋並回傳來源的 API，例如 OpenAI Responses、Anthropic Messages 或 OpenRouter。搜尋可能另外計費。手機只解析允許自動存取的公開 HTTPS 靜態網頁，跳過需登入、驗證、付費或無法確認的內容。漫畫按頁序整理，論壇只收樓主正文，全程不用辨識圖片。離線前請先下載。原「發現」頁另有選用的[個人書庫](server/README.md)。
+AI 書架先查已啟用的書源。來源不足時，AI 找書和 AI 書架都可用找書服務搜尋公開網頁。請選能聯網並回傳搜尋來源的 API 和模型，例如 DeepSeek 官方 `deepseek-flash`、OpenAI Responses、Anthropic Messages 或 OpenRouter。搜尋可能另外計費。OpenCode Go 的 DeepSeek 模型可用於對話及查已啟用的書源，目前無法用於手機跨站搜尋。
+
+手機只解析允許自動存取的公開 HTTPS 靜態網頁，跳過需登入、驗證、付費或無法確認的內容。漫畫按頁序整理，論壇只收樓主正文，全程不用辨識圖片。離線前請先下載。原「發現」頁另有選用的[個人書庫](server/README.md)。
 
 <p align="center">
   <a href="https://bennytsai1234.github.io/Night-Reader/"><img src="docs/readme/hero.webp" width="100%" alt="夜讀：讀網路小說、漫畫、有聲書與 TXT、EPUB，書源相容 Legado。免費、開源、沒有廣告"></a>

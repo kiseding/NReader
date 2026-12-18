@@ -149,6 +149,11 @@ void main() {
   });
   test('一人之下連續追問以本次數量、媒體與書名為準', () {
     const comic = (title: '一人之下', author: '米二', kind: 'comic');
+    const card = ChatReply('這部很精彩', [comic]);
+    expect(card.resolve('一人之下漫画', []).catalog, isTrue);
+    expect(card.resolve('《一人之下》 漫畫', []).catalog, isTrue);
+    expect(card.resolve('推薦一人之下漫畫', []).catalog, isFalse);
+    expect(card.resolve('一人之下小說', []).catalog, isFalse);
     const wrong = ChatReply('', [comic], catalog: true, chapter: 208);
     final latest = wrong.resolve('帮我整理最近五话', [comic]);
     expect(latest.chapter, isNull);
@@ -267,6 +272,32 @@ void main() {
       ]),
       isNull,
     );
+  });
+  testWidgets('一人之下漫畫：找書服務未提供網頁時提示原因，重試直接核對來源', (t) async {
+    var asks = 0, tries = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: DiscoveryChat(
+          ask: (_, _) async {
+            asks++;
+            return '{"action":"recommend","text":"漫畫","books":[{"title":"一人之下","author":"米二","kind":"comic"}]}';
+          },
+          lookup: (query, _) async {
+            expect(query.book.title, '一人之下');
+            if (++tries == 1) throw const CatalogFailure('找書服務沒有回傳可用的網頁來源。');
+            return strip();
+          },
+        ),
+      ),
+    );
+    await t.enterText(find.byType(TextField), '一人之下漫画');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await t.pumpAndSettle();
+    expect(find.textContaining('沒有回傳可用的網頁來源'), findsOneWidget);
+    await t.tap(find.text('重試查詢'));
+    await t.pumpAndSettle();
+    expect(find.text('第10話'), findsOneWidget);
+    expect(asks, 1);
   });
   testWidgets('查目錄時開新對話會中止請求並丟棄結果', (t) async {
     CancelToken? lookupToken;

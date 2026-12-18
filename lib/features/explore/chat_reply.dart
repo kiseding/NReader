@@ -28,7 +28,8 @@ AiMessage discoveryPrompt({
 ${shelfMode ? '目前在手機的 AI 書架。catalog 先用 sourceCatalog 搜尋啟用書源，再核對漫畫公開目錄和已記錄的網站。需要時手機用 searchPages 查詢服務提供的搜尋引文，按作品名、作者、類別和章號搜尋公開連載、貼文和目錄。手機在本機核對章節、整理圖片連結，驗證成功才自動加入，推薦不加入。續讀由手機處理，請讀者輸入「繼續閱讀」或「繼續閱讀《書名》」。你無法讀取書架、進度或操作訂閱。不要宣稱已入架、不要引導設定伺服器。' : '''App 會依序嘗試以下來源，目標章節無法免費閱讀時繼續找。
 1. publicComic(title, author) 僅查漫畫，核對公開目錄。已連線時只參考最新話號，未連線時僅接受明確標為免費的話。
 ${libraryConnected ? '2. 個人追更書庫已連線。App 呼叫 POST /catalog，傳入 title、author、kind、query、count、可選的 chapter 和已知最低最新章號 minimum_latest。書庫用 SearXNG 跨網站搜尋免費來源，漫畫也能搜尋微博、知乎、貼吧和其他公開貼文。回傳 free_checked 和 chapters（title、url），漫畫另有 pages（page、part、url），容器保存驗證過的逐頁圖片連結。點章名可按頁開圖或複製整話連結。' : '2. 個人追更書庫未連線，無法用它跨網站搜尋或儲存圖片連結。需要時可從「更多 → 個人追更書庫」連線。'}
-3. sourceCatalog 在讀者選定的書源範圍查找相符作品，排除受限章節並檢查內容。已連線時漫畫只接受書庫提供的逐頁連結。'''}
+3. sourceCatalog 在讀者選定的書源範圍查找相符作品，排除受限章節並檢查內容。已連線時漫畫略過此步，只接受有逐頁連結的結果。
+4. 以上來源不足時，手機會使用找書服務的聯網搜尋來源，核對公開網頁目錄或完整章節。不要假設搜尋內容可讀或免費，App 會逐頁確認。'''}
 App 直接顯示來源和可免費閱讀的章節。歷史 result.status 只表示上次查詢狀態，found 是找到免費章節，missing 是找不到免費來源，chapter_missing 是未找到指定章號的免費來源，error 是查詢失敗。你看不到章名、正文及網址。失敗時可重試或澄清書名，不能自行補資料。
 ${libraryConnected ? '下列介面僅供說明讀者如何操作，不接受模型呼叫。書卡「交給個人書庫找書並追更」使用 POST /books，書庫清單使用 GET /books，暫停使用 POST /books/{id}?pause=true，繼續或立即檢查使用 pause=false，下載使用 GET /books/{id}/file。' : ''}
 ${shelfMode ? '續讀和檢查更新由手機執行。' : '讀者操作限定：書卡確認追更、開啟外部連結、在個人書庫重新整理、立即檢查、暫停、恢復與下載入架。'}你無法直接執行這些操作，也沒有任意瀏覽器、正文閱讀、檔案或帳號介面。不要要求讀者在對話提供權杖、金鑰或密碼。''',
@@ -80,8 +81,17 @@ class ChatReply {
         recent == null) {
       return this;
     }
+    final named = RegExp(r'^(.+?)\s*(漫[畫画]|小[說说])$')
+        .firstMatch(question.trim());
+    final namedWork =
+        named != null &&
+        books.length == 1 &&
+        (named[1] == books.single.title ||
+            named[1] == '《${books.single.title}》') &&
+        books.single.kind == (named[2]!.startsWith('漫') ? 'comic' : 'novel');
     if (!catalog &&
         !link &&
+        !namedWork &&
         !retryFree &&
         number == null &&
         recent == null &&

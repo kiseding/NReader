@@ -441,6 +441,13 @@ class AiChatClient {
     return result.take(10).toList();
   }
 
+  // DeepSeek's native web tool works on its official Flash endpoint. OpenCode
+  // Go's gateway currently does not forward the provider server tool.
+  bool _deepSeekSearch(Uri uri) => switch (uri.host) {
+    'api.deepseek.com' => service.model == 'deepseek-flash',
+    _ => false,
+  };
+
   Future<AiReply> _complete(
     List<AiMessage> messages, {
     List<AiTool> tools = const [],
@@ -464,6 +471,7 @@ class AiChatClient {
     final reader = _StreamReader(
       bounds,
       wire: wire,
+      webSearch: webSearch,
       promptChars: messages.fold(
         0,
         (sum, m) =>
@@ -537,6 +545,11 @@ class AiChatClient {
                 AiWire.chat when uri.host == 'openrouter.ai' => const {
                   'plugins': [
                     {'id': 'web', 'max_results': 8},
+                  ],
+                },
+                AiWire.chat when _deepSeekSearch(uri) => const {
+                  'tools': [
+                    {'type': 'deepseek_web_search'},
                   ],
                 },
                 AiWire.chat => const <String, Object?>{},
@@ -632,7 +645,7 @@ class AiChatClient {
       if (reader.runaway case final reason?) throw reason;
       final content = reader.content.toString();
       final toolCalls = reader.toolCalls;
-      if (content.trim().isEmpty && toolCalls.isEmpty) {
+      if (content.trim().isEmpty && toolCalls.isEmpty && !webSearch) {
         throw const AiEmptyReply();
       }
       return AiReply(
@@ -1004,10 +1017,16 @@ final class _Call {
 /// [wire] 是 `responses` 與 Claude `messages` 時讀它們的事件（每筆資料帶
 /// `type`），否則是 `chat/completions` 的片段。
 final class _StreamReader implements Sink<String> {
-  _StreamReader(this.limits, {required this.wire, required this.promptChars});
+  _StreamReader(
+    this.limits, {
+    required this.wire,
+    required this.promptChars,
+    required this.webSearch,
+  });
 
   final AiCallLimits limits;
   final AiWire wire;
+  final bool webSearch;
 
   /// 送出的對話共幾字，估用量用（[estimate]）。
   final int promptChars;
@@ -1158,6 +1177,23 @@ final class _StreamReader implements Sink<String> {
 
   final searchResults = <String>{};
 
+  void _searchCall(Object? call) {
+    if (call case {
+      'type': 'deepseek_web_search',
+      'status': 'completed',
+      'kind': 'search' || 'deep_search',
+      'sources': final List sources,
+    }) {
+      for (final source in sources.take(20)) {
+        if (source case {'type': 'url', 'url': final String url}) {
+          if (searchResults.length < 100 && url.length <= 4096) {
+            searchResults.add(url);
+          }
+        }
+      }
+    }
+  }
+
   void _chunk(Map<dynamic, dynamic> json) {
     if (json['error'] case final Object failure) {
       error = switch (failure) {
@@ -1173,8 +1209,24 @@ final class _StreamReader implements Sink<String> {
     final choices = json['choices'];
     if (choices is! List || choices.isEmpty || choices.first is! Map) return;
     final choice = choices.first as Map;
+    if (webSearch && choice['finish_reason'] == 'content_filter') {
+      searchResults.clear();
+      declined = '搜尋服務未提供結果';
+      return;
+    }
+    if (choice['server_tool_event']
+        case {'type': 'call_completed', 'call': final call} when webSearch) {
+      _searchCall(call);
+    }
     final delta = choice['delta'] ?? choice['message'];
     if (delta is Map) {
+      if (delta['server_tool_calls'] case final List steps when webSearch) {
+        for (final step in steps.whereType<Map>()) {
+          if (step['calls'] case final List calls) {
+            calls.forEach(_searchCall);
+          }
+        }
+      }
       if (delta['annotations'] case final List annotations) {
         for (final item in annotations.take(20)) {
           if (item case {'url_citation': {'url': final String url}}) {

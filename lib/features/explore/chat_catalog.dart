@@ -21,6 +21,11 @@ typedef CatalogLookup = Future<ChatCatalog?> Function(
   CancelToken,
 );
 
+/// Only locally authored messages are shown to the reader, never API replies.
+class CatalogFailure extends FormatException {
+  const CatalogFailure(super.message);
+}
+
 final _restricted = RegExp(
   r'付[费費]|[试試][读讀看]|VIP|[请請]先?登[录錄入]|登[錄录入][后後]|[购購][买買]本|[会會][员員][专專]享|解[锁鎖]本|preview only|sign in to read|subscribe to (read|continue)',
   caseSensitive: false,
@@ -391,6 +396,7 @@ Future<ChatCatalog?> lookupCatalog(
 ) async {
   final query = CatalogQuery(reply);
   var failed = false;
+  CatalogFailure? reason;
   ChatCatalog? partial;
   for (final lookup in providers) {
     if (token.isCancelled) return null;
@@ -419,11 +425,15 @@ Future<ChatCatalog?> lookupCatalog(
           partial.entries.length < rows.length) {
         partial = result;
       }
+    } on CatalogFailure catch (error) {
+      reason = error;
     } on Exception {
       failed = true;
     }
   }
+  if (token.isCancelled) return null;
   if (partial != null && query.accepts(partial)) return partial;
+  if (reason != null) throw reason;
   if (failed) throw const FormatException();
   return null;
 }

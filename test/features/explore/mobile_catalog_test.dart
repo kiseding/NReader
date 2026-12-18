@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
 import 'package:night_reader/core/database/app_database.dart';
 import 'package:night_reader/core/database/dao/book_dao.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
@@ -341,6 +342,73 @@ void main() {
         check: (book) => mobile.check(book, CancelToken()),
       );
       expect(searches, isEmpty);
+    });
+    test('使用 OpenCode Go 預設模型時說明搜尋限制，不另送聊天請求', () async {
+      await AiRepairSettings().save((
+        baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+        model: 'deepseek-v4.1-flash',
+        apiKey: '',
+        effort: '',
+      ));
+      final go = MobileCatalog(shelf, openPages: (t) => _Pages(t, html, calls));
+      await expectLater(
+        go.lookup(query('comic'), CancelToken()),
+        throwsA(
+          isA<CatalogFailure>().having(
+            (e) => e.message,
+            '原因',
+            contains('OpenCode Go'),
+          ),
+        ),
+      );
+      expect(calls, isEmpty);
+    });
+    test('無搜尋引文與網頁無法核對分開提示，不洩漏來源網址', () async {
+      Future<ChatCatalog?> lookup() =>
+          lookupCatalog(query('comic').reply, CancelToken(), [mobile.lookup]);
+      await expectLater(
+        lookup(),
+        throwsA(
+          isA<CatalogFailure>().having(
+            (e) => e.message,
+            '原因',
+            contains('沒有回傳'),
+          ),
+        ),
+      );
+      results = [thread];
+      await expectLater(
+        lookup(),
+        throwsA(
+          isA<CatalogFailure>().having(
+            (e) => e.message,
+            '原因',
+            allOf(contains('1 個網頁來源'), isNot(contains(thread.host))),
+          ),
+        ),
+      );
+      expect(await shelf.books(), isEmpty);
+    });
+    test('最新話已驗證，較舊一話收費時保留最新話，指定收費章仍失敗', () async {
+      final list = Uri.parse('https://comic.example/list');
+      results = [list];
+      html['$list'] = '<h1>一人之下</h1><main><a class="vip" href="/2">第2话</a><a href="/3">第3话</a></main>';
+      html['https://comic.example/3'] =
+          '<h1>一人之下 第3话</h1><article><img src="/a"><img src="/b"></article>';
+      const work = (title: '一人之下', author: '米二', kind: 'comic');
+      final reply = const ChatReply('漫畫', [work]).resolve('一人之下漫画', []);
+      final result = await lookupCatalog(reply, CancelToken(), [mobile.lookup]);
+      expect(result!.entries.single.number, 3);
+      expect(result.entries.single.pages.map((u) => u.path), ['/a', '/b']);
+      expect(result.shelfCopy!.toc.first.isVip, isTrue);
+      await expectLater(
+        mobile.lookup(
+          CatalogQuery(reply.resolve('第2话', [work])),
+          CancelToken(),
+        ),
+        throwsFormatException,
+      );
+      expect(calls, isNot(contains('https://comic.example/2')));
     });
     test('已知更新下限和收費標記阻止誤報，不抓受限章節', () async {
       results = [Uri.parse('https://a.example/book')];

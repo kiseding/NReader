@@ -89,15 +89,121 @@ AiChatClient _client(
   HttpClientAdapter adapter, {
   String apiKey = 'sk-1',
   String effort = '',
+  String model = 'm',
   String baseUrl = 'https://ai.example/v1/',
 }) => AiChatClient((
   baseUrl: baseUrl,
   apiKey: apiKey,
-  model: 'm',
+  model: model,
   effort: effort,
 ), dio: Dio()..httpClientAdapter = adapter);
 
 void main() {
+  test('DeepSeek Flash 搜尋讀取完成的伺服器工具來源，忽略失敗、圖片與正文', () async {
+    const source = 'https://books.example/series/1';
+    const call = {
+      'type': 'deepseek_web_search',
+      'kind': 'search',
+      'status': 'completed',
+      'sources': [
+        {'type': 'url', 'url': source},
+        {'type': 'url', 'url': 'http://example.com/no'},
+      ],
+    };
+    const other = [
+      {'type': 'url', 'url': 'https://books.example/second'},
+    ];
+    final message = {
+      'content': 'https://example.com/prose',
+      'server_tool_calls': [
+        {
+          'calls': [
+            {...call, 'kind': 'image_search', 'sources': other},
+            {...call, 'status': 'failed', 'sources': other},
+            call,
+          ],
+        },
+      ],
+    };
+    final provider = _Service(200, {
+      'choices': [
+        {'message': message},
+      ],
+    });
+    final client = _client(
+      provider,
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
+    );
+    expect(await client.searchPages('一人之下漫画', CancelToken()), [
+      Uri.parse(source),
+    ]);
+    expect(provider.request!.data['tools'], [
+      {'type': 'deepseek_web_search'},
+    ]);
+    expect(provider.request!.data, isNot(contains('thinking')));
+    final stream = _Stream([
+      _event({
+        'choices': [
+          {
+            'server_tool_event': {'type': 'call_completed', 'call': call},
+            'delta': {},
+          },
+        ],
+      }),
+      _event({
+        'choices': [
+          {
+            'delta': {
+              'server_tool_calls': [
+                {
+                  'calls': [
+                    {...call, 'sources': other},
+                    call,
+                  ],
+                },
+              ],
+            },
+            'finish_reason': 'stop',
+          },
+        ],
+      }),
+      'data: [DONE]\n\n',
+    ]);
+    expect(
+      await _client(
+        stream,
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-flash',
+      ).searchPages('星河', CancelToken()),
+      [Uri.parse(source), Uri.parse('https://books.example/second')],
+    );
+    expect(stream.request!.data['tools'], [
+      {'type': 'deepseek_web_search'},
+    ]);
+    await client.complete([const AiMessage.user('普通對話')]);
+    expect(provider.request!.data, isNot(contains('tools')));
+    expect(provider.request!.data, isNot(contains('thinking')));
+    await client.complete(
+      [const AiMessage.user('普通對話')],
+      tools: const [(name: 'test', description: '測試', parameters: {})],
+    );
+    expect(provider.request!.data['tools'], isNotEmpty);
+  });
+  test('搜尋只有正文網址時不開啟，服務拒答時不保留先前傳來的引文', () async {
+    final prose = _Stream([_delta(content: 'https://books.example/1')]);
+    expect(await _client(prose).searchPages('星河', CancelToken()), isEmpty);
+    final filtered = _Stream([
+      _event({
+        'citations': ['https://books.example/1'],
+      }),
+      _delta(finish: 'content_filter'),
+    ]);
+    await expectLater(
+      _client(filtered).searchPages('星河', CancelToken()),
+      throwsA(isA<AiServiceException>()),
+    );
+  });
   test('手機找書只收搜尋工具來源與引文，不讀模型正文裡的網址', () async {
     const source = 'https://books.example/read/1';
     const prose = 'https://fake.example/title';
