@@ -627,6 +627,15 @@ class PublicChapterPage {
     return imageGroups[group];
   }
 
+  // The reader and preloader must apply the same check as send_to_reader.
+  // A choice for one chapter does not settle another chapter's caption order.
+  bool requiresPageOrder(int group) {
+    if (group < 0 || group >= imageGroups.length) throw const FormatException();
+    return imageHints[group].any(
+      (hint) => hint.indexed.any((e) => e.$1 + 1 != e.$2),
+    );
+  }
+
   bool confirmsOrder(int group, List order) {
     if (group < 0 ||
         group >= imageGroups.length ||

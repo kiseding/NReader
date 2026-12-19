@@ -44,9 +44,7 @@ class PublicBook {
     if (!mapEquals(metadata(before), metadata(current)) ||
         current.isVip ||
         incoming.isVip ||
-        primary(current) != primary(incoming) ||
-        current.getVariable(_selection) != incoming.getVariable(_selection) ||
-        current.getVariable(_pageOrder) != incoming.getVariable(_pageOrder) ||
+        !_sameImageSelection(current, incoming) ||
         current.getVariable(_hashes).isEmpty ||
         images(current).isEmpty ||
         [before, incoming].any(
@@ -84,6 +82,11 @@ class PublicBook {
   final selections = <Uri, int>{};
   static const _selection = 'public.block';
   static const _pageOrder = 'public.pageOrder';
+  static bool _sameImageSelection(BookChapter a, BookChapter b) =>
+      primary(a) == primary(b) &&
+      a.getVariable(_selection) == b.getVariable(_selection) &&
+      a.getVariable(_pageOrder) == b.getVariable(_pageOrder);
+
   static void setPageOrder(BookChapter row, List<int> order) =>
       row.putVariable(_pageOrder, jsonEncode(order));
   static const _order = 'public.order';
@@ -150,7 +153,7 @@ class PublicBook {
           current.isVip ||
           current.getVariable(_hashes).isNotEmpty &&
               !sameVerifiedImages(current, chapter) ||
-          primary(current) != primary(chapter)) {
+          !_sameImageSelection(current, chapter)) {
         return;
       }
       current.putVariable(_images, chapter.getVariable(_images));
@@ -226,7 +229,12 @@ class PublicBook {
       final group = int.tryParse(row.getVariable(_selection)) ?? 0;
       final urls = first.images(group: group);
       final encoded = row.getVariable(_pageOrder);
-      if (encoded.isEmpty) return urls;
+      if (encoded.isEmpty) {
+        if (first.requiresPageOrder(group)) {
+          throw const FormatException('請用 AI 書架核對這一話的頁序');
+        }
+        return urls;
+      }
       final order = jsonDecode(encoded);
       if (order is! List || !first.confirmsOrder(group, order)) {
         throw const FormatException('無法核對圖片順序');

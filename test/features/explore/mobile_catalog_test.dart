@@ -1015,6 +1015,52 @@ Disallow: /users/*/private''';
         isTrue,
       );
     });
+    test('預載不得以文件順序快取亂序圖注，舊預載不得寫入另一圖片組', () async {
+      const base = 'https://comic.example';
+      final book = PublicBook.create('星河', '', true);
+      final row = BookChapter(
+        bookUrl: book.bookUrl,
+        title: '第2話',
+        url: '$base/2',
+        baseUrl: '$base/book',
+      )..putVariable('public.order', '2');
+      final saved = await shelf.save(book, [row]);
+      final page = _Pages(null, html, calls);
+      addTearDown(page.close);
+      String chapter(List<int> order) =>
+          '<h1>星河 第2話</h1><article>${order.map((n) => '<img alt="Page $n" src="/p$n">').join()}</article>';
+      html[row.url] = chapter([2, 1]);
+      await expectLater(
+        PublicBook.content(saved, row, null, client: page),
+        throwsFormatException,
+      );
+      expect(calls, [row.url]);
+      final dao = shelf.provider.chapterDao;
+      Future<BookChapter> stored() async =>
+          (await dao.getByBook(book.bookUrl)).single;
+      expect(PublicBook.images(await stored()), isEmpty);
+      html[row.url] = chapter([1, 2]);
+      final stale = row.copyWith();
+      await dao.updateFetchedChapter(
+        row.copyWith()..putVariable('public.block', '1'),
+      );
+      expect(
+        await PublicBook.content(saved, stale, null, client: page),
+        '$base/p1\n$base/p2',
+      );
+      expect(PublicBook.images(await stored()), isEmpty);
+      await dao.updateFetchedChapter(
+        row.copyWith()..putVariable('public.pageOrder', '[2,1]'),
+      );
+      await PublicBook.rememberImages(stale);
+      expect(PublicBook.images(await stored()), isEmpty);
+      html[row.url] = chapter([2, 1]);
+      expect(
+        await PublicBook.content(saved, await stored(), null, client: page),
+        '$base/p1\n$base/p2',
+      );
+      expect(PublicBook.images(await stored()), hasLength(2));
+    });
     test('模型虛構的網址無效，驗證出圖片重複時再查另一來源，閱讀器取出頁序不變', () async {
       const base = 'https://art.example';
       final model = _Model(

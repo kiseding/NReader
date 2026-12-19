@@ -668,9 +668,7 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                   }
                   if (comic &&
                       order == null &&
-                      content.imageHints[pick.block].any(
-                        (hint) => hint.indexed.any((e) => e.$1 + 1 != e.$2),
-                      )) {
+                      content.requiresPageOrder(pick.block)) {
                     missingOrder = true;
                     continue;
                   }
