@@ -168,6 +168,20 @@ void main() {
     expect(comicDirectory(signed, '星河', index, author: '乙'), isNull);
     expect(comicDirectory(signed, '星河', index, author: '甲'), isNotNull);
   });
+  test('推薦只保留指定類別的書卡和說明，追問沿用顯示的作品', () {
+    const novel = (title: '夜航', author: '某人', kind: 'novel');
+    const mixed = ChatReply('漫畫星河，小說夜航', [book, novel]);
+    final result = mixed.resolve('輕鬆的小說', []);
+    expect(result.books, [novel]);
+    expect(result.text, isNot(contains('星河')));
+    expect(
+      const ChatReply('', []).resolve('最新一章', result.books).books.single,
+      novel,
+    );
+    expect(mixed.resolve('推荐悬疑漫画', []).books, [book]);
+    expect(mixed.resolve('漫画和小说都行', []).books, [book, novel]);
+    expect(const ChatReply('星河', [book]).resolve('推荐小说', []).books, isEmpty);
+  });
   test('一般推薦不查目錄，追問指定作品可從書名號辨認漫畫', () {
     const suggestion = ChatReply('推薦這一本', [book]);
     for (final q in ['推荐最近完结的漫画', '推荐最新的小说', '直接给我推荐一本']) {

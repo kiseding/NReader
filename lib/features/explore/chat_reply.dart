@@ -26,6 +26,38 @@ class ChatReply {
   final int count;
   final int? chapter;
 
+  ChatReply _recommendations(String question) {
+    if (books.isEmpty) return this;
+    final request = question.replaceAll(RegExp(r'《[^《》]*》'), '');
+    final novel = RegExp(
+      r'小[說说]|\bnovels?\b',
+      caseSensitive: false,
+    ).hasMatch(request);
+    final comic = RegExp(
+      r'漫[畫画]|\b(?:comics?|manga)\b',
+      caseSensitive: false,
+    ).hasMatch(request);
+    if (novel == comic ||
+        RegExp(
+          r'不要|不想|排除|除了|別推|别推|\b(?:no|not|except)\b',
+          caseSensitive: false,
+        ).hasMatch(request)) {
+      return this;
+    }
+    final kind = novel ? 'novel' : 'comic';
+    final matching = books.where((b) => b.kind == kind).toList();
+    if (matching.length == books.length) return this;
+    // The model's summary can still recommend the removed cards. Keep the
+    // visible titles in the next turn so a follow-up refers to the same list.
+    if (matching.isEmpty) {
+      return ChatReply('這次沒有符合類別的${novel ? '小說' : '漫畫'}推薦，請換個題材再試。', const []);
+    }
+    return ChatReply(
+      '可以試試${matching.map((b) => '《${b.title}》').join('、')}。',
+      matching,
+    );
+  }
+
   // Some OpenAI-compatible services ignore the JSON instructions. A direct
   // request for updates must never fall back to an invented answer or URL.
   ChatReply resolve(
@@ -54,7 +86,7 @@ class ChatReply {
         recommendation &&
         number == null &&
         recent == null) {
-      return this;
+      return _recommendations(question);
     }
     final named = RegExp(r'^(.+?)\s*(漫[畫画]|小[說说])$')
         .firstMatch(question.trim());
@@ -71,7 +103,7 @@ class ChatReply {
         number == null &&
         recent == null &&
         !direct.hasMatch(question)) {
-      return this;
+      return _recommendations(question);
     }
     final titles = RegExp(r'《([^《》\n]{1,120})》').allMatches(question);
     if (titles.length > 1) return const ChatReply('想先查哪一部作品的目錄？', []);

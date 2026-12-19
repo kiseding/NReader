@@ -58,7 +58,7 @@ class ReaderAgent {
   );
   static final _recommend = _tool(
     'recommend_books',
-    '推薦一到三部作品。',
+    '推薦一到三部作品。讀者指定小說或漫畫時，推薦文字與所有書卡都只列指定類別。',
     {
       'books': {'type': 'array', 'items': _book, 'minItems': 1, 'maxItems': 3},
       'text': {'type': 'string'},
