@@ -10,11 +10,31 @@ import 'package:night_reader/features/reader/text_view/reader_text_view.dart';
 import '../../test/support/app_harness.dart';
 import '../../test/support/frame_budget.dart';
 import '../../test/support/navigation_budget.dart';
-import '../../test/support/screenshot.dart';
+
+import 'stress_fonts.dart';
+
+// 回收耗時只供診斷。可重現的判準是手勢確實走過、延後回收只在停穩後解除。
+bool validLatencyWindow({
+  required double requested,
+  required double moved,
+  required int? firstMove,
+  required int? settled,
+  required Map<int, bool> transitions,
+}) =>
+    requested > 0 &&
+    moved > requested * .8 &&
+    firstMove != null &&
+    settled != null &&
+    firstMove < settled &&
+    transitions.length == 2 &&
+    transitions.values.first &&
+    !transitions.values.last &&
+    transitions.keys.first <= firstMove &&
+    transitions.keys.last > settled;
 
 /// 連續拖動，直到慣性滑行結束後再取樣，觀察回收落在哪個階段。
 void main() {
-  setUpAll(loadScreenshotFonts);
+  setUpAll(loadStressFonts);
   testWidgets('長拖，分開量捲動中與停穩後的回收時間', (tester) async {
     expect(frameGc, isTrue);
     setUpPhone(tester);
@@ -38,16 +58,19 @@ void main() {
     final samples = <int, int>{};
     final transitions = <int, bool>{};
     const continuous = String.fromEnvironment('READER_STRESS') == 'continuous';
+    const distancePerFrame = continuous ? 1.0 : 10.0;
     const dragFrames = continuous ? 7201 : 375;
     const step = continuous
         ? Duration(microseconds: 8333)
         : Duration(milliseconds: 16);
     TestGesture? gesture;
+    int? firstMove;
     int? settled;
     bool active() =>
         SchedulerBinding.instance.debugGetRequestedPerformanceMode() ==
         DartPerformanceMode.latency;
     var previous = active();
+    expect(animationLatencyHeld, isFalse);
     expect(previous, isFalse);
     final costs = await recordFrames(
       tester,
@@ -56,14 +79,16 @@ void main() {
       frameDuration: step,
       maxFrames: dragFrames + 900,
       tailFrames: continuous ? 300 : 150,
-      note: () => active() ? '延後回收' : '允許回收',
+      note: () => animationLatencyHeld ? '延後回收' : '允許回收',
       onFrame: (index) async {
         final time = step * index;
         if (index == 0) {
-          gesture = await tester.startGesture(const Offset(196, 700));
+          gesture = await tester.startGesture(
+            const Alignment(0, .65).withinRect(tester.getRect(scroll)),
+          );
         } else if (index <= dragFrames) {
           await gesture!.moveBy(
-            const Offset(0, continuous ? -1 : -10),
+            const Offset(0, -distancePerFrame),
             timeStamp: time,
           );
         } else if (index == dragFrames + 1) {
@@ -74,8 +99,13 @@ void main() {
         if (index > dragFrames && !position.isScrollingNotifier.value) {
           settled ??= index;
         }
-        if (active() != previous) {
-          previous = active();
+        if (position.pixels != start) firstMove ??= index;
+        final current = active();
+        if (current != animationLatencyHeld) {
+          fail('第 $index 幀框架與夜讀的延後回收狀態不一致');
+        }
+        if (current != previous) {
+          previous = current;
           transitions[index] = previous;
         }
         if (index % (continuous ? 120 : 30) == 0 || index == settled) {
@@ -83,10 +113,20 @@ void main() {
         }
       },
     );
-    expect(position.pixels - start, greaterThan(3000));
-    expect(settled, isNotNull);
+    expect(animationLatencyHeld, isFalse);
     expect(active(), isFalse);
-    expect(transitions.values, contains(true));
+    expect(
+      validLatencyWindow(
+        requested: dragFrames * distancePerFrame,
+        moved: position.pixels - start,
+        firstMove: firstMove,
+        settled: settled,
+        transitions: transitions,
+      ),
+      isTrue,
+      reason:
+          '位移 ${position.pixels - start} 首動 $firstMove 停穩 $settled 延後回收 $transitions',
+    );
     final idle = settled!;
     debugPrintSynchronously(
       'GC transitions=$transitions settled=$idle distance=${position.pixels - start} rssBytes=$samples',
@@ -109,7 +149,5 @@ void main() {
       );
     }
     await tearDownApp(tester);
-    expect(transitions.values, [true, false]);
-    expect(transitions.keys.last, greaterThan(idle));
   }, timeout: const Timeout(Duration(minutes: 5)));
 }

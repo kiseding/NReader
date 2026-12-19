@@ -3,8 +3,10 @@ import argparse
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -20,13 +22,20 @@ def replay(output, areas, dark, marked, shots):
     env = dict(os.environ, SURVEY_DRY='1', SURVEY_WARM='0', SURVEY_GLYPH='0',
                NR_BUTTON_SHOTS=shots, SURVEY_MODE='dark' if dark else 'light',
                NR_BUTTON_SHIFT=str(output), NR_WITH_MARKS='1' if marked else '0')
-    # 沿用動畫錄影裡各區的手勢、離線資料與字型。位移只進報告，沒有斷言。
-    command = (['bash', 'tool/flutter_test.sh'] if sys.platform == 'linux'
-               else ['flutter', 'test', '-r', 'expanded'])
-    command.extend(['-j', '1', '--run-skipped', '-t', 'animation_survey',
-                    *(str(AREAS[name]) for name in areas)])
-    print(f'錄製 {output}（{"、".join(areas)}）', flush=True)
+    # 沿用動畫巡檢裡各區的手勢、離線資料與字型。位移只進報告，沒有斷言。
+    shell = 'bash'
+    if sys.platform == 'win32' and (git := shutil.which('git.exe')):
+        # PowerShell 的 bash 可能是 WSL，優先使用同一套 Git 的 Bash。
+        git_bash = Path(git).parent.parent / 'bin' / 'bash.exe'
+        if git_bash.is_file():
+            shell = str(git_bash)
+    if sys.platform != 'linux':
+        env.setdefault('FLUTTER_TEST_WALL', '0')
+    command = [shell, 'tool/flutter_test.sh', '-j', '1', '--run-skipped', '-t',
+               'animation_survey', *(AREAS[name].relative_to(ROOT).as_posix() for name in areas)]
+    print(f'量測 {output}（{"、".join(areas)}）', flush=True)
     with (output / 'replay.log').open('w', encoding='utf-8') as log:
+        print('SHIFT_START', *areas, file=log, flush=True)
         with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, encoding='utf-8') as proc:
             for line in proc.stdout:
@@ -53,15 +62,66 @@ def status(step):
     return '可比對'
 
 
-def report(root):
+def complete(log, actual, requested):
+    """每區在同一個測試內循序執行。舊資料沒有標記，只供離線重建。"""
+    planned = []
+    finished = set()
+    started = None
+    if log.is_file():
+        with log.open(encoding='utf-8') as source:
+            for line in source:
+                if line.startswith('SHIFT_START '):
+                    if started is not None or finished:
+                        return False
+                    started = set(line.split()[1:])
+                elif line.startswith('SHIFT_DONE '):
+                    keys = line.split()[1:]
+                    if not keys:
+                        return False
+                    area = keys[0].split('/')[0]
+                    if area in finished or any(not k.startswith(area + '/') for k in keys):
+                        return False
+                    finished.add(area)
+                    planned.extend(keys)
+    if started is None and requested is None and not finished:
+        return True
+    return (planned == actual and len(set(planned)) == len(planned)
+            and (started is None or started == finished)
+            and (requested is None or set(requested) == finished))
+
+
+def report(root, expected=None, shots=()):
     files = sorted(root.rglob('steps.jsonl'))
     if not files:
         print('找不到操作記錄', file=sys.stderr)
         return 1
+    # 原始紀錄可能在程序中斷時只寫了半行。讀完才替換舊報表。
+    with TemporaryDirectory(dir=root) as temp:
+        dest = Path(temp)
+        try:
+            result = write_tables(root, dest, files, expected, shots)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            print(f'無法重建操作記錄：{error}', file=sys.stderr)
+            return 1
+        for table in dest.glob('*.tsv'):
+            table.replace(root / table.name)
+        return result
+
+
+def write_tables(root, dest, files, expected, shots):
     counts = Counter()
-    with (root / 'actions.tsv').open('w', encoding='utf-8', newline='') as actions, \
-            (root / 'shifts.tsv').open('w', encoding='utf-8', newline='') as shifts, \
-            (root / 'positions.tsv').open('w', encoding='utf-8', newline='') as positions:
+    missing = {(folder, area) for folder, areas in (expected or {}).items() for area in areas}
+    for log in root.rglob('replay.log'):
+        if not log.with_name('steps.jsonl').exists():
+            with log.open(encoding='utf-8') as source:
+                if source.readline().startswith('SHIFT_START '):
+                    folder_path = log.parent.relative_to(root)
+                    missing.add((str(folder_path), '全部'))
+    pending_shots = set(shots)
+    errors = []
+    with (dest / 'actions.tsv').open('w', encoding='utf-8', newline='') as actions, \
+            (dest / 'shifts.tsv').open('w', encoding='utf-8', newline='') as shifts, \
+            (dest / 'positions.tsv').open('w', encoding='utf-8', newline='') as positions:
         steps = csv.writer(actions, delimiter='\t')
         rows = csv.writer(positions, delimiter='\t')
         changes = csv.writer(shifts, delimiter='\t')
@@ -74,10 +134,19 @@ def report(root):
         changes.writerow(header)
         for path in files:
             folder = path.parent.relative_to(root)
-            for line in path.read_text(encoding='utf-8').splitlines():
+            lines = path.read_text(encoding='utf-8').splitlines()
+            if not lines:
+                errors.append(f'{folder} 沒有操作記錄')
+            actual = []
+            for line in lines:
                 s = json.loads(line)
+                if 'missed' not in s:  # 找不到按鈕的註記沿用步驟代號，不是另一次操作
+                    actual.append(f"{s['area']}/{s['key']}")
                 state = status(s)
                 counts[state] += 1
+                missing.discard((str(folder), s['area']))
+                if state in ('按鈕未出現', '未等到停止', '沒有取樣'):
+                    errors.append(f"{folder}/{s['area']}/{s['key']} {state}")
                 prefix = [str(folder), s['area'], s['key'], s.get('label') or s['missed']]
                 items = s.get('items', [])
                 buttons = [t for t in items if 'text' not in t]
@@ -91,8 +160,20 @@ def report(root):
                     elif labels:
                         counts['只有文字或圖示位移'] += 1
 
+                images = set()
+                for i in s.get('images', []):
+                    png = path.parent / f"{s['key']}-{i}.png"
+                    if png.is_file() and png.stat().st_size:
+                        images.add(i)
+                if s['key'] in shots and 'missed' not in s:
+                    required = {0, s['frames']}
+                    required.update(t['peak'] for t in items if t['end'] is not None and t['peak'])
+                    if not required.issubset(images):
+                        errors.append(f"{folder}/{s['key']} 指定截圖不完整")
+                    pending_shots.discard(s['key'])
+
                 def image(frame):
-                    if frame in s.get('images', []):
+                    if frame in images:
                         return (folder / f"{s['key']}-{frame}.png").as_posix()
                     return ''
 
@@ -110,23 +191,34 @@ def report(root):
                     rows.writerow(row)
                     if t['end'] is not None and t['peak']:
                         changes.writerow(row)
+            requested = None if expected is None else expected.get(str(folder), [])
+            if not complete(path.with_name('replay.log'), actual, requested):
+                errors.append(f'{folder} 操作缺漏、重複或順序不符')
     print('　'.join(f'{k} {v}' for k, v in counts.items()))
     print(f'位移清單 {root / "shifts.tsv"}')
     print(f'操作清單 {root / "actions.tsv"}\n位置與畫面 {root / "positions.tsv"}')
-    print('位置用邏輯像素，向右、向下為正。位移包含正常動畫，請對照畫面。')
-    return 0
+    print('位置用邏輯像素，向右、向下為正。位移包含正常動畫，需要對照畫面時用 --shots 指定步驟重跑。')
+    for folder, area in sorted(missing):
+        errors.append(f'{folder}/{area} 沒有操作記錄')
+    for key in sorted(pending_shots):
+        errors.append(f'找不到指定截圖步驟 {key}')
+    for error in errors:
+        print(error, file=sys.stderr)
+    return int(bool(errors))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('areas', nargs='*', help='預設全區，可指定 ' + '、'.join(AREAS))
     parser.add_argument('--dark', action='store_true', help='深色畫面')
-    parser.add_argument('--shots', default='', help='另外保留指定步驟的首尾畫面，步驟代號以逗號分隔')
+    parser.add_argument('--shots', default='', help='保留指定步驟按下前、位移最遠及結束時的畫面，步驟代號以逗號分隔')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--output', type=Path, help='全新的輸出目錄')
     target.add_argument('--report', type=Path, help='只從指定目錄的原始記錄重做報告')
     args = parser.parse_args()
     if args.report:
+        if args.areas or args.dark or args.shots:
+            parser.error('--report 只重建現有報表，不能指定重播區域、配色或截圖')
         return report(args.report.resolve())
     areas = list(dict.fromkeys(args.areas or AREAS))
     for name in areas:
@@ -136,13 +228,17 @@ def main():
             datetime.now().strftime('%Y%m%d-%H%M%S')).resolve()
     if root.exists():
         parser.error(f'請指定全新的目錄，保留既有記錄 {root}')
-    result = replay(root / 'app', areas, args.dark, False, args.shots)
+    shots = {k.strip() for k in args.shots.split(',') if k.strip()}
+    selection = ','.join(sorted(shots))
+    expected = {'app': areas}
+    result = replay(root / 'app', areas, args.dark, False, selection)
     if 'reader' in areas:
-        marked = replay(root / 'marks', ['reader'], args.dark, True, args.shots)
+        expected['marks'] = ['reader']
+        marked = replay(root / 'marks', ['reader'], args.dark, True, selection)
         result = result or marked
-    summary = report(root)
+    summary = report(root, expected, shots)
     if result:
-        print('部分錄影未完成，請查看 replay.log', file=sys.stderr)
+        print('部分量測未完成，請查看 replay.log', file=sys.stderr)
     return result or summary
 
 

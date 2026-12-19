@@ -78,7 +78,14 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      # 四組共用同一份原生檔。sqlite3 的建置程序會核對完整 SHA-256。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*/libsqlite3.so
+          key: sqlite3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
       - name: Run tests (shard ${{ matrix.shard }} of 4)
+        env:
+          SHARD: ${{ matrix.shard }}
         # 照測試檔分：每台只編譯、載入自己那幾個檔。flutter test 內建的
         # --total-shards 是把每個檔裡的測試案例分給各台，每台仍要編譯全部的
         # 檔（一份 2 分 20 秒，四份加起來比不分還多），同一個檔的測試也會被
@@ -92,7 +99,7 @@ jobs:
           fi
           shard=()
           for i in "${!files[@]}"; do
-            if [ $(( i % 4 + 1 )) -eq ${{ matrix.shard }} ]; then
+            if [ $(( i % 4 + 1 )) -eq "$SHARD" ]; then
               shard+=("${files[$i]}")
             fi
           done
@@ -129,25 +136,8 @@ jobs:
             echo "::error::Update Flutter in ci.yml, android-release.yml and ios-ipa.yml together."
             exit 1
           fi
-      - name: Check ADR numbers are unique
-        # 平行的分支各自新增 ADR 時可能取到同一個編號；檔名不同，Git 合併不會報衝突。
-        # 檔名不是「四位數-標題.md」的先擋下，編號才比得準（五位數、少補零、備份檔）；
-        # README.md 是索引，不是 ADR。
-        run: |
-          adrs=$(ls docs/adr | grep -v '^README\.md$' || true)
-          misnamed=$(printf '%s\n' "$adrs" | grep -v '^[0-9]\{4\}-[^/]*\.md$' || true)
-          if [ -n "$misnamed" ]; then
-            echo "::error::ADR file names must be NNNN-title.md: $misnamed"
-            exit 1
-          fi
-          duplicates=$(printf '%s\n' "$adrs" | cut -c1-4 | sort | uniq -d)
-          if [ -n "$duplicates" ]; then
-            echo "::error::Duplicate ADR numbers: $duplicates. Renumber the newer ADR and the links to it."
-            exit 1
-          fi
-      - name: Check ADR index lists every ADR
-        # 推送前的 hook 也跑（只改文件的推送這裡不跑）。
-        run: sh tool/adr_index.sh
+      - name: Check ADR files and index
+        run: sh tool/adr_index.sh HEAD
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: '3.47.2'

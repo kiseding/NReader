@@ -10,7 +10,7 @@ packages:
     source: hosted
     version: "109.0.0"
   analyzer:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: analyzer
       sha256: "6d377901d198536b648172974d9d4f277910502cad92193466869cac0ff34990"
@@ -456,7 +456,7 @@ packages:
       path: "third_party/flutter_js"
       relative: true
     source: path
-    version: "0.8.7+nightreader.11"
+    version: "0.8.7+nightreader.12"
   flutter_launcher_icons:
     dependency: "direct dev"
     description:
@@ -545,7 +545,7 @@ packages:
       path: "third_party/flutter_tts"
       relative: true
     source: path
-    version: "4.2.5+nightreader.7"
+    version: "4.2.5+nightreader.9"
   flutter_web_plugins:
     dependency: transitive
     description: flutter

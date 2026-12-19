@@ -35,10 +35,25 @@ class CollectTest(unittest.TestCase):
     def setUp(self):
         self.config = {'designs': [{'key': 'candidate'}]}
 
+    def test_partial_dark_variants(self):
+        self.config['variants'] = [{'key': 'a'}, {'key': 'b'}]
+        with tempfile.TemporaryDirectory() as root:
+            for name in ('a-light', 'b-light', 'b-dark'):
+                write_recording(root, 'candidate-' + name, ['動畫'], [1])
+            with self.assertRaisesRegex(SystemExit, 'candidate-a-dark'):
+                build.scan(self.config, root)
+
+    def test_incompatible_frame_intervals(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_recording(root, 'candidate-light', ['動畫'], [1])
+            write_recording(root, 'candidate-dark', ['動畫'], [1], frameMs=8)
+            with self.assertRaisesRegex(SystemExit, 'candidate-dark'):
+                build.scan(self.config, root)
+
     def test_淺色與深色各自保留自己的量測(self):
         with tempfile.TemporaryDirectory() as root:
             write_recording(root, 'candidate-light', ['長出'] * 3, [0.4, 4.5, 0.2],
-                            moving=[True, True, False], gcNew=[0, 1.2, 0],
+                            moving=[True, True, False], tapMs=7.601, gcNew=[0, 1.2, 0],
                             rebuilt=[0, 201, 0])
             write_recording(root, 'candidate-dark', ['呼吸'] * 5, [1, 2, 3, 4, 5],
                             moving=[True, True, True, False, False])
@@ -52,6 +67,8 @@ class CollectTest(unittest.TestCase):
             self.assertEqual((light['n'], dark['n']), (3, 5))
             self.assertEqual(light['phases'], ['長出'] * 3)
             self.assertEqual(dark['phases'], ['呼吸'] * 5)
+            self.assertEqual(light['responseMs'], 8.001)
+            self.assertIsNone(dark['responseMs'])
             self.assertEqual(light['costs'], [0.4, 4.5, 0.2])
             self.assertEqual(dark['costs'], [1, 2, 3, 4, 5])
             self.assertEqual((light['moving'], dark['moving']),
@@ -64,7 +81,12 @@ class CollectTest(unittest.TestCase):
             self.assertEqual(light['frames'], [[0.4], [4.5], [0.2]])
             self.assertEqual(dark['frames'], [[1], [2], [3], [4], [5]])
 
-    def test_量測照幀數截掉多出來的部分(self):
+    def test_畫面與必要量測必須有相同的非零幀數(self):
+        for n, phases, costs in [(0, 0, 0), (1, 2, 2), (3, 2, 2), (2, 1, 2), (2, 2, 1)]:
+            with self.subTest(n=n, phases=phases, costs=costs), self.assertRaisesRegex(ValueError, '幀數'):
+                build.data_entry({'phases': ['換頁'] * phases, 'costs': [1] * costs}, [[0]] * n)
+
+    def test_選填量測照幀數截掉多出來的部分(self):
         with tempfile.TemporaryDirectory() as root:
             write_recording(root, 'candidate-light', ['長出'] * 3, [0.4, 4.5, 0.2],
                             moving=[True, True, False, True], rebuilt=[0, 2, 1, 99])

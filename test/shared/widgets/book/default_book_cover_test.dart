@@ -1,11 +1,12 @@
 import 'dart:typed_data';
 
-import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/core/models/source/book_source_logic.dart';
 import 'package:night_reader/shared/widgets/book/book_cover_widget.dart';
 import 'package:night_reader/shared/widgets/book/default_book_cover.dart';
+
+import '../../../support/rgba_pixels.dart';
 
 void main() {
   Future<Uint8List> pixelsOf(
@@ -31,14 +32,9 @@ void main() {
         ),
       ),
     );
-    final render =
-        boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-    return (await tester.runAsync(() async {
-      final image = await render.toImage();
-      final data = await image.toByteData();
-      image.dispose();
-      return data!.buffer.asUint8List();
-    }))!;
+    final result = await readPixels(tester, boundary);
+    expect(result, hasLength(60 * 84 * 4));
+    return result;
   }
 
   testWidgets('漫畫、有聲書畫出和小說不同的夜空，同一類每次一樣', (tester) async {
@@ -96,6 +92,41 @@ void main() {
     );
   });
 
+  for (final (name, height) in [
+    ('夜讀第1001卷', 84.0),
+    ('夜讀第14355卷', 84.0),
+    ('夜讀第97287卷', 84.0),
+    ('夜讀第104卷', 60.0),
+  ]) {
+    testWidgets('$name 夜空畫五顆星且避開月亮', (tester) async {
+      await tester.pumpWidget(
+        Theme(
+          data: ThemeData.dark(),
+          child: DefaultBookCover(bookName: name),
+        ),
+      );
+      final painter = tester
+          .widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(DefaultBookCover),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .painter!;
+      final canvas = _SkyCanvas();
+      painter.paint(canvas, Size(60, height));
+      expect(canvas.stars, hasLength(5));
+      for (final star in canvas.stars) {
+        expect(
+          (star - Offset(20.4, height * 0.24)).distance,
+          greaterThanOrEqualTo(14.4),
+        );
+        expect(star.dx, inInclusiveRange(0, 60));
+        expect(star.dy, inInclusiveRange(0, height * 0.55));
+      }
+    });
+  }
+
   testWidgets('沒有封面的書照它的類別畫預設封面', (tester) async {
     await tester.pumpWidget(
       const Directionality(
@@ -109,4 +140,19 @@ void main() {
       BookSourceKind.comic,
     );
   });
+}
+
+class _SkyCanvas extends Fake implements Canvas {
+  final stars = <Offset>[];
+
+  @override
+  void drawCircle(Offset c, double radius, Paint paint) {
+    if (radius < 1) stars.add(c);
+  }
+
+  @override
+  void drawRect(Rect rect, Paint paint) {}
+
+  @override
+  void drawPath(Path path, Paint paint) {}
 }

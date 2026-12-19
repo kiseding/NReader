@@ -9,10 +9,47 @@ import 'package:night_reader/features/reader/text_view/paragraph/paragraph_cache
 
 import '../geometry/text_geometry.dart';
 import '../layout/reader_paragraph_layout.dart';
+import '../measure/document_index.dart';
 import '../measure/measurement_store.dart';
 import '../layout/visual_line_layout_engine.dart';
 import 'budget_governor.dart';
 import 'layout_cost_model.dart';
+
+/// 這次位移對應的可見範圍、剩餘距離與下一份要接上的換行計畫。
+/// 隨視窗重算，轉向後不沿用佇列裡上一次提升的優先度。
+final class ScrollDemand {
+  const ScrollDemand({
+    required this.visible,
+    required this.step,
+    required this.remaining,
+    required this.lead,
+    required this.prepareChapter,
+  });
+
+  final DocumentWindow visible;
+  final double step;
+  final double remaining;
+  final double lead;
+  final int prepareChapter;
+
+  // 保留下一次輸入和交付的時間。慢捲時若連一半的領先量都補不回來，
+  // 也要趁還有距離時補，才有時間排完上章的換行。
+  bool get urgent =>
+      remaining < lead && remaining <= math.max(step.abs() * 2, lead / 2);
+
+  int _rank(_PumpWork work) {
+    if (!visible.isCurrent) return work.priority;
+    if (work.priority == LayoutTaskPriority.anchor.index) return 0;
+    if (work is _LayoutWork) {
+      final key = work.task.key;
+      if (!visible.isNotEmpty || visible.contains(key)) return 1;
+      if (step > 0 ? key > visible.last : key < visible.first) return 2;
+    } else if (work.chapter == prepareChapter) {
+      return 3;
+    }
+    return 4 + work.priority;
+  }
+}
 
 /// I4: this is the only contract allowed to build and lay out [ui.Paragraph].
 final class LayoutPump {
@@ -28,7 +65,9 @@ final class LayoutPump {
     BudgetGovernor? governor,
     LayoutCostModel? costModel,
   }) : _governor = governor ?? BudgetGovernor(),
-       _costModel = costModel ?? LayoutCostModel();
+       _costModel = costModel ?? LayoutCostModel() {
+    planningBlockChars = _costModel.maxCharsFor(_governor.ballisticSliceBudget);
+  }
 
   final ParagraphCache _paragraphCache;
   final MeasurementStore _measurementStore;
@@ -39,9 +78,10 @@ final class LayoutPump {
   final StreamController<BlockReady> _completed =
       StreamController<BlockReady>.broadcast(sync: true);
   PumpState _state = PumpState.idle;
+  ScrollDemand? scrollDemand;
   ({int first, int last})? _demand;
   int? _scheduledFrame;
-  final _frameWork = Stopwatch();
+  final _frameWork = _WorkClock();
   int _sliceEndMicros = 0;
   int _discardedWorkCount = 0;
   bool _draining = false;
@@ -49,8 +89,11 @@ final class LayoutPump {
 
   int get queueDepth => _queue.length;
   int get discardedWorkCount => _discardedWorkCount;
-  int get frameWorkMicros => _frameWork.elapsedMicroseconds;
-  int maxCharsForBudget(Duration budget) => _costModel.maxCharsFor(budget);
+  int get frameWorkMicros => _frameWork.elapsedMicros;
+
+  /// 換行切點會決定段落編號與高度，一律用開書時的分批大小。之後量到
+  /// 的成本只決定本幀能排幾塊，不能讓捲進一章和直接開那一章排得不同。
+  late final int planningBlockChars;
 
   Stream<BlockReady> get completed => _completed.stream;
 
@@ -89,6 +132,15 @@ final class LayoutPump {
   /// needs a discard callback to roll it back.
   void clearPendingLayouts() => _removeWhere((work) => work is _LayoutWork);
 
+  /// 快捲離開的視窗不再排段落。定位命令有獨立的持有者與生命週期。
+  void retainViewportLayouts(bool Function(BlockKey key) retained) {
+    bool obsolete(_PumpWork work) =>
+        work is _LayoutWork &&
+        work.priority != LayoutTaskPriority.anchor.index &&
+        !retained(work.task.key);
+    if (_queue.any(obsolete)) _removeWhere(obsolete);
+  }
+
   Future<ChapterBlocks?> planChapterVisualLines(
     ChapterBlocks source, {
     required int maxBlockChars,
@@ -114,10 +166,14 @@ final class LayoutPump {
       }
     }
     invalidateChapter(source.chapterIndex);
+    late final _ChapterWork work;
     final probe = ParagraphProbe(
-      shouldYield: () => frameWorkMicros >= _sliceEndMicros,
+      shouldYield: () {
+        _chargeMeasured(work);
+        return frameWorkMicros >= _sliceEndMicros;
+      },
     );
-    final work = _ChapterWork(
+    work = _ChapterWork(
       source,
       priority.index,
       probe,
@@ -156,7 +212,7 @@ final class LayoutPump {
     }
     for (final work in _queue.whereType<_LayoutWork>()) {
       if (work.task.block.key == task.block.key) {
-        work.task = task;
+        work.update(task);
         return;
       }
     }
@@ -192,7 +248,10 @@ final class LayoutPump {
   int _drain() {
     if (_disposed || _draining) return 0;
     final start = frameWorkMicros;
-    final budget = _governor.frameBudgetMicros(_state);
+    final budget = _governor.frameBudgetMicros(
+      _state,
+      urgent: scrollDemand?.urgent ?? false,
+    );
     if (_queue.isEmpty || start >= budget) return 0;
     _draining = true;
     _frameWork.start();
@@ -203,11 +262,21 @@ final class LayoutPump {
       // 都能在安全邊界交還，不會因為換了步驟就重新拿到一整份時間。
       var spent = start;
       while (!_disposed && _queue.isNotEmpty && spent < budget) {
-        final work = _queue.reduce((a, b) => a.priority <= b.priority ? a : b);
+        final demand = scrollDemand;
+        int rank(_PumpWork work) => demand?._rank(work) ?? work.priority;
+        var work = _queue.reduce((a, b) => rank(a) <= rank(b) ? a : b);
         if (spent > 0 &&
             work is _LayoutWork &&
             spent + _costModel.predict(work.task).inMicroseconds > budget) {
-          break;
+          // 原生段落不能拆分。剩餘預算改交給同方向、能中斷的換行計畫，
+          // 下一幀仍從最近的段落開始。
+          if (demand == null) break;
+          final plan = _queue
+              .whereType<_ChapterWork>()
+              .where((candidate) => candidate.chapter == demand.prepareChapter)
+              .firstOrNull;
+          if (plan == null) break;
+          work = plan;
         }
         _sliceEndMicros = math.min(budget, spent + slice);
         _queue.remove(work);
@@ -218,6 +287,7 @@ final class LayoutPump {
           work.fail(error, stack);
           rethrow;
         }
+        if (work is _ChapterWork) _chargeMeasured(work);
         if (done) {
           completed += 1;
         } else if (!_disposed && _wantsChapter(work.chapter)) {
@@ -247,8 +317,15 @@ final class LayoutPump {
     return completed;
   }
 
+  /// 固定成本只在離線重播啟用：把上次記帳後新量的字素算進本幀。
+  void _chargeMeasured(_ChapterWork work) {
+    final measured = work.probe.measured;
+    _frameWork.charge(measured - work.charged);
+    work.charged = measured;
+  }
+
   void _layoutTask(LayoutTask task) {
-    final started = Stopwatch()..start();
+    final started = _frameWork.lap();
     final paragraph = _buildParagraph(task);
     final groupBlocks = task.groupBlocks;
     if (task.readerOwnedLinePlan) {
@@ -286,8 +363,11 @@ final class LayoutPump {
         metricsList[i],
       );
     }
-    final elapsed = started.elapsed;
-    _costModel.record(charCount: task.layoutText.length, elapsed: elapsed);
+    _frameWork.charge(task.layoutText.length);
+    _costModel.record(
+      charCount: task.layoutText.length,
+      elapsed: started.elapsed,
+    );
     for (var i = 0; i < keys.length; i += 1) {
       _completed.add(
         BlockReady(key: keys[i], epoch: task.epoch, metrics: metricsList[i]),
@@ -372,14 +452,9 @@ final class LayoutPump {
       }
 
       var cursor = 0;
-      var transactionIndex = 0;
       while (cursor < text.length) {
-        final indentChars =
-            head.isTitle || head.isContinuation || transactionIndex > 0
-            ? 0
-            : textIndent;
-        late final VisualLineBlockPlan plan;
-        for (final step in _lineLayoutEngine.planBlockSteps(
+        final windowStart = cursor;
+        for (final plan in _lineLayoutEngine.planBlockSteps(
           probe: probe,
           text: text,
           start: cursor,
@@ -387,43 +462,44 @@ final class LayoutPump {
           textStyle: textStyle,
           contentWidth: contentWidth,
           cellWidth: cellWidth,
-          indentChars: indentChars,
+          indentChars: head.isTitle || head.isContinuation || cursor > 0
+              ? 0
+              : textIndent,
         )) {
-          if (step == null) {
+          if (plan == null) {
             yield null;
-          } else {
-            plan = step;
+            continue;
           }
-        }
-        if (plan.end <= cursor || plan.end > text.length) {
-          throw StateError(
-            'VisualLineLayoutEngine returned a non-advancing transaction.',
-          );
-        }
+          if (plan.end <= cursor || plan.end > text.length) {
+            throw StateError('Invalid visual-line boundary.');
+          }
 
-        final planned = ChapterBlock(
-          key: BlockKey(
-            chapterIndex: source.chapterIndex,
-            blockIndex: blockIndex,
-          ),
-          text: text.substring(cursor, plan.end),
-          charRange: ChapterTextRange(
-            groupStart + cursor,
-            groupStart + plan.end,
-          ),
-          sourceParagraphIndex: head.sourceParagraphIndex,
-          isTitle: head.isTitle,
-          isContinuation: head.isContinuation || transactionIndex > 0,
-          layoutBreakBefore: head.layoutBreakBefore || transactionIndex > 0,
-          visualLineBreakOffsets: plan.visualLineBreakOffsets,
-          visualLineSpacers: plan.spacers,
-        );
-        for (final part in planned.drawableParts) {
-          yield part;
-          blockIndex++;
+          final planned = ChapterBlock(
+            key: BlockKey(
+              chapterIndex: source.chapterIndex,
+              blockIndex: blockIndex,
+            ),
+            text: text.substring(cursor, plan.end),
+            charRange: ChapterTextRange(
+              groupStart + cursor,
+              groupStart + plan.end,
+            ),
+            sourceParagraphIndex: head.sourceParagraphIndex,
+            isTitle: head.isTitle,
+            isContinuation: head.isContinuation || cursor > 0,
+            layoutBreakBefore: head.layoutBreakBefore || cursor > 0,
+            visualLineBreakOffsets: plan.visualLineBreakOffsets,
+            visualLineSpacers: plan.spacers,
+          );
+          for (final part in planned.drawableParts) {
+            yield part;
+            blockIndex++;
+          }
+          cursor = plan.end;
         }
-        cursor = plan.end;
-        transactionIndex += 1;
+        if (cursor == windowStart) {
+          throw StateError('Visual-line planning did not advance.');
+        }
       }
     }
   }
@@ -579,12 +655,20 @@ sealed class _PumpWork {
 }
 
 final class _LayoutWork extends _PumpWork {
-  _LayoutWork(this.task);
+  _LayoutWork(this.task) : _priority = task.priority.index;
   LayoutTask task;
+  int _priority;
+
+  void update(LayoutTask next) {
+    // 視窗與定位共用一份工作。換色可換掉內容，不能抹掉定位的要求。
+    task = next;
+    _priority = math.min(_priority, next.priority.index);
+  }
+
   @override
   int get chapter => task.block.chapterIndex;
   @override
-  int get priority => task.priority.index;
+  int get priority => _priority;
   @override
   bool step(LayoutPump pump) {
     pump._layoutTask(task);
@@ -610,6 +694,7 @@ final class _ChapterWork extends _PumpWork {
   @override
   int get priority => _priority;
   final ParagraphProbe probe;
+  int charged = 0;
   final void Function(ChapterBlocks chapter)? onProgress;
   final Iterator<ChapterBlock?> steps;
   final Completer<ChapterBlocks?> result = Completer<ChapterBlocks?>();
@@ -643,4 +728,48 @@ final class _ChapterWork extends _PumpWork {
   void fail(Object error, StackTrace stack) {
     if (!result.isCompleted) result.completeError(error, stack);
   }
+}
+
+/// 排版工作的計時。正式包量真實時間；離線重播用
+/// `--dart-define=READER_FIXED_LAYOUT_COST=<微秒>` 改成每量一個字素、每排一個
+/// 字各算固定微秒，同一版本在快慢不同的電腦上排出相同的幀。
+final class _WorkClock {
+  static const int _fixedMicrosPerChar = int.fromEnvironment(
+    'READER_FIXED_LAYOUT_COST',
+  );
+
+  final _watch = Stopwatch();
+  int _charged = 0;
+
+  int get elapsedMicros =>
+      _fixedMicrosPerChar > 0 ? _charged : _watch.elapsedMicroseconds;
+
+  void start() => _watch.start();
+  void stop() => _watch.stop();
+  void reset() {
+    _watch.reset();
+    _charged = 0;
+  }
+
+  void charge(int chars) {
+    if (_fixedMicrosPerChar > 0) _charged += chars * _fixedMicrosPerChar;
+  }
+
+  /// 單筆工作的耗時，給成本估算用。
+  _WorkLap lap() => _WorkLap(this);
+}
+
+final class _WorkLap {
+  _WorkLap(this._clock)
+    : _start = _clock._charged,
+      _watch = _WorkClock._fixedMicrosPerChar > 0
+          ? null
+          : (Stopwatch()..start());
+
+  final _WorkClock _clock;
+  final int _start;
+  final Stopwatch? _watch;
+
+  Duration get elapsed =>
+      _watch?.elapsed ?? Duration(microseconds: _clock._charged - _start);
 }

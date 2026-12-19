@@ -10,8 +10,44 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'animation_io_guard.dart';
 import 'frame_budget.dart';
+import 'navigation_budget.dart';
+import 'progress_writes.dart';
 
 void main() {
+  testWidgets('換頁每幀只判斷一次，連續三幀後再觀察兩幀', (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    var calls = 0;
+    final samples = <(int, int)>[];
+    final costs = await measureNavigation(
+      tester,
+      '連續停穩',
+      action: () async {},
+      settled: () => ++calls >= 3,
+      afterFrame: (frame) async => samples.add((frame, calls)),
+      tailFrames: 2,
+    );
+    expect(calls, 5);
+    expect(samples, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)]);
+    expect(costs.map((c) => c.note), ['點下去', '換頁', '換頁', null, null, null]);
+  });
+
+  testWidgets('上限最後一幀可以完成，條件未達或尾段不足不能算完成', (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    Future<List<FrameCost>> sample(int at) {
+      var count = 0;
+      return recordFrames(
+        tester,
+        until: () => ++count == at,
+        maxFrames: 3,
+        tailFrames: 1,
+      );
+    }
+
+    expect(await sample(2), hasLength(3));
+    await expectLater(() => sample(3), throwsA(isA<StateError>()));
+    await expectLater(() => sample(4), throwsA(isA<StateError>()));
+  });
+
   group('動畫中的同步讀寫檔', () {
     late String path;
     setUp(() {
@@ -91,31 +127,62 @@ void main() {
     });
   });
 
+  FrameCost frame(
+    int index, {
+    bool moving = true,
+    String? note,
+    int rebuilt = 0,
+    int oldCollections = 0,
+  }) => FrameCost(
+    index: index,
+    note: note,
+    beforeFrame: 100,
+    frame: 3000,
+    afterFrame: 0,
+    async: 0,
+    top: const [],
+    dirty: const {},
+    moving: moving,
+    rebuilt: rebuilt,
+    oldCollections: oldCollections,
+    oldGcMicros: oldCollections * 1000,
+  );
+
+  test('書籍表更新沿用幀號，點擊不偏移，重疊的後兩幀只算一次', () {
+    final frames = [
+      frame(0, note: kProgressWriteNote),
+      frame(1, note: '甩動、$kProgressWriteNote'),
+      frame(2),
+      frame(3),
+      frame(4),
+    ];
+    for (final costs in [
+      frames,
+      [frame(-1, moving: false), ...frames],
+    ]) {
+      final summary = describeWriteFrames('測試', costs);
+      expect(summary, contains('第 0、1 幀'));
+      expect(summary, contains('畫面在動的 4 幀'));
+    }
+  });
+
   test('摘要列出動畫中的重建元件數與最忙一幀', () {
-    FrameCost frame(
-      int index, {
-      bool moving = true,
-      int rebuilt = 0,
-      int oldCollections = 0,
-    }) => FrameCost(
-      index: index,
-      beforeFrame: 100,
-      frame: 3000,
-      afterFrame: 0,
-      async: 0,
-      top: const [],
-      dirty: const {},
-      moving: moving,
-      rebuilt: rebuilt,
-      oldCollections: oldCollections,
-      oldGcMicros: oldCollections * 1000,
-    );
     final text = describeFrames('測試', [
       frame(-1, moving: false),
       frame(0),
       frame(1, rebuilt: 201, oldCollections: 2),
       frame(2, rebuilt: 3),
     ]);
+    expect(text, contains('操作 3.100ms，第一格 3.100ms，合計 6.200ms'));
+    expect(
+      describeFrames('靜止', [frame(0, moving: false)]),
+      contains('操作未量，第一格 3.100ms'),
+    );
+    expect(describeFrames('後段', [frame(2)]), isNot(contains('第一格')));
+    expect(responseSummary(4000, 4000, frameLimit), isNot(contains('超限')));
+    expect(responseSummary(4000, 4001, frameLimit), contains('8.001ms（超限）'));
+    expect(responseSummary(0, 8001, frameLimit), contains('8.001ms（超限）'));
+    expect(text, contains('靜止時 0 幀'));
     expect(text, contains('最大 3.1ms（第 1 幀）'));
     expect(text, contains('超過 8.0ms 的 0 幀'));
     expect(text, contains('重建元件合計 204 個、最多 201 個（第 1 幀）'));

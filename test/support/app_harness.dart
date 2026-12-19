@@ -7,9 +7,9 @@ import 'dart:ui' as ui;
 
 import 'package:drift/isolate.dart';
 import 'package:drift/native.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show CustomScrollView;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logger/logger.dart';
 import 'package:night_reader/shared/shelf_look.dart';
@@ -36,8 +36,15 @@ import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
-import 'package:night_reader/core/config/app_config.dart';
 import 'package:night_reader/core/constant/prefer_key.dart';
+import 'package:night_reader/features/reader/session/reader_runtime.dart';
+import 'package:night_reader/shared/navigation/app_page_transition.dart';
+import 'package:night_reader/features/reader/screen/reader_page.dart';
+import 'package:night_reader/features/reader/text_view/overlay/reader_unavailable_message.dart';
+import 'package:night_reader/features/reader/text_view/reader_text_view.dart';
+import 'package:night_reader/features/reader/text_view/view/viewport_commands.dart'
+    show pageTurnDistance;
+import 'package:night_reader/features/reader/text_view/view/reader_scroll_controller.dart';
 import 'package:night_reader/features/reader/features/settings/reader_info_item.dart';
 import 'package:night_reader/core/source_check/check_source_service.dart';
 import 'package:night_reader/core/download/download_service.dart';
@@ -58,7 +65,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:night_reader/core/sync/sync_service.dart';
 import 'package:night_reader/shared/widgets/skeleton/skeleton_text.dart';
 
+import 'reader_menu.dart';
 import 'screenshot.dart';
+
+import '../../integration_test/reader_ready.dart' show visibleReaderBlocks;
+import 'picture_bytes.dart';
 
 const kBookUrl = 'https://www.example.com/book/1024/';
 const kOrigin = 'https://www.example.com';
@@ -418,10 +429,15 @@ Future<Uint8List> _encodeCover(int seed) async {
     30,
     Paint()..color = const Color(0xFFF0E6C8),
   );
-  final image = await recorder.endRecording().toImage(120, 168);
-  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-  image.dispose();
-  return bytes!.buffer.asUint8List();
+  return pictureBytes(recorder, 120, 168);
+}
+
+/// 暖身離開閱讀器會儲存進度。開書架前還原，讓目錄捲動從同一章開始。
+Future<void> pumpAppAtSeedChapter(WidgetTester tester) async {
+  await tester.runAsync(
+    () => getIt<BookDao>().updateProgress(kBookUrl, 2, kChapterTitles[2], 0),
+  );
+  await pumpApp(tester);
 }
 
 /// 整個 App（同 `main.dart` 的 runApp），等開 App 的進場播完：骨架長出
@@ -441,49 +457,41 @@ Future<void> pumpApp(
 }) async {
   await startApp(tester);
   LaunchEntranceMotion? entrance;
-  ValueNotifier<bool>? checking;
+  BookshelfProvider? shelf;
   var finished = false;
-  var checked = false;
-  void onChecking() {
-    if (!checking!.value) checked = true;
-  }
-
   for (var i = 0; i < 1000 && !finished; i++) {
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 16));
     if (entrance != null) continue;
-    final shelf = find.byType(BookshelfPage).evaluate();
-    if (shelf.isEmpty) continue;
-    entrance = LaunchEntrance.maybeOf(shelf.first);
+    final pages = find.byType(BookshelfPage).evaluate();
+    if (pages.isEmpty) continue;
+    shelf = pages.first.read<BookshelfProvider>();
+    entrance = LaunchEntrance.maybeOf(pages.first);
     if (entrance == null) break;
     unawaited(entrance.finished.then((_) => finished = true));
-    // 檢查從進場播完後才開始，這之前掛上就不會漏掉它結束的那一下。
-    checking = Provider.of<BookshelfProvider>(
-      shelf.first,
-      listen: false,
-    ).checkingShelf..addListener(onChecking);
   }
-  // 推到上限還沒播完是進場卡住了（換場一直不來），不能當成開好了。
+  if (shelf == null) fail('開 App 推進 1000 格（16 秒）仍未出現書架');
   if (entrance != null && !finished) {
     fail('開 App 的進場推進 1000 格（16 秒）仍沒播完');
   }
   if (!_databaseInIsolate || !waitForBackgroundWork) {
-    checking?.removeListener(onChecking);
     await settle(tester, const Duration(milliseconds: 500));
     return;
   }
-  if (checking != null && AppConfig.autoRefresh) {
+  if (entrance != null) {
     // 照真實時間等：補下載與檢查都在等另一個 isolate 的資料庫回覆，每一步
     // 只讓出零毫秒時，機器忙（別的測試同時在跑）就等不到，推再多假時間也一樣。
     final waited = Stopwatch()..start();
-    while (!checked && waited.elapsed < const Duration(seconds: 30)) {
+    while (!shelf.launchWorkFinished &&
+        waited.elapsed < const Duration(seconds: 30)) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       await tester.pump(const Duration(milliseconds: 50));
     }
-    checking.removeListener(onChecking);
-    if (!checked) fail('開 App 後的書架檢查更新等了 30 秒（真實時間）仍沒做完');
+    if (!shelf.launchWorkFinished) {
+      fail('開 App 後的書架補下載與更新檢查等了 30 秒（真實時間）仍沒做完');
+    }
   }
   await waitForDownloads(tester);
 }
@@ -546,26 +554,107 @@ Future<void> waitForDownloads(WidgetTester tester) async {
   if (downloads.isScheduling) fail('下載排程推進 300 秒仍沒停下');
 }
 
+ReaderRuntime readerRuntimeOf(WidgetTester tester) =>
+    tester.widget<ReaderTextView>(find.byType(ReaderTextView)).runtime;
+
+ReaderScrollPosition readerTextPosition(WidgetTester tester) {
+  final view = tester.widget<CustomScrollView>(
+    find.descendant(
+      of: find.byType(ReaderTextView),
+      matching: find.byType(CustomScrollView),
+    ),
+  );
+  return view.controller!.position as ReaderScrollPosition;
+}
+
+/// 書中段的單頁距離，沿用閱讀器的重疊行數與目前字號。
+double readerPageDistance(WidgetTester tester) {
+  final view = tester.widget<ReaderTextView>(find.byType(ReaderTextView));
+  final style = view.runtime.state.layoutSpec.style;
+  return pageTurnDistance(
+    viewportHeight: readerTextPosition(tester).viewportDimension,
+    overlapLines: view.pageTurnOverlap,
+    lineExtent: style.fontSize * style.effectiveLineHeight,
+  )!;
+}
+
+/// [page] 在畫面上、所在的頁面進場播完，上面也沒有頁面蓋著或正在移走。
+///
+/// 路由用 [pageRouteOf] 取得：`ModalRoute.of(元件)` 會讓 [page] 從此依賴
+/// 路由狀態，之後每次有頁面推入或移走它都整頁重建。原本這樣寫，量過「返回
+/// 書架」「返回我的」之後，下一趟推入的第 0 格就多出書架與「我的」的重建，
+/// 那是量測本身造成的，App 裡不會發生。
+bool pageSettled(Finder page) {
+  final elements = page.evaluate();
+  if (elements.isEmpty) return false;
+  final route = pageRouteOf(elements.first);
+  if (route == null) return true;
+  return (route.animation?.isCompleted ?? true) &&
+      (route.secondaryAnimation?.isDismissed ?? true) &&
+      route.isCurrent;
+}
+
+/// 書架或詳情開書，路由到位且正文不在重排。遮罩另驗。
+bool readerSettled() {
+  if (!pageSettled(find.byType(ReaderPage))) return false;
+  final views = find.byType(ReaderTextView).evaluate();
+  if (views.length != 1) return false;
+  final view = views.single.widget as ReaderTextView;
+  return view.runtime.stateMachine.currentOperation == null;
+}
+
 /// 點書架上的書開閱讀器，等正文排好、載入的紙掀開。
 Future<void> openReader(WidgetTester tester, [String name = '夜雨聽書']) async {
   await tester.tap(find.text(name).first);
-  await settle(tester, const Duration(milliseconds: 600));
-  await waitForText(tester);
+  for (var i = 0; i < 300; i++) {
+    await settle(tester, const Duration(milliseconds: 50));
+    if (!readerSettled() || visibleVeil() != null) continue;
+    await waitForText(tester);
+    for (final item in find.byType(ReaderUnavailableMessage).evaluate()) {
+      throw StateError(
+        '無法開啟《$name》：${(item.widget as ReaderUnavailableMessage).message}',
+      );
+    }
+    final book = tester.widget<ReaderPage>(find.byType(ReaderPage)).book;
+    if (book.name != name) throw StateError('點擊《$name》卻開啟《${book.name}》');
+    if (readerSettled() && visibleReaderBlocks().isNotEmpty) {
+      return;
+    }
+    throw StateError('《$name》掀開載入畫面後沒有可閱讀的內容');
+  }
+  throw StateError('《$name》推進 300 格後閱讀頁仍未就緒');
 }
 
-/// 等閱讀器的正文排好：載入的紙一直在元件樹裡，看它蓋著沒有。正文轉換在
-/// 真的 isolate 裡，花多久不一定；連續幾次都掀開才算排好（換章、重排時會再
-/// 蓋上）。
-Future<void> waitForText(WidgetTester tester) async {
-  bool covered() => find
-      .byType(LoadingVeil)
-      .evaluate()
-      .any((e) => (e.widget as LoadingVeil).controller.isVisible);
-  for (var clear = 0, i = 0; clear < 5 && i < 300; i++) {
-    clear = covered() ? 0 : clear + 1;
-    await settle(tester, const Duration(milliseconds: 100));
+/// 掀到一半仍遮著正文，直到完全掀開才算沒有紙。
+LoadingVeilController? visibleVeil() {
+  for (final element in find.byType(LoadingVeil).evaluate()) {
+    final veil = (element.widget as LoadingVeil).controller;
+    if (veil.isVisible) return veil;
   }
+  return null;
+}
+
+/// 換章、重排時會再蓋上，連續五輪沒遮住才算排好。
+Future<void> waitForVeilClear(Future<void> Function() advance) async {
+  // 掀開的那一輪不算，掀完後仍要觀察完整五輪的進度條。
+  var wasClear = visibleVeil() == null;
+  var clear = 0;
+  for (var i = 0; i < 300; i++) {
+    await advance();
+    final isClear = visibleVeil() == null;
+    clear = wasClear && isClear ? clear + 1 : 0;
+    wasClear = isClear;
+    if (clear == 5) return;
+  }
+  throw StateError('等待正文 300 輪後載入的紙仍未連續五輪掀開');
+}
+
+Future<void> waitForText(WidgetTester tester) async {
+  await waitForVeilClear(
+    () => settle(tester, const Duration(milliseconds: 100)),
+  );
   await settle(tester, const Duration(milliseconds: 600));
+  if (visibleVeil() != null) throw StateError('等待正文結束時載入的紙又蓋上了');
 }
 
 /// 點正文中央叫出閱讀選單。
@@ -574,7 +663,7 @@ Future<void> showReaderMenu(WidgetTester tester) async {
   await tester.tapAt(
     (view.physicalSize / view.devicePixelRatio).center(Offset.zero),
   );
-  await settle(tester, const Duration(milliseconds: 800));
+  await waitForReaderMenu(tester, shown: true);
   await waitForText(tester);
 }
 

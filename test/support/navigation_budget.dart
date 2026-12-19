@@ -1,5 +1,5 @@
 // 換頁的每一幀成本（ADR 0018）：從點下去、換頁動畫、骨架、骨架換成內容，
-// 到全部停下後再一秒。`test/frame_budget/` 的換頁情境共用。
+// 到全部停下後再觀察 60 幀。`test/frame_budget/` 的換頁情境共用。
 
 import 'dart:async';
 import 'dart:convert';
@@ -13,8 +13,9 @@ import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/network/network_service.dart';
-import 'package:night_reader/features/reader/text_view/overlay/loading_veil.dart';
-import 'package:night_reader/shared/navigation/app_page_transition.dart';
+import 'package:night_reader/features/reader/screen/reader_page.dart';
+import 'package:night_reader/shared/navigation/app_transition_switch.dart';
+import 'package:night_reader/shared/widgets/glass/floating_tab_bar.dart';
 import 'package:night_reader/shared/widgets/skeleton/skeleton.dart';
 import 'package:night_reader/shared/widgets/skeleton/skeleton_reveal.dart';
 
@@ -22,47 +23,47 @@ import 'animation_io_guard.dart';
 import 'app_harness.dart';
 import 'frame_budget.dart';
 
+String selectedTab(WidgetTester tester) {
+  final bar = tester.widget<FloatingTabBar>(find.byType(FloatingTabBar));
+  return bar.items[bar.currentIndex].label;
+}
+
+/// 分頁列已選到目標，且原頁已退出。
+bool tabSettled(WidgetTester tester, String target) =>
+    selectedTab(tester) == target &&
+    tester
+            .widget<AppTransitionSwitch>(find.byType(AppTransitionSwitch))
+            .outgoing ==
+        null;
+
 /// 畫面上（不含被蓋住的頁面與保留著的其他分頁）還有骨架。
 bool skeletonShown() =>
     find.byType(SkeletonBox).evaluate().isNotEmpty ||
     find.byType(SkeletonShapes).evaluate().isNotEmpty;
 
 /// 骨架與內容正在換場（[SkeletonRevealLayer] 的進度在走）。
-bool _revealing() => find
+bool skeletonRevealing() => find
     .byType(SkeletonRevealLayer)
     .evaluate()
     .any((e) => (e.widget as SkeletonRevealLayer).presence.isAnimating);
 
 /// 閱讀器載入的紙：蓋著是「紙」，正在掀開是「掀紙」，沒有是 null。
-String? _veil() {
-  for (final e in find.byType(LoadingVeil).evaluate()) {
-    final veil = (e.widget as LoadingVeil).controller;
-    if (veil.isRevealing) return '掀紙';
-    if (veil.isVisible) return '紙';
-  }
-  return null;
+String? veilPhase({bool distinguishSkeleton = false}) {
+  final veil = visibleVeil();
+  if (veil == null) return null;
+  if (veil.isRevealing) return '掀紙';
+  return distinguishSkeleton && veil.hasSkeleton ? '紙上骨架' : '紙';
 }
 
-/// [page] 在畫面上、所在的頁面進場播完，上面也沒有頁面蓋著或正在移走。
-///
-/// 路由用 [pageRouteOf] 取得：`ModalRoute.of(元件)` 會讓 [page] 從此依賴
-/// 路由狀態，之後每次有頁面推入或移走它都整頁重建。原本這樣寫，量過「返回
-/// 書架」「返回我的」之後，下一趟推入的第 0 格就多出書架與「我的」的重建，
-/// 那是量測本身造成的，App 裡不會發生。
-bool pageSettled(Finder page) {
-  final elements = page.evaluate();
-  if (elements.isEmpty) return false;
-  final route = pageRouteOf(elements.first);
-  if (route == null) return true;
-  return (route.animation?.isCompleted ?? true) &&
-      (route.secondaryAnimation?.isDismissed ?? true) &&
-      route.isCurrent;
-}
+/// 閱讀器進場播完、載入的紙掀開。
+bool readerShown() =>
+    pageSettled(find.byType(ReaderPage)) && visibleVeil() == null;
 
 /// 做 [action]（點一下、返回）後一幀一幀量，直到 [settled] 成立、畫面上的
-/// 骨架都換成內容，再多看一秒；印出摘要並傳回每一幀的成本。[settled] 的
+/// 骨架都換成內容，再觀察 [tailFrames] 幀；印出摘要並傳回每一幀的成本。[settled] 的
 /// 預設是 [page] 進場播完。[note] 換掉預設的「換頁」字樣（量的不是換頁時
-/// 寫自己的階段）；[onFrame] 見 [recordFrames]。從 [action] 開始就在同步讀寫檔
+/// 寫自己的階段）；[onFrame] 送手勢，[afterFrame] 在計時結束後取樣（見 [recordFrames]）。
+/// 從 [action] 開始就在同步讀寫檔
 /// 的 zone 裡（`animation_io_guard.dart`）：點下去才開始的載入建的檔案物件也抓得到。
 Future<List<FrameCost>> measureNavigation(
   WidgetTester tester,
@@ -72,57 +73,34 @@ Future<List<FrameCost>> measureNavigation(
   bool Function()? settled,
   String? Function()? note,
   Future<void> Function(int frame)? onFrame,
+  Future<void> Function(int frame)? afterFrame,
   int tailFrames = 60,
-}) => SyncIoGuard.run((_) async {
+}) {
   final done = settled ?? () => pageSettled(page!);
-  // 點下去的那一下（點擊回呼裡的同步工作，以及 action 自己推進的幀）也算進
-  // 來，記成第 -1 幀；不然它的成本落在量測之外，看起來像改善了。
-  // 錄影時記下手指按在哪裡，頁面在那幾格畫圈（FRAME_RECORD）。
-  watchTaps();
-  final clock = Stopwatch()..start();
-  await action();
-  final tap = clock.elapsedMicroseconds;
-  final costs = await recordFrames(
+  // recordFrames 每格先記階段再判斷是否停止。連續停穩的計數也只能推進一次。
+  late bool ready;
+  late bool skeleton;
+  return measureActivity(
     tester,
-    realAsync: true,
-    until: () => done() && !skeletonShown(),
+    label,
+    action: action,
+    onFrame: onFrame,
+    afterFrame: afterFrame,
+    tailFrames: tailFrames,
+    until: () => ready && !skeleton,
     note: () {
+      ready = done();
+      skeleton = skeletonShown();
       final stage = [
-        if (!done()) note?.call() ?? '換頁',
-        if (skeletonShown()) '骨架',
-        if (_revealing()) '換場',
-        ?_veil(),
+        if (!ready) note?.call() ?? '換頁',
+        if (skeleton) '骨架',
+        if (skeletonRevealing()) '換場',
+        ?veilPhase(),
       ].join('、');
       return stage.isEmpty ? null : stage;
     },
-    onFrame: onFrame,
-    tailFrames: tailFrames,
-    maxFrames: _maxFrames,
   );
-  final all = [
-    FrameCost(
-      index: -1,
-      beforeFrame: tap,
-      frame: 0,
-      afterFrame: 0,
-      async: 0,
-      top: const [],
-      dirty: const {},
-      rebuilt: 0,
-      note: '點下去',
-    ),
-    ...costs,
-  ];
-  // ignore: avoid_print
-  print(describeFrames(label, all));
-  // 量滿上限才停的（骨架一直沒換完）不算數；尾段也要量完。
-  expect(done(), isTrue, reason: '$label 沒有播完');
-  expect(skeletonShown(), isFalse, reason: '$label 骨架沒有換完');
-  expect(costs.length, lessThan(_maxFrames), reason: '$label 沒量完尾段');
-  return all;
-});
-
-const int _maxFrames = 1200;
+}
 
 /// 在已經停好的頁面上做一件事（改排序、進入選取、打一個字、資料陸續到達）
 /// 後一幀一幀量：[action] 開始後直到 [until] 成立（沒給就是馬上）再多
@@ -135,6 +113,8 @@ Future<List<FrameCost>> measureActivity(
   required FutureOr<void> Function() action,
   bool Function()? until,
   String? Function()? note,
+  Future<void> Function(int frame)? onFrame,
+  Future<void> Function(int frame)? afterFrame,
   int tailFrames = 60,
 }) => SyncIoGuard.run((_) async {
   // 錄影時記下手指按在哪裡，頁面在那幾格畫圈（FRAME_RECORD）。
@@ -148,7 +128,8 @@ Future<List<FrameCost>> measureActivity(
     until: until ?? () => true,
     note: note,
     tailFrames: tailFrames,
-    maxFrames: _maxFrames,
+    onFrame: onFrame,
+    afterFrame: afterFrame,
   );
   final all = [
     FrameCost(
@@ -167,7 +148,6 @@ Future<List<FrameCost>> measureActivity(
   // ignore: avoid_print
   print(describeFrames(label, all));
   expect(until?.call() ?? true, isTrue, reason: '$label 沒有完成');
-  expect(costs.length, lessThan(_maxFrames), reason: '$label 沒量完尾段');
   return all;
 });
 
@@ -201,8 +181,8 @@ Future<void> seedSiteSource() => getIt<BookSourceDao>().upsertAll([
     'bookSourceName': kSiteName,
     'searchUrl': '/search?q={{key}}',
     'exploreUrl': '最新::/new\n熱門::/hot\n完本::/end',
-    'ruleExplore': _bookListRule,
-    'ruleSearch': _bookListRule,
+    'ruleExplore': fakeBookListRule,
+    'ruleSearch': fakeBookListRule,
     'ruleBookInfo': {
       'name': 'tag.h1@text',
       'author': 'class.author@text',
@@ -219,7 +199,7 @@ Future<void> seedSiteSource() => getIt<BookSourceDao>().upsertAll([
   }),
 ]);
 
-const _bookListRule = {
+const fakeBookListRule = {
   'bookList': 'class.item',
   'name': 'class.name@text',
   'author': 'class.author@text',

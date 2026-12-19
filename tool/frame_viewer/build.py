@@ -35,6 +35,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from diagnose import response_ms
+from recording import checked_rgba
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLS = 16
 PAGE_WIDTH, PHONE_GAP, MAX_TILE = 728, 12, 168
@@ -62,7 +65,7 @@ def measure(src, meta, spots):
     """一段錄影每格與上一格差幾個像素、要畫深淺的位置各差多少。"""
     import numpy as np
     w, h = meta['width'], meta['height']
-    frames = np.memmap(os.path.join(src, 'frames.rgba'), np.uint8, 'r').reshape(-1, h, w, 4)
+    frames = np.memmap(checked_rgba(src, meta), np.uint8, 'r').reshape(-1, h, w, 4)
     rows = []
     previous = None
     for frame in frames:
@@ -80,10 +83,15 @@ def measure(src, meta, spots):
 def data_entry(meta, rows):
     """網頁要的一段量測：這一段自己的幀數與每格資料。"""
     n = len(rows)
+    phases, costs = meta.get('phases'), meta.get('costs')
+    if not n or any(not isinstance(values, list) or len(values) != n for values in (phases, costs)):
+        raise ValueError(f'錄影幀數有誤，畫面、階段與主執行緒時間須同樣多且非空（畫面 {n} 格）')
     return {
         'n': n,
-        'phases': meta['phases'][:n],
-        'costs': meta['costs'][:n],
+        'tapMs': meta.get('tapMs'),
+        'responseMs': response_ms(meta),
+        'phases': phases,
+        'costs': costs,
         'moving': meta.get('moving', [])[:n],
         'frameMs': meta.get('frameMs', 16),
         'gcNew': meta.get('gcNew', [])[:n],
@@ -97,15 +105,28 @@ def data_entry(meta, rows):
 def scan(config, recordings):
     """設定檔裡每一段有錄影的候選：候選、淺深、資料夾與 meta。"""
     found = []
+    missing_dark = []
+    interval = None
     for base, theme in candidate_names(config):
         src = os.path.join(recordings, f'{base}-{theme}')
         meta_path = os.path.join(src, 'meta.json')
         if not os.path.isfile(meta_path):
             if theme == 'light':
                 sys.exit(f'缺少錄影：{src}')
+            missing_dark.append(src)
             continue
         with open(meta_path, encoding='utf-8') as f:
-            found.append((base, theme, src, json.load(f)))
+            meta = json.load(f)
+        # 所有候選共用一條時間軸，舊錄影每格預設 16 毫秒。
+        step = meta.get('frameMs', 16)
+        if type(step) not in (int, float) or not math.isfinite(step) or step <= 0:
+            sys.exit(f'取樣間隔無效：{src} ({step})')
+        if interval is not None and interval != step:
+            sys.exit(f'取樣間隔不同：{src} ({step} ms，預期 {interval} ms)')
+        interval = step
+        found.append((base, theme, src, meta))
+    if missing_dark and any(theme == 'dark' for _, theme, _, _ in found):
+        sys.exit('缺少深色錄影：' + '、'.join(missing_dark))
     return found
 
 
@@ -150,16 +171,14 @@ def default_recordings():
                         'night-reader-frames')
 
 
-def main():
-    with open(sys.argv[1], encoding='utf-8') as f:
-        config = json.load(f)
+def render(config, rows_of=measure):
     recordings = config.get('recordings') or default_recordings()
     out_dir = os.path.join(recordings, 'viewer')
     os.makedirs(out_dir, exist_ok=True)
     count = len(config['designs'])
     tile_w = min(MAX_TILE, (PAGE_WIDTH - PHONE_GAP * (count - 1)) // count)
     found = scan(config, recordings)
-    data = collect(found, config.get('spots'))
+    data = collect(found, config.get('spots'), rows_of)
     sprites, tile = {}, None
     for base, theme, src, meta in found:
         name = f'{base}-{theme}'
@@ -197,4 +216,5 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    with open(sys.argv[1], encoding='utf-8') as f:
+        render(json.load(f))

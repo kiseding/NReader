@@ -15,36 +15,29 @@ import '../../test/support/reader_interaction.dart';
 const _step = Duration(microseconds: 8333);
 
 void main() {
-  for (final (distance, stride) in [(2400, 40), (14400, 40), (14400, 320)]) {
+  for (final (pages, stepsPerPage) in [(4, 15.0), (24, 15.0), (24, 1.875)]) {
+    final distance = (readerTestSize.height * pages).round();
+    final stride = (readerTestSize.height / stepsPerPage).round();
     testWidgets('每步 $stride，連續捲動 $distance 再原路回到第一頁', (tester) async {
       const directory = String.fromEnvironment('STRESS_OUTPUT');
       if (directory.isEmpty) throw ArgumentError('請指定 STRESS_OUTPUT');
       final reader = ReaderInteractionHarness();
-      // 此書只有文字。統計重播中產生及釋放的影像控制代碼，
-      // 不把 Dart 端已釋放當成裝置的繪製記憶體也已回收。
+      // 純文字閱讀不應再建立圖片。
       final onCreate = ui.Image.onCreate;
-      final onDispose = ui.Image.onDispose;
       var created = 0;
-      var disposed = 0;
       ui.Image.onCreate = (image) {
         created++;
         onCreate?.call(image);
       };
-      ui.Image.onDispose = (image) {
-        disposed++;
-        onDispose?.call(image);
-      };
-      addTearDown(() {
-        ui.Image.onCreate = onCreate;
-        ui.Image.onDispose = onDispose;
-      });
+      addTearDown(() => ui.Image.onCreate = onCreate);
       await reader.pumpReader(
         tester,
         customRuntime: makeReaderRuntime(chapterCount: 12, paragraphs: 80),
       );
       await reader.settle(tester);
       // 先讓初始字位與回捲都按畫面上的基準線記錄。
-      for (final delta in [40.0, -40.0]) {
+      final warmup = reader.scrollPosition(tester).viewportDimension / 15;
+      for (final delta in [warmup, -warmup]) {
         await reader.viewport.continuousScrollBy!(delta);
         await tester.pump(_step);
       }
@@ -62,7 +55,7 @@ void main() {
       final path = File('$prefix-path.tsv').openSync(mode: FileMode.write);
       addTearDown(path.closeSync);
       path.writeStringSync(
-        'phase\tstep\toffset\tcache\tmeasured\tfirst\tlast\timages_created\timages_disposed\n',
+        'phase\tstep\toffset\tcache\tmeasured\tfirst\tlast\n',
       );
       final objects = File('$prefix-live.tsv').openSync(mode: FileMode.write);
       addTearDown(objects.closeSync);
@@ -80,15 +73,19 @@ void main() {
       }))!;
 
       String key(BlockKey k) => '${k.chapterIndex}.${k.blockIndex}';
-      List<BlockKey> visible() => view.documentIndex
-          .keysInRange(pos.pixels, pos.pixels + pos.viewportDimension)
-          .toList();
+      List<BlockKey> visible() => view.documentIndex.keysInRange(
+        pos.pixels,
+        pos.pixels + pos.viewportDimension,
+      );
       void sample(String phase, int step) {
-        final keys = visible();
-        expect(keys, isNotEmpty);
+        final keys = view.documentIndex.window(
+          pos.pixels,
+          pos.pixels + pos.viewportDimension,
+        );
+        expect(keys.isNotEmpty, isTrue);
         final count = view.measurementStore.count(view.namespace);
         path.writeStringSync(
-          '$phase\t$step\t${pos.pixels}\t${cache.length}\t$count\t${key(keys.first)}\t${key(keys.last)}\t$created\t$disposed\n',
+          '$phase\t$step\t${pos.pixels}\t${cache.length}\t$count\t${key(keys.first)}\t${key(keys.last)}\n',
         );
       }
 
@@ -113,17 +110,24 @@ void main() {
             .singleWhere((c) => c.classRef?.name == '_SharedParagraph')
             .instancesCurrent!;
         debugPrint(
-          'RETURN distance=$distance stride=$stride phase=$phase capacity=${cache.capacity} cache=${cache.length} live=$live images=$created disposed=$disposed',
+          'RETURN distance=$distance stride=$stride phase=$phase capacity=${cache.capacity} cache=${cache.length} live=$live images=$created',
         );
         if (phase == 'disposed') {
           expect(cache.length, 0);
           expect(live, 0);
-          expect(disposed, created);
           expect(created, 0, reason: '純文字往返捲動應直接繪製段落');
           return;
         }
         expect(live, greaterThan(0));
         final metrics = view.measurementStore.snapshot(view.namespace);
+        for (final k in visible()) {
+          expect(metrics[k], isNotNull, reason: '$phase 缺少可見段落尺寸 ${key(k)}');
+          expect(
+            view.documentIndex.metricsFor(k),
+            isNotNull,
+            reason: '$phase 缺少索引 ${key(k)}',
+          );
+        }
         for (final entry in metrics.entries) {
           final indexed = view.documentIndex.metricsFor(entry.key);
           if (indexed != null) {
@@ -144,21 +148,28 @@ void main() {
           final target = origin + (phase == 'forward' ? distance : 0);
           var step = 0;
           while ((target - pos.pixels).abs() > .01 && step < 1500) {
-            await reader.viewport.continuousScrollBy!(
-              (target - pos.pixels).clamp(
-                -stride.toDouble(),
-                stride.toDouble(),
-              ),
+            final before = pos.pixels;
+            final request = (target - before).clamp(
+              -stride.toDouble(),
+              stride.toDouble(),
             );
+            await reader.viewport.continuousScrollBy!(request);
             await tester.pump(_step);
+            // 正文尚未交付時可少走或停住，不能反向或超過本步要求。
+            expect(
+              (pos.pixels - before) * request.sign,
+              inInclusiveRange(-.01, request.abs() + .01),
+              reason: '$phase 第 ${step + 1} 步',
+            );
             sample(phase, ++step);
           }
+          expect(step, greaterThan(0), reason: '沒有實際捲動');
           await reader.viewport.settleScroll!();
           for (var i = 0; i < 90; i++) {
             await tester.pump(_step);
+            expect(pos.pixels, closeTo(target, .01));
             sample(phase, ++step);
           }
-          expect(pos.pixels, closeTo(target, .01));
           expect(
             tester
                 .widget<ReaderScrollView>(find.byType(ReaderScrollView))
@@ -168,6 +179,10 @@ void main() {
           await census(phase);
         }
         expect(visible(), firstPage);
+        expect(
+          reader.runtime.state.visibleLocation.visualOffsetPx,
+          closeTo(start.visualOffsetPx, .5),
+        );
         final end = reader.runtime.state.visibleLocation;
         expect(
           (end.chapterIndex, end.charOffset),

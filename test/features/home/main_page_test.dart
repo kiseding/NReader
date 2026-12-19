@@ -186,6 +186,20 @@ void main() {
     expect(tester.testTextInput.isVisible, isTrue);
   });
 
+  testWidgets('切換分頁及途中改選不重建主頁外框', (tester) async {
+    await tester.pumpWidget(threeTabs());
+    await tester.pumpAndSettle();
+    final shell = tester.widget<Scaffold>(find.byType(Scaffold).first);
+    for (final label in ['三', '二']) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(tester.widget<Scaffold>(find.byType(Scaffold).first), same(shell));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('乙0'), findsOneWidget);
+  });
+
   group('tapping a tab', () {
     testWidgets('plays the chosen transition without passing the middle tab', (
       tester,
@@ -477,6 +491,41 @@ void main() {
       expect(switching(tester), isFalse);
       expect(capsule(tester), 2);
       expect(find.text('丙0'), findsOneWidget);
+    });
+
+    testWidgets('拖到最後一格正中放手，下次滑頁時膠囊仍跟手', (tester) async {
+      await tester.pumpWidget(threeTabs());
+      await tester.pumpAndSettle();
+      final first = tester.getCenter(find.text('一'));
+      final last = tester.getCenter(find.text('三'));
+      final drag = await tester.startGesture(first);
+      await drag.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await drag.moveTo(last + const Offset(20, 0));
+      await tester.pumpAndSettle();
+      await drag.up();
+      await tester.pumpAndSettle();
+      final lens = find
+          .descendant(
+            of: find.byType(FloatingTabBar),
+            matching: find.byType(AnimatedScale),
+          )
+          .first;
+      final start = tester.getCenter(lens).dx;
+      final page = find.byType(PageView);
+      final swipe = await tester.startGesture(tester.getCenter(page));
+      await swipe.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await swipe.moveBy(const Offset(160, 0));
+      await tester.pump();
+      final position = tester.widget<PageView>(page).controller!.page!;
+      expect(position, lessThan(2));
+      expect(
+        tester.getCenter(lens).dx,
+        closeTo(start - (2 - position) * (last.dx - first.dx) / 2, 1),
+      );
+      await swipe.up();
+      await tester.pumpAndSettle();
     });
 
     testWidgets('dragging over a tab and back within one frame ends where '
