@@ -234,8 +234,15 @@ class ChatReply {
         }
       }
       if (text.trim().isNotEmpty || result.isNotEmpty || action == 'catalog') {
+        // 有的模型把推薦理由的換行多跳脫了一次。只還原換行，保留書名原文。
+        final message = action == 'recommend'
+            ? text.replaceAllMapped(
+                RegExp(r'《[^《》\r\n]*》|\\r\\n|\\n'),
+                (match) => match[0]!.startsWith('《') ? match[0]! : '\n',
+              )
+            : text;
         return ChatReply(
-          text.trim(),
+          message.trim(),
           result,
           catalog: data['action'] == 'catalog',
           count: data['count'] is int ? (data['count'] as int).clamp(1, 20) : 3,

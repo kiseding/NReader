@@ -16,6 +16,25 @@ const _reply = '''```json
 ```''';
 
 void main() {
+  test('推薦理由還原多跳脫的換行，保留書名和一般對話原文', () {
+    const title = r'星河\night';
+    const text = '輕鬆的小說：\\n\\n- 《$title》\\r\\n- 《夜航》\n試試看。';
+    ChatReply parse(String action) => ChatReply.parse(
+      jsonEncode({
+        'action': action,
+        'text': text,
+        'books': [
+          {'title': title, 'kind': 'novel'},
+        ],
+      }),
+    );
+    final reply = parse('recommend');
+    expect(reply.text, '輕鬆的小說：\n\n- 《$title》\n- 《夜航》\n試試看。');
+    expect(reply.books.single.title, title);
+    expect(parse('chat').text, text);
+    expect(parse('catalog').text, text);
+  });
+
   test('不推薦時保留純文字，拒絕截斷的 JSON', () {
     expect(ChatReply.parse('喜歡推理嗎？').text, '喜歡推理嗎？');
     expect(() => ChatReply.parse('{"books":['), throwsFormatException);
