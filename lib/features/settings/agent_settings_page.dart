@@ -34,7 +34,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     SearchEngine.tavily: 'Tavily',
   };
 
-  static const _contextPresets = [6, 12, 20, 40, 0];
+  static const _contextPresets = AgentConfig.contextLengthPresets;
 
   AgentConfig _original = const AgentConfig();
   bool get _dirty =>
@@ -45,11 +45,11 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _search.text != _original.searchUrl ||
       _searchKey.text != _original.searchKey ||
       _reasoningEffort != _original.reasoningEffort ||
-      _contextLength != _original.contextLength;
+      _contextLengthK != _original.contextLengthK;
 
   var _engine = SearchEngine.disabled;
   var _reasoningEffort = ReasoningEffort.auto;
-  int _contextLength = AgentConfig.defaultContextLength;
+  int _contextLengthK = AgentConfig.defaultContextLengthK;
   bool _ready = false, _saving = false, _testing = false;
   bool _obscureKey = true;
   String? _testResult;
@@ -74,7 +74,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _search.text = config.searchUrl;
       _searchKey.text = config.searchKey;
       _reasoningEffort = config.reasoningEffort;
-      _contextLength = config.contextLength;
+      _contextLengthK = config.contextLengthK;
     } catch (_) {
       if (mounted) AppNotice.of(context).show('无法读取设置，请重新填写。');
     }
@@ -105,7 +105,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     searchUrl: _engine == SearchEngine.searxng ? _search.text.trim() : '',
     searchKey: _engine == SearchEngine.tavily ? _searchKey.text.trim() : '',
     reasoningEffort: _reasoningEffort,
-    contextLength: _contextLength,
+    contextLengthK: _contextLengthK,
   );
 
   Future<void> _pickSearchEngine() async {
@@ -148,17 +148,17 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     final selected = await showAppActionSheet<int>(
       context: context,
       title: '上下文长度',
-      message: '每次请求携带的最近消息条数，越大记忆越长但耗时和 Token 消耗也越高',
+      message: '按 Token（K）限制每次携带的历史上下文，1K = 1024 tokens，超出时自动裁剪较早对话',
       actions: [
-        for (final count in _contextPresets)
+        for (final k in _contextPresets)
           AppSheetAction(
-            value: count,
-            label: AgentConfig.contextLengthLabel(count),
-            selected: count == _contextLength,
+            value: k,
+            label: AgentConfig.contextLengthLabel(k),
+            selected: k == _contextLengthK,
           ),
         const AppSheetAction(
           value: -1,
-          label: '自定义条数…',
+          label: '自定义长度（K）…',
           icon: Icons.edit_outlined,
         ),
       ],
@@ -166,12 +166,12 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     if (!mounted || selected == null) return;
     if (selected == -1) {
       final ctrl = TextEditingController(
-        text: _contextLength == 0 ? '' : '$_contextLength',
+        text: _contextLengthK == 0 ? '' : '$_contextLengthK',
       );
       final confirmed = await showAppAlert<bool>(
         context: context,
-        title: '自定义上下文条数',
-        message: '输入 0–200（0 表示不限）',
+        title: '自定义上下文长度',
+        message: '输入 0–1024（单位 K tokens，0 表示不限）',
         content: Padding(
           padding: const EdgeInsets.only(top: AppSpacing.sm),
           child: TextField(
@@ -179,7 +179,8 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
             autofocus: true,
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
-              hintText: '例如 12',
+              hintText: '例如 32',
+              suffixText: 'K',
               isDense: true,
               border: OutlineInputBorder(),
             ),
@@ -194,14 +195,14 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       ctrl.dispose();
       if (!mounted || input == null) return;
       final parsed = int.tryParse(input.trim());
-      if (parsed == null || parsed < 0 || parsed > 200) {
-        AppNotice.of(context).show('请输入 0 到 200 之间的整数。');
+      if (parsed == null || parsed < 0 || parsed > 1024) {
+        AppNotice.of(context).show('请输入 0 到 1024 之间的整数（单位 K）。');
         return;
       }
-      setState(() => _contextLength = parsed);
+      setState(() => _contextLengthK = parsed);
       return;
     }
-    setState(() => _contextLength = selected);
+    setState(() => _contextLengthK = selected);
   }
 
   Future<void> _testConnection() async {
@@ -348,8 +349,8 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     tint: AppTint.moss,
                   ),
                   title: '上下文长度',
-                  subtitle: '每次对话附带的历史消息上限',
-                  value: AgentConfig.contextLengthLabel(_contextLength),
+                  subtitle: '每次请求携带的历史对话 Token 上限',
+                  value: AgentConfig.contextLengthLabel(_contextLengthK),
                   onTap: _pickContextLength,
                 ),
               ],

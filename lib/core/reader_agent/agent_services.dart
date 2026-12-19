@@ -113,18 +113,23 @@ class AgentConfig {
     this.searchUrl = '',
     this.searchKey = '',
     this.reasoningEffort = ReasoningEffort.auto,
-    this.contextLength = defaultContextLength,
+    this.contextLengthK = defaultContextLengthK,
   });
 
-  /// 默认上下文保留消息条数（12 条 = 最近 6 轮对话；0 表示不限）。
-  static const int defaultContextLength = 12;
+  /// 默认上下文长度（单位 K tokens；32 = 32K = 32768 tokens；0 表示不限）。
+  static const int defaultContextLengthK = 32;
+
+  /// 常用上下文长度预设（单位 K tokens；0 表示不限）。
+  static const List<int> contextLengthPresets = [4, 8, 16, 32, 64, 128, 0];
 
   final String baseUrl, model, key, searchUrl, searchKey;
   final SearchEngine engine;
   final ReasoningEffort reasoningEffort;
 
-  /// 上下文消息条数（0 表示不限制，全部携带）。
-  final int contextLength;
+  /// 上下文 Token 上限（单位 K，1K = 1024 tokens；0 表示不限制，全部携带）。
+  final int contextLengthK;
+
+  int get contextTokenBudget => contextLengthK <= 0 ? 0 : contextLengthK * 1024;
 
   static const preference = 'reader_agent.config';
   static const _storage = FlutterSecureStorage();
@@ -139,7 +144,7 @@ class AgentConfig {
     String? searchUrl,
     String? searchKey,
     ReasoningEffort? reasoningEffort,
-    int? contextLength,
+    int? contextLengthK,
   }) => AgentConfig(
     baseUrl: baseUrl ?? this.baseUrl,
     model: model ?? this.model,
@@ -148,11 +153,28 @@ class AgentConfig {
     searchUrl: searchUrl ?? this.searchUrl,
     searchKey: searchKey ?? this.searchKey,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
-    contextLength: contextLength ?? this.contextLength,
+    contextLengthK: contextLengthK ?? this.contextLengthK,
   );
 
-  static String contextLengthLabel(int count) =>
-      count <= 0 ? '不限' : '$count 条（${(count / 2).ceil()} 轮）';
+  static String contextLengthLabel(int k) => k <= 0 ? '不限' : '${k}K';
+
+  /// 估算单条消息文本的 Token 数（中英文与 JSON 混合场景）。
+  static int estimateTokens(String text) {
+    if (text.isEmpty) return 0;
+    var cjk = 0;
+    var other = 0;
+    for (final rune in text.runes) {
+      if ((rune >= 0x4E00 && rune <= 0x9FFF) ||
+          (rune >= 0x3400 && rune <= 0x4DBF) ||
+          (rune >= 0x3000 && rune <= 0x303F) ||
+          (rune >= 0xFF00 && rune <= 0xFFEF)) {
+        cjk++;
+      } else {
+        other++;
+      }
+    }
+    return (cjk * 1.2 + other * 0.28).ceil() + 4;
+  }
 
   static Uri endpoint(String input) {
     final uri = Uri.tryParse(input.trim());
@@ -192,11 +214,11 @@ class AgentConfig {
       (e) => e.name == rawEffort,
       orElse: () => ReasoningEffort.auto,
     );
-    final rawContext = data['contextLength'];
-    final contextLength = switch (rawContext) {
-      int v when v >= 0 && v <= 200 => v,
-      num v when v >= 0 && v <= 200 => v.toInt(),
-      _ => defaultContextLength,
+    final rawContextK = data['contextLengthK'];
+    final contextLengthK = switch (rawContextK) {
+      int v when v >= 0 && v <= 1024 => v,
+      num v when v >= 0 && v <= 1024 => v.toInt(),
+      _ => defaultContextLengthK,
     };
     return AgentConfig(
       baseUrl: data['baseUrl']?.toString() ?? '',
@@ -206,7 +228,7 @@ class AgentConfig {
       searchUrl: search['url']?.toString() ?? '',
       searchKey: search['apiKey']?.toString() ?? '',
       reasoningEffort: effort,
-      contextLength: contextLength,
+      contextLengthK: contextLengthK,
     );
   }
 
@@ -223,7 +245,7 @@ class AgentConfig {
         'model': model,
         'key': key,
         'reasoningEffort': reasoningEffort.name,
-        'contextLength': contextLength,
+        'contextLengthK': contextLengthK,
         'search': {'type': engine.name, 'url': searchUrl, 'apiKey': searchKey},
       }),
     );

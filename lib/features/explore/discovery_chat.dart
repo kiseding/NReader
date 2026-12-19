@@ -62,7 +62,7 @@ class DiscoveryChat extends StatefulWidget {
 
 class _DiscoveryChatState extends State<DiscoveryChat> {
   static const _uuid = Uuid();
-  static const _contextPresets = [6, 12, 20, 40, 0];
+  static const _contextPresets = AgentConfig.contextLengthPresets;
 
   final _draft = TextEditingController();
   final _scroll = ScrollController();
@@ -543,20 +543,20 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     final selected = await showAppActionSheet<int>(
       context: context,
       title: '上下文长度',
-      message: '每次请求携带的最近消息条数',
+      message: '按 Token（K）限制每次携带的历史上下文上限',
       actions: [
-        for (final count in _contextPresets)
+        for (final k in _contextPresets)
           AppSheetAction(
-            value: count,
-            label: AgentConfig.contextLengthLabel(count),
-            selected: count == _config.contextLength,
+            value: k,
+            label: AgentConfig.contextLengthLabel(k),
+            selected: k == _config.contextLengthK,
           ),
       ],
     );
-    if (!mounted || selected == null || selected == _config.contextLength) {
+    if (!mounted || selected == null || selected == _config.contextLengthK) {
       return;
     }
-    final next = _config.copyWith(contextLength: selected);
+    final next = _config.copyWith(contextLengthK: selected);
     setState(() => _config = next);
     try {
       await next.save();
@@ -717,24 +717,39 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     AgentServices? services;
     ReaderAgent? agent;
     try {
-      // 按用户配置的上下文长度截取最近对话轮次（0 表示携带全部历史）。
-      final maxTurns = _config.contextLength <= 0
-          ? _turns.length
-          : (_config.contextLength / 2).ceil();
-      final contextTurns = _turns.length > maxTurns
-          ? _turns.skip(_turns.length - maxTurns)
-          : _turns;
+      const systemPrompt =
+          '''你是小说和漫画阅读助手。沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''';
+      final userText = discoveryText(text);
+
+      // 按用户配置的上下文 Token 上限（K）从最近对话倒序截取（0 表示携带全部历史）。
+      final budgetTokens = _config.contextTokenBudget;
+      final List<AiChatTurn> contextTurns;
+      if (budgetTokens <= 0) {
+        contextTurns = _turns;
+      } else {
+        var usedTokens =
+            AgentConfig.estimateTokens(systemPrompt) +
+            AgentConfig.estimateTokens(userText);
+        final selected = <AiChatTurn>[];
+        for (var i = _turns.length - 1; i >= 0; i--) {
+          final turn = _turns[i];
+          final turnTokens =
+              AgentConfig.estimateTokens(discoveryText(turn.question)) +
+              AgentConfig.estimateTokens(discoveryText(turn.raw));
+          if (usedTokens + turnTokens > budgetTokens) break;
+          usedTokens += turnTokens;
+          selected.add(turn);
+        }
+        contextTurns = selected.reversed.toList(growable: false);
+      }
 
       final messages = <AgentMessage>[
-        (
-          role: 'system',
-          content: '''你是小说和漫画阅读助手。沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''',
-        ),
+        (role: 'system', content: systemPrompt),
         for (final turn in contextTurns) ...[
           (role: 'user', content: discoveryText(turn.question)),
           (role: 'assistant', content: discoveryText(turn.raw)),
         ],
-        (role: 'user', content: discoveryText(text)),
+        (role: 'user', content: userText),
       ];
       final String raw;
       if (explicit != null && widget.lookup != null) {
@@ -1838,9 +1853,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           ),
           pill(
             icon: Icons.forum_outlined,
-            label: _config.contextLength <= 0
-                ? '上下文: 不限'
-                : '上下文: ${_config.contextLength}条',
+            label:
+                '上下文: ${AgentConfig.contextLengthLabel(_config.contextLengthK)}',
             onTap: busy ? null : _quickPickContextLength,
           ),
           pill(
