@@ -368,6 +368,7 @@ class PublicChapterPage {
           .any(
             (a) =>
                 (a.attributes['rel'] == 'next' &&
+                    !_isMappedNext(a) &&
                     !RegExp(
                       r'下[一個个]?[話话章回集]|next (chapter|episode)',
                       caseSensitive: false,
@@ -378,6 +379,15 @@ class PublicChapterPage {
                   caseSensitive: false,
                 ).hasMatch(a.text.trim()),
           );
+
+  // A rel=next can be pagination or navigation to another chapter. Only
+  // resolve this ambiguity against the adjacent URL in the chosen directory.
+  Uri? _nextChapter;
+  void bindNext(Uri? url) => _nextChapter = url;
+  bool _isMappedNext(Element anchor) {
+    final ref = Uri.tryParse(anchor.attributes['href'] ?? '');
+    return ref != null && uri.resolveUri(ref).removeFragment() == _nextChapter;
+  }
 
   /// Group content by its actual DOM parent, independent of domain, CSS names
   /// or URL paths. Keep the opaque group IDs local to this document.

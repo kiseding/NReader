@@ -317,7 +317,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       final messages = <AgentMessage>[
         (
           role: 'system',
-          content: '''你是小說和漫畫閱讀助手。沿用最近對話的作品和類型，用讀者的語言回答。只給書名也表示想讀，直接呼叫 find_chapters，每次一部。沒有指定章號時從第一章或第一話開始，chapter=1，count=1。明確要求最新章或最近幾話才省略 chapter，使用 count。選擇來源和整理直連在下一階段完成。推薦作品呼叫 recommend_books。一般聊天或需要澄清時直接用文字。禁止自行提供網址、報更新數字、保證免費或宣稱已入架。書架與進度留在手機，不要求密碼或金鑰。''',
+          content: '''你是小說和漫畫閱讀助手。沿用最近對話的作品和類型，用讀者的語言回答。只給書名也表示想讀，直接呼叫 find_chapters，每次一部。辨識分冊、副標題、別名與系列歸屬，book.title 保留指定書名，知道作者就填 author。分冊或別名務必把最常見的系列名或正式書名另填在 searchTitle，供搜尋合集使用。沒有指定章號時從第一章或第一話開始，chapter=1，count=1。明確要求最新章或最近幾話才省略 chapter，使用 count。選擇來源和整理直連在下一階段完成。推薦作品呼叫 recommend_books。一般聊天或需要澄清時直接用文字。禁止自行提供網址、報更新數字、保證免費或宣稱已入架。書架與進度留在手機，不要求密碼或金鑰。''',
         ),
         for (final turn in _turns.skip(
           _turns.length > 6 ? _turns.length - 6 : 0,
@@ -371,7 +371,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             r'最新|最近|最後|最后|更新|更到|近.{0,3}[話话章回]|latest|last',
             caseSensitive: false,
           ).hasMatch(text)) {
-        reply = ChatReply('', reply.books, catalog: true, chapter: 1, count: 1);
+        reply = ChatReply(
+          '',
+          reply.books,
+          catalog: true,
+          chapter: 1,
+          count: 1,
+          searchTitle: reply.searchTitle,
+        );
       }
       ChatCatalog? catalog;
       String? notice;

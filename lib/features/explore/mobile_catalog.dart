@@ -104,9 +104,7 @@ class MobileCatalog {
     for (final entry in found.entries) {
       final number = entry.number;
       if (number == null || entry.locked || entry.url == null) return null;
-      final row = toc
-          .where((r) => publicNumber(r.title) == number)
-          .singleOrNull;
+      final row = toc.where((r) => PublicBook.number(r) == number).singleOrNull;
       if (row == null || row.isVip || PublicBook.primary(row) != entry.url) {
         return null;
       }
@@ -117,7 +115,7 @@ class MobileCatalog {
           verified.baseUrl != row.baseUrl ||
           verified.isVip ||
           PublicBook.primary(verified) != entry.url ||
-          publicNumber(verified.title) != number) {
+          PublicBook.number(verified) != number) {
         return null;
       }
       if (info.bookKind == BookSourceKind.comic &&
@@ -127,6 +125,7 @@ class MobileCatalog {
       entries.add(
         CatalogEntry(
           entry.title,
+          order: number,
           url: entry.url,
           chapterUrl: row.url,
           pages: entry.pages,
@@ -157,7 +156,7 @@ class MobileCatalog {
     final known = PublicBook.indexes(book).where((u) => u.host != excludedHost);
     final comic = book.bookKind == BookSourceKind.comic;
     final latest = old
-        .map((c) => publicNumber(c.title))
+        .map(PublicBook.number)
         .whereType<int>()
         .fold(0, (a, b) => a > b ? a : b);
     Future<ChatCatalog> read(
@@ -180,11 +179,12 @@ class MobileCatalog {
         );
         final entries = <CatalogEntry>[];
         for (final row in toc.reversed) {
-          final verified = reader.verified[publicNumber(row.title)];
+          final verified = reader.verified[PublicBook.number(row)];
           if (verified == null) continue;
           entries.add(
             CatalogEntry(
               row.title,
+              order: PublicBook.number(row),
               chapterUrl: row.url,
               url: PublicBook.primary(row),
               pages: PublicBook.images(row),
@@ -208,16 +208,34 @@ class MobileCatalog {
       }
     }
 
+    AgentServices? owned;
     try {
-      final agent = services;
-      if (agent != null && !updating && excludedHost == null) {
+      if (services == null && PublicBook.mapped(book)) {
+        final config = await AgentConfig.load();
+        if (!config.configured ||
+            config.engine == SearchEngine.disabled ||
+            endpoint != null && endpoint != config.identity) {
+          throw const CatalogFailure('請確認 AI 服務和跨站搜尋設定。');
+        }
+        owned = AgentServices(config);
+      }
+      final agent = services ?? owned;
+      if (agent != null) {
         await ChineseUtils.initialize();
-        final tools = ReadingTools(agent, reader, query, token);
+        final tools = ReadingTools(
+          agent,
+          reader,
+          query,
+          token,
+          excludedHost: excludedHost,
+        );
         final initial = bingBookQuery(book.name, comic: comic);
+        final hint = query.reply.searchTitle;
         return await tools.run(
           initial,
-          candidates,
+          [...known, ...candidates],
           (index) => read([index], allowPartial: true),
+          alternate: hint == null ? null : bingBookQuery(hint, comic: comic),
         );
       }
       if (known.isNotEmpty) {
@@ -278,6 +296,7 @@ class MobileCatalog {
     } on AgentFailure catch (e) {
       throw CatalogFailure(e.message);
     } finally {
+      owned?.close();
       web.close();
     }
   }
@@ -297,10 +316,10 @@ class MobileCatalog {
         .where(
           (r) => chapter == null
               ? r.index == book.chapterIndex
-              : publicNumber(r.title) == chapter,
+              : PublicBook.number(r) == chapter,
         )
         .singleOrNull;
-    final number = current == null ? null : publicNumber(current.title);
+    final number = current == null ? null : PublicBook.number(current);
     if (current == null || number == null) {
       throw const CatalogFailure('在目錄中找不到這一章，請指定章號。');
     }
@@ -340,7 +359,7 @@ class MobileCatalog {
   Future<BookUpdateCheckResult> check(Book book, CancelToken token) async {
     final previous = await shelf.provider.chapterDao.getByBook(book.bookUrl);
     final latest = previous
-        .map((r) => publicNumber(r.title) ?? 0)
+        .map((r) => PublicBook.number(r) ?? 0)
         .fold(0, (a, b) => a > b ? a : b);
     final reply = ChatReply(
       '',
@@ -365,7 +384,7 @@ class MobileCatalog {
       checkedAgainst: previous,
     );
     final count = copy.toc
-        .where((r) => (publicNumber(r.title) ?? 0) > latest)
+        .where((r) => (PublicBook.number(r) ?? 0) > latest)
         .length;
     return BookUpdateCheckResult(
       bookUrl: saved.bookUrl,

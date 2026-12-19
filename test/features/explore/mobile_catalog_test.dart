@@ -32,8 +32,13 @@ class _Model extends AgentServices {
   final List<Uri> candidates;
   final List<(String, Map)> script;
   final messagesSeen = <String>[];
+  final searches = <String>[];
   @override
-  Future<List<Uri>> search(String query, CancelToken token) async => candidates;
+  Future<List<Uri>> search(String query, CancelToken token) async {
+    searches.add(query);
+    return candidates;
+  }
+
   @override
   Future<Map> complete(
     List<Map<String, dynamic>> messages,
@@ -217,10 +222,14 @@ Disallow: /users/*/private''';
               'ids': [0],
             },
           ),
+          ('browse_links', {'page': 0, 'follow': 1}),
           (
-            'inspect_pages',
+            'arrange_chapters',
             {
-              'ids': [1],
+              'page': 1,
+              'ranges': [
+                [2, 1, 2],
+              ],
             },
           ),
           (
@@ -264,6 +273,64 @@ Disallow: /users/*/private''';
       );
       expect(calls.where((s) => s.contains('/story')), hasLength(1));
     });
+    test('模型拒絕不合適的內容組後改送另一個來源', () async {
+      const base = 'https://alternate.example';
+      final model = _Model(
+        [Uri.parse('$base/a'), Uri.parse('$base/b')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0, 1],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'ranges': [
+                [0, 0, 1],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 1,
+              'ranges': [
+                [0, 0, 1],
+              ],
+            },
+          ),
+          (
+            'reject_selection',
+            {
+              'choices': [0],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [1],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      final body = '可讀正文' * 60;
+      html = {
+        '$base/a': '<h1>星河第一章</h1><article><p>$body</p></article>',
+        '$base/b': '<h1>星河第一章</h1><article><p>$body</p></article>',
+      };
+      final agent = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      final found = (await agent.lookup(query('novel'), CancelToken()))!;
+      expect(model.messagesSeen.join(), contains('selection rejected'));
+      expect(found.shelfCopy!.toc.single.url, '$base/b');
+    });
     test('模型虛構的網址無效，驗證出圖片重複時再查另一來源，閱讀器取出頁序不變', () async {
       const base = 'https://art.example';
       final model = _Model(
@@ -276,6 +343,15 @@ Disallow: /users/*/private''';
             },
           ),
           (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'ranges': [
+                [0, 0, 3],
+              ],
+            },
+          ),
+          (
             'send_to_reader',
             {
               'choices': [999, 0],
@@ -285,6 +361,15 @@ Disallow: /users/*/private''';
             'inspect_pages',
             {
               'ids': [1],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 1,
+              'ranges': [
+                [0, 0, 3],
+              ],
             },
           ),
           (
@@ -316,6 +401,116 @@ Disallow: /users/*/private''';
       expect(
         await PublicBook.content(book, row, CancelToken()),
         '$base/1\n$base/2',
+      );
+    });
+    test('由模型從合集選分冊和無編號的正文章節，保留原標題、閱讀次序與相鄰直連', () async {
+      const base = 'https://collection.example';
+      final model = _Model(
+        [Uri.parse('$base/library')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'ranges': [
+                [2, 999, 1],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'ranges': [
+                [3, 3, 1],
+                [3, 3, 2],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'ranges': [
+                [3, 2, 1],
+                [5, 5, 4],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      const reply = ChatReply(
+        '',
+        [(title: '星河', author: '', kind: 'novel')],
+        catalog: true,
+        chapter: 1,
+        searchTitle: '遠洋記事',
+      );
+      final parsed = ChatReply.parse(reply.catalogHistory()).resolve('星河', []);
+      expect(parsed.searchTitle, '遠洋記事');
+      final body = '不外傳的內容' * 60;
+      html = {
+        '$base/library': '<h1>遠洋記事合集</h1><h3>另一冊</h3><a href="/other">歸去</a><h3>星河篇</h3><a href="/dawn">☼ 天光</a><a href="/moon">☽ | 晚風</a><a class="vip" href="/paid">付費</a><a href="/end">終曲</a>',
+        '$base/moon':
+            '<title>星河 · 夜</title><article><p>$body</p></article><a rel="next" href="/dawn">☼ 天光</a>',
+        '$base/dawn': '<h1>☼ 天光</h1><p>$body</p>',
+      };
+      final agent = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      final result = (await agent.lookup(CatalogQuery(parsed), CancelToken()))!;
+      expect(model.searches, hasLength(2));
+      expect(model.messagesSeen.join(), contains('星河篇'));
+      expect(model.messagesSeen.join(), contains('groups'));
+      expect(model.messagesSeen.last, isNot(contains(body)));
+      final copy = result.shelfCopy!;
+      expect(result.select(parsed).single.title, '☽ | 晚風');
+      expect(copy.toc.map(PublicBook.number), [1, 2, 4]);
+      expect(copy.toc.map((c) => c.title), ['☽ | 晚風', '☼ 天光', '終曲']);
+      final book = await shelf.save(
+        copy.info,
+        copy.toc,
+        verifiedText: result.verifiedText,
+      );
+      final rows = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+      expect(PublicBook.mapped(book), isTrue);
+      for (final row in rows.take(2)) {
+        expect(
+          await PublicBook.content(
+            book,
+            row,
+            null,
+            client: _Pages(null, html, calls),
+          ),
+          body,
+        );
+      }
+      expect(calls, isNot(contains('$base/other')));
+      expect(calls, isNot(contains('$base/paid')));
+      html['$base/moon'] = '<h1>已變更</h1><p>$body</p>';
+      await expectLater(
+        PublicBook.content(
+          book,
+          rows.first,
+          null,
+          client: _Pages(null, html, calls),
+        ),
+        throwsFormatException,
       );
     });
     for (final first in ['', '小雨']) {

@@ -56,6 +56,7 @@ class CatalogEntry {
     this.locked = false,
     this.pages = const [],
     this.chapterUrl,
+    this.order,
   });
   final String title;
   final Uri? url;
@@ -63,7 +64,9 @@ class CatalogEntry {
   final bool locked;
   final List<Uri> pages;
   final String? chapterUrl;
+  final int? order;
   int? get number {
+    if (order != null) return order;
     if (title.trim().startsWith('第')) return publicNumber(title);
     final match = RegExp(r'^(?:第\s*)?(\d{1,6})(?!\d|\.\d)')
         .firstMatch(title.trim());
@@ -253,7 +256,7 @@ Future<ChatCatalog?> lookupCatalog(
               return null;
             }),
           ]).timeout(
-            Duration(seconds: query.book.kind == 'comic' ? 600 : 100),
+            Duration(seconds: query.book.kind == 'comic' ? 600 : 180),
             onTimeout: () {
               current.cancel();
               throw TimeoutException('目錄查詢逾時');

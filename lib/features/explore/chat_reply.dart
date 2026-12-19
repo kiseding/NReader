@@ -12,6 +12,12 @@ String discoveryText(String text) => text.replaceAll(
 
 typedef Suggestion = ({String title, String author, String kind});
 
+bool validSearchTitle(String title) =>
+    title.trim().isNotEmpty &&
+    title.length <= 80 &&
+    discoveryText(title) == title &&
+    !RegExp(r'[\x00-\x1f/?&=#@]|www\.', caseSensitive: false).hasMatch(title);
+
 class ChatReply {
   const ChatReply(
     this.text,
@@ -19,12 +25,15 @@ class ChatReply {
     this.catalog = false,
     this.count = 3,
     this.chapter,
+    this.searchTitle,
   });
   final String text;
   final List<Suggestion> books;
   final bool catalog;
   final int count;
   final int? chapter;
+  // A search hint only. The reader still verifies the requested title.
+  final String? searchTitle;
 
   ChatReply _recommendations(String question) {
     if (books.isEmpty) return this;
@@ -162,6 +171,7 @@ class ChatReply {
       '',
       [selected],
       catalog: true,
+      searchTitle: books.singleOrNull == selected ? searchTitle : null,
       count: limit.clamp(1, 20),
       chapter:
           number ??
@@ -178,6 +188,7 @@ class ChatReply {
     'text': '',
     'count': count,
     if (chapter != null) 'chapter': chapter,
+    if (searchTitle != null) 'searchTitle': searchTitle,
     if (status != null) 'result': {'status': status},
     'books': [
       for (final b in books)
@@ -241,9 +252,14 @@ class ChatReply {
                 (match) => match[0]!.startsWith('《') ? match[0]! : '\n',
               )
             : text;
+        final hint = data['searchTitle'];
         return ChatReply(
           message.trim(),
           result,
+          searchTitle:
+              action == 'catalog' && hint is String && validSearchTitle(hint)
+              ? hint.trim()
+              : null,
           catalog: data['action'] == 'catalog',
           count: data['count'] is int ? (data['count'] as int).clamp(1, 20) : 3,
           chapter: data['chapter'] is int && (data['chapter'] as int) > 0

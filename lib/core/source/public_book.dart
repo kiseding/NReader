@@ -51,6 +51,55 @@ class PublicBook {
   final chosenDirectories = <Uri, List<BookChapter>>{};
   final selections = <Uri, int>{};
   static const _selection = 'public.block';
+  static const _order = 'public.order';
+  static const _next = 'public.next';
+  static const _heading = 'public.heading';
+  static const _mappedKey = 'public.mapped';
+  static bool mapped(Book book) =>
+      owns(book) && book.getVariable(_mappedKey) == '1';
+  static int? number(BookChapter row) {
+    final value = row.getVariable(_order);
+    return value.isEmpty ? publicNumber(row.title) : int.tryParse(value);
+  }
+
+  static void mapChapter(BookChapter row, int order, Uri? next) {
+    row.putVariable(_order, '$order');
+    if (next != null) row.putVariable(_next, '$next');
+  }
+
+  static void bindPage(PublicChapterPage doc, BookChapter row) {
+    final next = row.getVariable(_next);
+    doc.bindNext(next.isEmpty ? null : Uri.parse(next));
+  }
+
+  static String _signature(PublicChapterPage doc) =>
+      sha256.convert(utf8.encode(jsonEncode(doc.headings))).toString();
+
+  static bool _acceptPage(
+    Book book,
+    BookChapter row,
+    PublicChapterPage doc, {
+    bool selected = false,
+  }) {
+    if (row.getVariable(_order).isEmpty) {
+      return doc.confirms(book.name, book.author, row);
+    }
+    if (doc.uri != primary(row) || doc.split) {
+      return false;
+    }
+    bindPage(doc, row);
+    final saved = row.getVariable(_heading);
+    if (selected) {
+      row.putVariable(_heading, _signature(doc));
+    } else if (saved.isNotEmpty && saved != _signature(doc)) {
+      return false;
+    }
+    // The model selected this exact link from the inspected page. Generic
+    // completeness checks happen below in text/images; names and numbering
+    // remain model data and are never reconstructed by a regex here.
+    return true;
+  }
+
   int? newestSeen;
   bool hasCurrentDirectory = false;
 
@@ -206,14 +255,22 @@ class PublicBook {
     verifiedText.clear();
     final old = <int, BookChapter>{
       for (final row in previous)
-        publicNumber(row.title) ?? (throw const FormatException()): row
-            .copyWith(),
+        number(row) ?? (throw const FormatException()): row.copyWith(),
     };
     if (old.length != previous.length) throw const FormatException();
     final existing = {
       for (final entry in old.entries) entry.value.url: entry.key,
     };
     final cache = <String, PublicChapterPage>{};
+    final persistedDirectories = <Uri, List<BookChapter>>{};
+    for (final row in previous) {
+      final base = Uri.tryParse(row.baseUrl);
+      if (base != null &&
+          PublicPages.valid(base) &&
+          row.getVariable(_order).isNotEmpty) {
+        (persistedDirectories[base] ??= []).add(row.copyWith());
+      }
+    }
     final groups = <(String, String, int, int), List<PublicChapterPage>>{};
     hasCurrentDirectory = false;
     // Up to ten saved indexes, two tool searches and one fallback search.
@@ -241,8 +298,12 @@ class PublicBook {
         }
         final doc = await pending[i];
         if (doc == null) continue;
-        if (!doc.matches(book.name, book.author)) continue;
-        if (doc.split) {
+        final chosen = chosenDirectories[url] ?? persistedDirectories[url];
+        if (chosen == null &&
+            (mapped(book) || !doc.matches(book.name, book.author))) {
+          continue;
+        }
+        if (chosen == null && doc.split) {
           final part = doc.part;
           final number = publicNumber(doc.heading);
           if (comic &&
@@ -261,8 +322,16 @@ class PublicBook {
           }
           continue;
         }
-        final rows = chosenDirectories[url] ?? doc.directory(comic: comic);
+        final rows = chosen ?? doc.directory(comic: comic);
         if (rows.isEmpty) continue;
+        if (chosen != null &&
+            rows.any(
+              (row) =>
+                  existing.containsKey(row.url) &&
+                  existing[row.url] != number(row),
+            )) {
+          throw const FormatException('目錄順序已變更');
+        }
         if (rows.length == 1 && rows.single.url == url.toString()) {
           cache[url.toString()] = doc;
         }
@@ -274,7 +343,7 @@ class PublicBook {
         }
         indexesFound.add(url);
         for (final row in rows) {
-          final n = publicNumber(row.title)!;
+          final n = number(row)!;
           if (existing.containsKey(row.url) && existing[row.url] != n) continue;
           final bucket = byNumber.putIfAbsent(n, () => []);
           if (!bucket.any((r) => r.url == row.url)) bucket.add(row);
@@ -317,7 +386,14 @@ class PublicBook {
         if (pages.token?.isCancelled == true) throw const FormatException();
         try {
           final doc = cache[row.url] ?? await page(Uri.parse(row.url));
-          if (!doc.confirms(book.name, book.author, row)) continue;
+          if (!_acceptPage(
+            book,
+            row,
+            doc,
+            selected: selections.containsKey(doc.uri),
+          )) {
+            continue;
+          }
           final choice = selections[doc.uri] ?? 0;
           if (choice != 0) row.putVariable(_selection, '$choice');
           if (comic) {
@@ -397,6 +473,7 @@ class PublicBook {
       throw const FormatException();
     }
     final all = {...good, ...indexesFound, ...indexes(book)};
+    if (chosenDirectories.isNotEmpty) book.putVariable(_mappedKey, '1');
     book.putVariable(_indexes, _encode(all.take(10)));
     book.tocUrl = all.first.toString();
     book.originName = all.first.host;
@@ -445,8 +522,7 @@ class PublicBook {
         if (token?.isCancelled == true) break;
         try {
           final doc = await reader.page(url);
-          final number = publicNumber(row.title);
-          if (number == null || !doc.confirms(book.name, book.author, row)) {
+          if (number(row) == null || !_acceptPage(book, row, doc)) {
             continue;
           }
           if (!comic) {

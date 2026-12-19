@@ -7,8 +7,9 @@ import 'package:xml/xml.dart';
 import '../source/public_pages.dart';
 
 class AgentFailure implements Exception {
-  const AgentFailure(this.message);
+  const AgentFailure(this.message, {this.transient = false});
   final String message;
+  final bool transient;
 }
 
 /// Kelivo search service option names. Credentials never go into catalog calls.
@@ -184,6 +185,7 @@ class AgentServices {
         status == null
             ? '$service連線失敗，請檢查網路與網址。'
             : '$service回應 HTTP $status，請檢查網址、金鑰和服務權限。',
+        transient: status == null || const {502, 503, 504}.contains(status),
       );
     } on FormatException {
       /* invalid JSON */

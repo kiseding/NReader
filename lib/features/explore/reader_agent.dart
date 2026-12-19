@@ -48,9 +48,14 @@ class ReaderAgent {
 
   static final _catalog = tool(
     'find_chapters',
-    '啟動查找章節、選取正文或整理有序圖片直連。只給作品名時從第一章開始。',
+    '查找章節。book.title 保留讀者指定的書名。若是分冊名、副標題或別名，務必另填 searchTitle 為最通用的系列名或正式書名。只給作品名時從第一章開始。',
     {
       'book': _book,
+      'searchTitle': {
+        'type': 'string',
+        'description': '只填同一作品的通行書名或所屬系列名，不含冊號、作者或搜尋關鍵字。',
+        'maxLength': 80,
+      },
       'chapter': {'type': 'integer', 'minimum': 1, 'maximum': 999999},
       'count': {'type': 'integer', 'minimum': 1, 'maximum': 20},
     },
@@ -141,6 +146,7 @@ class ReaderAgent {
                   'catalog',
                   [args['book']],
                   count: args['count'] ?? 3,
+                  searchTitle: args['searchTitle'],
                   chapter: chapter,
                 ),
               );
@@ -197,6 +203,7 @@ class ReaderAgent {
     Object? books, {
     Object? text = '',
     Object? count = 3,
+    Object? searchTitle,
     int? chapter,
   }) {
     if (books is! List ||
@@ -227,6 +234,8 @@ class ReaderAgent {
     }
     return jsonEncode({
       'action': action,
+      if (searchTitle is String && validSearchTitle(searchTitle))
+        'searchTitle': searchTitle.trim(),
       'books': [
         for (final b in books)
           {'title': b['title'], 'author': b['author'] ?? '', 'kind': b['kind']},

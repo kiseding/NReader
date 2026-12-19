@@ -134,7 +134,7 @@ class AiShelf {
             target == null ||
             target.bookUrl != book.bookUrl ||
             target.isVip ||
-            publicNumber(before.title) != publicNumber(target.title) ||
+            PublicBook.number(before) != PublicBook.number(target) ||
             PublicBook.primary(before) != switchChapter.previous ||
             PublicBook.primary(target).host == switchChapter.previous.host) {
           throw const FormatException();
@@ -327,7 +327,7 @@ class AiShelf {
     final book = await current();
     if (book == null || token.isCancelled) return null;
     var notice = '繼續閱讀《${book.name}》';
-    if (!book.isLocal) {
+    if (!book.isLocal && !PublicBook.mapped(book)) {
       BookUpdateCheckResult? result;
       try {
         result = await Future.any<BookUpdateCheckResult?>([
