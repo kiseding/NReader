@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show RootIsolateToken;
 
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/exception/app_exception.dart';
 import 'package:night_reader/core/source/source_progress.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
+import 'package:night_reader/core/source/static_source.dart';
 import 'package:night_reader/core/utils/string_utils.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/storage/book_cover_storage_service.dart';
@@ -651,6 +654,15 @@ Future<R> _runOnSource<R>(
     final request = error.request;
     if (source != null && request != null) {
       SourceInteraction.rememberVerification(source.bookSourceUrl, request);
+    }
+    rethrow;
+  } on Exception {
+    if (source != null &&
+        StaticSource.handles(source) &&
+        cancelToken?.isCancelled != true &&
+        RootIsolateToken.instance != null &&
+        getIt.isRegistered<BookSourceDao>()) {
+      GeneratedSources(getIt<BookSourceDao>()).failed(source);
     }
     rethrow;
   }

@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:night_reader/core/constant/prefer_key.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
+import 'package:night_reader/core/source/static_source.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/diagnostics/crash_trail.dart';
@@ -664,7 +666,7 @@ class CheckSourceService extends ChangeNotifier {
       );
     } catch (e, stack) {
       AppLog.e('書源校驗 Isolate 啟動失敗: $url', error: e, stackTrace: stack);
-      return _recordUnexpectedSourceFailure(url, e);
+      return _recordUnexpectedSourceFailure(url, e, started: source);
     }
 
     if (_shouldIgnoreSourceUpdate(url)) {
@@ -676,7 +678,7 @@ class CheckSourceService extends ChangeNotifier {
     try {
       final result = await handle.result;
       final entry = result == null
-          ? await _recordSourceTimeout(url, config)
+          ? await _recordSourceTimeout(source, config)
           : await _applyIsolateResult(url, result, started: source);
       if (entry != null) onResult?.call(url, result);
       return entry;
@@ -729,12 +731,15 @@ class CheckSourceService extends ChangeNotifier {
   }
 
   Future<SourceCheckEntry?> _recordSourceTimeout(
-    String url,
+    BookSource started,
     SourceCheckConfig config,
   ) async {
     if (_isDisposed || !isChecking) return null;
+    final url = started.bookSourceUrl;
     _timedOutSourceUrls.add(url);
-    final source = await _sourceDao.getByUrl(url);
+    final source = StaticSource.handles(started)
+        ? started
+        : await _sourceDao.getByUrl(url);
     if (source == null) return null;
 
     final message =
@@ -773,10 +778,13 @@ class CheckSourceService extends ChangeNotifier {
 
   Future<SourceCheckEntry?> _recordUnexpectedSourceFailure(
     String url,
-    Object error,
-  ) async {
+    Object error, {
+    BookSource? started,
+  }) async {
     if (_shouldIgnoreSourceUpdate(url)) return null;
-    final source = await _sourceDao.getByUrl(url);
+    final source = started != null && StaticSource.handles(started)
+        ? started
+        : await _sourceDao.getByUrl(url);
     if (source == null || _shouldIgnoreSourceUpdate(url)) return null;
 
     final message = _compactMessage(
@@ -856,11 +864,16 @@ class CheckSourceService extends ChangeNotifier {
     // 校驗帶回來的是開始時那一份書源：這段時間別處（發現頁、書籍詳情的書源
     // 編輯器、同步）改了或刪了它，照現在的那一份只寫校驗管的欄位，刪掉的
     // 不寫回來。讀與寫在同一個交易裡。
+    final repairs = <BookSource>[];
     await _sourceDao.transaction(() async {
       final merged = <BookSource>[];
       for (final write in writes) {
         final current = await _sourceDao.getByUrl(write.checked.bookSourceUrl);
         if (current == null) continue;
+        if (StaticSource.handles(current) &&
+            current.lastUpdateTime != write.checked.lastUpdateTime) {
+          continue;
+        }
         merged.add(
           withCheckMarks(
             current,
@@ -868,9 +881,16 @@ class CheckSourceService extends ChangeNotifier {
             typeChanged: write.typeChanged,
           ),
         );
+        if (StaticSource.handles(current) &&
+            merged.last.runtimeHealth != SourceRuntimeHealth.healthy) {
+          repairs.add(merged.last);
+        }
       }
       if (merged.isNotEmpty) await _sourceDao.upsertAll(merged);
     });
+    for (final source in repairs) {
+      GeneratedSources(_sourceDao).failed(source);
+    }
   }
 
   /// [current] 換上 [checked] 的校驗結果：狀態標記、錯誤註解與校驗時間；

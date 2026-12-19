@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
+import 'package:night_reader/core/reader_agent/source_inference.dart';
 import 'package:night_reader/core/chinese/chinese_utils.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/models/book/book.dart';
@@ -29,6 +33,47 @@ class MobileCatalog {
   final String? endpoint;
   final Future<List<Uri>> Function(String, CancelToken)? search;
   final PublicPages Function(CancelToken)? openPages;
+
+  void generateSource(ChatCatalog found) {
+    final sample = sourceSample(found);
+    if (sample == null) return;
+    unawaited(
+      GeneratedSources(shelf.provider.sourceDao)
+          .schedule(sample, endpoint: endpoint),
+    );
+  }
+
+  static SourceSample? sourceSample(ChatCatalog found) {
+    final copy = found.shelfCopy;
+    final entry = found.entries.firstOrNull;
+    if (copy == null ||
+        !PublicBook.owns(copy.info) ||
+        entry == null ||
+        entry.locked ||
+        entry.url == null) {
+      return null;
+    }
+    final row = copy.toc.where((r) => r.url == entry.chapterUrl).singleOrNull;
+    if (row == null ||
+        row.isVip ||
+        !PublicPages.valid(entry.url!) ||
+        PublicBook.tryPrimary(row) != entry.url) {
+      return null;
+    }
+    final detail = Uri.tryParse(row.baseUrl);
+    if (detail == null ||
+        !PublicPages.valid(detail) ||
+        detail == entry.url ||
+        detail.origin != entry.url!.origin) {
+      return null;
+    }
+    return (
+      title: copy.info.name,
+      kind: copy.info.bookKind,
+      detail: detail,
+      chapter: entry.url!,
+    );
+  }
 
   Future<List<Uri>> _search(
     String query,
@@ -346,13 +391,15 @@ class MobileCatalog {
     );
     final copy = result?.shelfCopy;
     if (copy == null || token.isCancelled) throw const FormatException();
-    return shelf.save(
+    final saved = await shelf.save(
       copy.info,
       copy.toc,
       updating: true,
       token: token,
       switchChapter: (url: current.url, previous: previous, text: text),
     );
+    if (!token.isCancelled) generateSource(result!);
+    return saved;
   }
 
   Future<BookUpdateCheckResult> check(Book book, CancelToken token) async {
@@ -379,6 +426,7 @@ class MobileCatalog {
       token: token,
       checkedAgainst: previous,
     );
+    if (!token.isCancelled) generateSource(found!);
     // A corrected number on an existing URL is not a new chapter.
     final known = previous.map((r) => r.url).toSet();
     final count = copy.toc.reversed

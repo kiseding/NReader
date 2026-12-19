@@ -14,6 +14,7 @@ import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/source/source_interaction.dart';
 import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/static_source.dart';
 
 /// 正文完整性優先的抓取器。
 ///
@@ -37,6 +38,21 @@ final class CompleteContentFetcher {
     int? pageConcurrency,
     CancelToken? cancelToken,
   }) async {
+    if (StaticSource.handles(source)) {
+      final content = await StaticSource.run(
+        source,
+        cancelToken,
+        (site) => site.content(book, chapter),
+      );
+      // 經過圖片驗證的網址可能沒有副檔名。用原生插圖標記讓換源與校驗
+      // 也能辨識，不放寬其他書源對純文字網址的判斷。
+      if (book.bookKind == BookSourceKind.comic) {
+        return PublicBook.images(chapter)
+            .map((url) => '<img src="$url">')
+            .join('\n');
+      }
+      return content;
+    }
     if (PublicBook.owns(book)) {
       return PublicBook.content(book, chapter, cancelToken);
     }

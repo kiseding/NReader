@@ -16,6 +16,7 @@ import '../models/source/book_source.dart';
 import '../models/book/book_chapter.dart';
 import '../storage/book_chapter_files.dart';
 import '../source/public_book.dart';
+import '../source/static_source.dart';
 import '../utils/illustration_markers.dart';
 import 'comic_chapter_files.dart';
 
@@ -101,7 +102,7 @@ abstract final class ComicChapterDownload {
   }) async {
     final dir = await partialDirFor(book, chapter);
     final list = File(p.join(dir.path, pageListName));
-    if (await list.exists() && !PublicBook.owns(book)) {
+    if (await list.exists() && !PublicBook.usesPublicImages(book)) {
       try {
         final decoded = jsonDecode(await list.readAsString());
         if (decoded is List && decoded.every((url) => url is String)) {
@@ -134,7 +135,9 @@ abstract final class ComicChapterDownload {
     String url, {
     CancelToken? cancelToken,
   }) async {
-    if (PublicBook.owns(book)) return PublicBook.image(url, cancelToken);
+    if (PublicBook.usesPublicImages(book) || StaticSource.handles(source)) {
+      return PublicBook.image(url, cancelToken);
+    }
     final fetched = await AnalyzeUrl(
       url,
       source: source,
@@ -161,7 +164,7 @@ abstract final class ComicChapterDownload {
     final dir = await partialDirFor(book, chapter);
     if (pageFileIn(dir, index) case final file?) {
       final bytes = await file.readAsBytes();
-      if (!PublicBook.owns(book) ||
+      if (!PublicBook.usesPublicImages(book) ||
           PublicBook.matchesImage(chapter, index, bytes)) {
         return bytes;
       }
@@ -200,7 +203,7 @@ abstract final class ComicChapterDownload {
     String url,
     CancelToken? token,
   ) async {
-    if (!PublicBook.owns(book)) {
+    if (!PublicBook.usesPublicImages(book)) {
       return fetchImage(source, book, url, cancelToken: token);
     }
     final current = PublicBook.images(chapter);
@@ -221,12 +224,13 @@ abstract final class ComicChapterDownload {
       return await checked(target);
     } on Exception {
       if (token?.isCancelled == true) rethrow;
-      final refreshed = await PublicBook.content(
-        book,
-        chapter,
-        token,
-        force: true,
-      );
+      final refreshed = StaticSource.handles(source)
+          ? await StaticSource.run(
+              source,
+              token,
+              (site) => site.content(book, chapter, force: true),
+            )
+          : await PublicBook.content(book, chapter, token, force: true);
       final urls = imageUrlsOf(refreshed);
       if (index >= urls.length || urls[index] == target) rethrow;
       final bytes = await checked(urls[index]);
@@ -267,7 +271,7 @@ abstract final class ComicChapterDownload {
     final dir = await partialDirFor(book, chapter);
     for (var i = 0; i < urls.length; i++) {
       if (pageFileIn(dir, i) case final file?) {
-        if (!PublicBook.owns(book) ||
+        if (!PublicBook.usesPublicImages(book) ||
             PublicBook.matchesImage(chapter, i, await file.readAsBytes())) {
           continue;
         }

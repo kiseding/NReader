@@ -3,6 +3,7 @@ import 'package:night_reader/core/database/dao/reader_chapter_content_dao.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/book/chapter_alignment.dart';
+import 'package:night_reader/core/source/public_book.dart';
 
 /// 用書源最新的目錄換掉一本書已存的目錄（檢查更新用）。
 class BookTocReplacer {
@@ -30,6 +31,24 @@ class BookTocReplacer {
   replace(Book book, List<BookChapter> fetched) async {
     if (fetched.isEmpty) throw StateError('書源回傳的目錄是空的');
     final oldToc = await chapterDao.getByBook(book.bookUrl);
+    if (PublicBook.isStaticOrigin(book.origin)) {
+      final byUrl = {for (final row in fetched) row.url: row};
+      // A selector may still match a sidebar or an incomplete list after a
+      // site redesign. Never discard existing chapter URLs on that evidence.
+      for (final old in oldToc) {
+        final row = byUrl[old.url];
+        if (row == null) throw const FormatException('公開目錄缺少原有章節');
+        if (!row.isVip &&
+            !old.isVip &&
+            old.title == row.title &&
+            old.getVariable('public.block') ==
+                row.getVariable('public.block') &&
+            PublicBook.images(old).isNotEmpty) {
+          byUrl[old.url] = PublicBook.mergePreload(old, old, row);
+        }
+      }
+      fetched = [for (final row in fetched) byUrl[row.url]!];
+    }
     final storedUrls =
         await contentDao?.getStoredChapterUrls(
           origin: book.origin,

@@ -210,7 +210,9 @@ class AgentServices {
       service: '模型服務',
       key: config.key,
       // Non-streaming models may take over a minute to plan hundreds of links.
-      receiveTimeout: messages.lastOrNull?['role'] == 'tool'
+      receiveTimeout:
+          messages.lastOrNull?['role'] == 'tool' ||
+              tools.singleOrNull?['function']?['name'] == 'select_rules'
           ? const Duration(seconds: 150)
           : null,
       body: {

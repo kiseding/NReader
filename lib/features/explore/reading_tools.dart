@@ -81,6 +81,11 @@ class ReadingTools {
       'page': _int,
       'target': _int,
       'probe': {'type': 'boolean'},
+      'omit': {
+        'type': 'array',
+        'items': _int,
+        'description': '對工具提醒的遺漏連結，確定不是獨立正文才填入其連結編號。',
+      },
       'last_number': {
         ..._int,
         'description': '長目錄（超過 50 章）必填，讀取末章標題原有的章號，不能用目錄筆數。無章號才用自編末章號。',
@@ -312,6 +317,7 @@ class ReadingTools {
     final rows = <BookChapter>[];
     final boundaries = <List<Object>>[];
     final seen = <Uri>{};
+    final assigned = <int, int>{};
     var last = -1;
     var slots = 0;
     for (var r = 0; r < ranges.length; r++) {
@@ -347,6 +353,7 @@ class ReadingTools {
           }
           final link = links[i];
           last = start + (first - i).abs();
+          assigned[i] = last;
           if (last > 999999) return 'invalid order';
           if (link.url case final url?) {
             if (link.label.isEmpty || !seen.add(url)) {
@@ -391,6 +398,34 @@ class ReadingTools {
         'assigned': last,
         'ranges': boundaries.take(24).toList(),
       };
+    }
+    // Surface holes in both the link sequence and the numbering. Only the
+    // model can tell whether these labels describe a chapter or an extra.
+    if (!probe && slots > 50) {
+      final omitted = args['omit'];
+      final gaps = <List<Object>>[];
+      final ids = assigned.keys.toList();
+      for (var i = 1; i < ids.length; i++) {
+        final a = ids[i - 1], b = ids[i];
+        if (assigned[b]! <= assigned[a]! + 1 || (b - a).abs() > 12) continue;
+        final step = a < b ? 1 : -1;
+        for (var j = a + step; j != b; j += step) {
+          if (_shown[id]!.contains(j) &&
+              links[j].url != null &&
+              !assigned.containsKey(j) &&
+              !(omitted is List && omitted.contains(j))) {
+            gaps.add([a, links[a].label, j, links[j].label, b, links[b].label]);
+          }
+        }
+      }
+      if (gaps.isNotEmpty) {
+        return {
+          'status':
+              'review skipped links between nonconsecutive chapter numbers',
+          'hint': '補上落單的正文。確定跳過的連結才列入 omit；每列為前一筆、待確認、後一筆的編號及標題。',
+          'gaps': gaps.take(30).toList(),
+        };
+      }
     }
     // A confirmed final slot still sets the lower bound when the link is
     // locked. A probe or a plan pointing to a different slot cannot do so.

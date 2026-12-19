@@ -67,6 +67,52 @@ void main() {
     );
   }
 
+  for (final failure in ['失效', '逾時', '啟動失敗']) {
+    test('書源已重新驗證並修復，延後送達的舊校驗不能把它標回$failure', () async {
+      const url = '$a/#nreader-static-v1-comic';
+      await dao.upsert(
+        BookSource(
+          bookSourceUrl: url,
+          bookSourceType: 2,
+          bookSourceName: '甲',
+          lastUpdateTime: 99,
+        ),
+      );
+      final started = Completer<void>();
+      final done = Completer<void>();
+      final service = CheckSourceService(
+        sourceDao: dao,
+        spawn: (source, config, timeout) async {
+          started.complete();
+          if (failure == '啟動失敗') {
+            await done.future;
+            throw StateError('啟動失敗');
+          }
+          return SourceCheckIsolateHandle(
+            result: done.future.then(
+              (_) => failure == '逾時' ? null : broken(source),
+            ),
+            abort: () {},
+          );
+        },
+      );
+      addTearDown(service.dispose);
+      final running = service.check([url]);
+      await started.future;
+      await dao.upsert(
+        (await dao.getByUrl(url))!
+          ..lastUpdateTime = 100
+          ..searchUrl = 'new',
+      );
+      done.complete();
+      await running;
+      final after = (await dao.getByUrl(url))!;
+      expect(after.searchUrl, 'new');
+      expect(after.runtimeHealth, SourceRuntimeHealth.healthy);
+      expect(after.lastCheckTime, 0);
+    });
+  }
+
   test('a source deleted or edited during the check stays the way it was '
       'left, with only the check marks written', () async {
     final releaseB = Completer<void>();

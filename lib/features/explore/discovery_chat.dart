@@ -441,6 +441,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                     catalog = existing;
                     notice = '這本書已在 AI 書架，點書名即可繼續閱讀。';
                   }
+                  if (agent != null && !token.isCancelled) {
+                    MobileCatalog(
+                      shelf,
+                      endpoint: _endpoint,
+                    ).generateSource(catalog);
+                  }
                   if (mounted) await _reloadShelf();
                 } on FormatException {
                   status = 'error';

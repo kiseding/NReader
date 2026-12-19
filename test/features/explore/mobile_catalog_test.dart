@@ -505,6 +505,7 @@ Disallow: /users/*/private''';
       final found = (await agent.lookup(query('novel'), CancelToken()))!;
       expect(model.messagesSeen.join(), contains('selection rejected'));
       expect(found.shelfCopy!.toc.single.url, '$base/b');
+      expect(MobileCatalog.sourceSample(found), isNull);
     });
     test('漫畫目錄列表行保留實際章名，不把開始閱讀捷徑當成唯一章節', () async {
       const base = 'https://list.example';
@@ -555,6 +556,17 @@ Disallow: /users/*/private''';
       expect(found.entries, hasLength(1));
       expect(found.entries.single.title, '2.姐姐2');
       expect(found.entries.single.pages, hasLength(2));
+      final sample = MobileCatalog.sourceSample(found)!;
+      expect(sample.title, '星河');
+      expect(sample.detail, Uri.parse('$base/comic'));
+      expect(sample.chapter, Uri.parse('$base/chapter/2'));
+      found.shelfCopy!.toc.last.putVariable(
+        'public.primary',
+        '$base/chapter/1',
+      );
+      expect(MobileCatalog.sourceSample(found), isNull);
+      found.shelfCopy!.toc.last.putVariable('public.primary', 'https://[');
+      expect(MobileCatalog.sourceSample(found), isNull);
     });
     test('試讀不可入架；半話造成章號錯位時先修正，再送出完整目錄', () async {
       const base = 'https://issues.example';
@@ -934,6 +946,65 @@ Disallow: /users/*/private''';
       expect(model.messagesSeen.last, contains('no readable content groups'));
       expect(found!.shelfCopy!.toc, hasLength(51));
       expect(PublicBook.number(found.shelfCopy!.toc.last), 52);
+    });
+    test('長目錄同時缺連結和章號，先提示模型，確認非正文後才略過', () async {
+      const base = 'https://gap.example';
+      final model = _Model(
+        [Uri.parse('$base/book')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          for (final reviewed in [false, true])
+            (
+              'arrange_chapters',
+              {
+                'page': 0,
+                'target': 1,
+                'last_number': 53,
+                'ranges': [
+                  [1, 25, 1],
+                  [27, 53, 27],
+                ],
+                if (reviewed) 'omit': [26],
+              },
+            ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      html['$base/book'] =
+          '<h1>星河</h1>${[for (var i = 1; i <= 53; i++) '<a href="/c$i">${i == 26 ? '紀念插圖' : '第$i話'}</a>'].join()}';
+      html['$base/c1'] =
+          '<h1>星河 第1話</h1><main><img src="/a"><img src="/b"></main>';
+      final found =
+          await MobileCatalog(
+            shelf,
+            services: model,
+            openPages: (t) => _Pages(t, html, calls),
+          ).lookup(
+            CatalogQuery(
+              const ChatReply(
+                '',
+                [(title: '星河', author: '', kind: 'comic')],
+                catalog: true,
+                chapter: 1,
+              ),
+            ),
+            CancelToken(),
+          );
+      expect(model.messagesSeen[2], contains('review skipped links'));
+      expect(model.messagesSeen[2], contains('紀念插圖'));
+      expect(found!.shelfCopy!.toc, hasLength(52));
+      expect(PublicBook.number(found.shelfCopy!.toc[25]), 27);
     });
     test('模型按圖注頁碼選取圖片順序，錯序、重複與缺頁均不可送入閱讀器', () async {
       const base = 'https://art.example';

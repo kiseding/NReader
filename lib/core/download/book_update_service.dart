@@ -10,6 +10,8 @@ import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/source/book_source_service.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
 import 'package:night_reader/core/storage/book_toc_replacer.dart';
 import 'package:night_reader/core/storage/book_toc_reverser.dart';
 import 'package:night_reader/core/storage/moved_chapters.dart';
@@ -92,6 +94,16 @@ class BookUpdateService {
         newChapterCount: newCount,
       );
     } catch (e) {
+      // The refresh normally runs inside a worker, where secure settings and
+      // the model client are unavailable. Notify the main isolate here.
+      if (PublicBook.isStaticOrigin(book.origin) &&
+          getIt.isRegistered<BookSourceDao>()) {
+        final dao = getIt<BookSourceDao>();
+        final source = await dao.getByUrl(book.origin);
+        if (source != null && source.lastUpdateTime <= checkedAt) {
+          GeneratedSources(dao).failed(source);
+        }
+      }
       AppLog.w('檢查書籍更新失敗 ${book.name}: $e');
       await _bookDao.writeIfCurrent(revision, () async {
         final current = await _bookDao.getByUrl(book.bookUrl);

@@ -18,6 +18,7 @@ import 'package:night_reader/core/network/response_limits.dart';
 import 'package:night_reader/core/network/source_tls.dart';
 import 'package:night_reader/core/source_check/check_source_service.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
 import 'package:night_reader/core/sync/source_sync.dart';
 import 'package:night_reader/features/explore/explore_group_order.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -734,6 +735,7 @@ class SourceManagerProvider with ChangeNotifier {
         checkService.loadConfig();
         // 進場前同步套用的，上面這一次讀已經讀到；之後的才需要重讀。
         SourceSync.applied.addListener(_handleSourcesSynced);
+        GeneratedSources.applied.addListener(_handleSourcesSynced);
         _listeningSync = true;
       }),
     );
@@ -755,7 +757,7 @@ class SourceManagerProvider with ChangeNotifier {
   bool _listeningSync = false;
   bool _syncReloadPending = false;
 
-  /// 同步套用了另一台的書源：安靜地重讀清單（不顯示載入中，選取與篩選
+  /// 同步或 AI 已寫入書源：安靜地重讀清單（不顯示載入中，選取與篩選
   /// 留著）。連續幾次通知、或被別的頁面蓋著期間的通知合併成一次，等露出來
   /// 才讀（ADR 0018）。
   void _handleSourcesSynced() {
@@ -804,7 +806,10 @@ class SourceManagerProvider with ChangeNotifier {
     checkService.removeListener(_handleCheckServiceChanged);
     pausedCheck.removeListener(notifyListeners);
     BackgroundWork.instance.removeListener(_handleSlotChanged);
-    if (_listeningSync) SourceSync.applied.removeListener(_handleSourcesSynced);
+    if (_listeningSync) {
+      SourceSync.applied.removeListener(_handleSourcesSynced);
+      GeneratedSources.applied.removeListener(_handleSourcesSynced);
+    }
     duplicatesMerged.dispose();
     super.dispose();
   }

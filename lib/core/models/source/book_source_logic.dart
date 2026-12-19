@@ -286,13 +286,21 @@ bool _setsBookType(String? text) =>
     text.contains('book.type') &&
     _bookTypeAssignment.hasMatch(text);
 
+/// 靜態書源的類型已由兩部作品確認，名稱和分組可由讀者自由修改。
+const staticSourceSuffix = '/#nreader-static-v1-';
+bool isStaticSourceUrl(String url) =>
+    url.endsWith('${staticSourceSuffix}comic') ||
+    url.endsWith('${staticSourceSuffix}novel');
+
 /// 匯入的書源類型寫 0 時照字樣補判：帶有聲字樣改成 1、漫畫字樣改成 2、影視
 /// 字樣改成 4，寫進書源本身（ADR 0051、0056）。只在書源從外面進來時用（匯入、
 /// 還原備份、書架交換檔），校驗照正文改過的類型不再被字樣改回去。聚合源照
 /// 作者寫的類型：它的名稱與說明本來就列著聽書、漫畫、短劇這些模式。
 void classifySourceTypeByMarkers(BookSourceBase source) {
   if (source.bookSourceType != SourceType.book) return;
-  if (source.isAggregateSource) return;
+  if (source.isAggregateSource || isStaticSourceUrl(source.bookSourceUrl)) {
+    return;
+  }
   final fields = _markerFields(source);
   if (_fieldsMatch(fields, _anyAudioMarker)) {
     source.bookSourceType = SourceType.audio;

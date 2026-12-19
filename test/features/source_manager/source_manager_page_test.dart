@@ -12,6 +12,7 @@ import 'package:night_reader/core/database/dao/book_dao.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/database/dao/cache_dao.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
 import 'package:night_reader/core/source_check/check_source_service.dart';
 import 'package:night_reader/core/sync/source_sync.dart';
 import 'package:night_reader/core/sync/sync_records.dart';
@@ -1283,6 +1284,23 @@ void main() {
       );
       expect(find.byType(SelectActionBar), findsOneWidget);
     });
+  });
+
+  testWidgets('AI 在背景存好書源時，開著的管理頁會列出新書源', (tester) async {
+    await pumpPage(tester, sources: 1);
+    await tester.runAsync(
+      () => gatedDao.upsert(
+        BookSource(
+          bookSourceUrl: 'https://read.example/#nreader-static-v1-novel',
+          bookSourceName: '月光書屋（小說）',
+          bookSourceGroup: 'AI 自動生成',
+        ),
+      ),
+    );
+    GeneratedSources.applied.value++;
+    await settleQueries(tester);
+    expect(find.text('書源0'), findsOneWidget);
+    expect(find.text('月光書屋（小說）'), findsOneWidget);
   });
 
   group('同步套用別台的書源', () {

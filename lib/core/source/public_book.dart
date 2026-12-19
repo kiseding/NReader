@@ -72,9 +72,13 @@ class PublicBook {
 
   static const _alternates = 'public.alternates';
   static const _primary = 'public.primary';
-  static Uri primary(BookChapter row) => Uri.parse(
-    row.getVariable(_primary).isEmpty ? row.url : row.getVariable(_primary),
-  );
+  static Uri? tryPrimary(BookChapter row) {
+    final selected = row.getVariable(_primary);
+    return Uri.tryParse(selected.isEmpty ? row.url : selected);
+  }
+
+  static Uri primary(BookChapter row) =>
+      tryPrimary(row) ?? (throw const FormatException('無效的章節網址'));
   final verified = <int, BookChapter>{};
   final verifiedText = <String, String>{};
   final inspected = <Uri, PublicChapterPage>{};
@@ -165,6 +169,39 @@ class PublicBook {
   static bool owns(Book book) =>
       book.origin == '$_prefix${book.bookKind.name}' &&
       book.bookUrl.startsWith('${book.origin}/');
+
+  /// Static sources keep normal book URLs and participate in native updates.
+  /// Only their image transport and verification are shared with AI shelf books.
+  static bool usesPublicImages(Book book) =>
+      owns(book) || isStaticOrigin(book.origin);
+  static bool isStaticOrigin(String origin) => isStaticSourceUrl(origin);
+
+  Future<String> verifiedImages(
+    BookChapter row,
+    PublicChapterPage page,
+    int group, {
+    required bool captions,
+    required bool persist,
+    bool force = false,
+  }) async {
+    var urls = page.images(group: group);
+    if (urls.length < 2) throw const FormatException('漫畫圖片不足');
+    if (captions || page.requiresPageOrder(group)) {
+      final hint = page.imageHints[group].singleOrNull;
+      if (!captions || hint == null) throw const FormatException('無法核對頁序');
+      final order = [
+        for (var i = 1; i <= urls.length; i++) hint.indexOf(i) + 1,
+      ];
+      if (!page.confirmsOrder(group, order)) throw const FormatException();
+      urls = [for (final i in order) urls[i - 1]];
+    }
+    final checked = row.copyWith();
+    await _verifyImages(checked, urls, explicitPageCount: true, previous: row);
+    row.variable = checked.variable;
+    if (persist && !force) await rememberImages(row);
+    return images(row).join('\n');
+  }
+
   static Book create(String title, String author, bool comic) {
     final kind = comic ? BookSourceKind.comic : BookSourceKind.novel;
     final origin = '$_prefix${kind.name}';

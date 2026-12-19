@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:night_reader/core/exception/app_exception.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/static_source.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
@@ -44,6 +45,14 @@ class WebBook {
     bool Function(int size)? shouldBreak,
     CancelToken? cancelToken,
   }) async {
+    if (StaticSource.handles(source)) {
+      if ((page ?? 1) != 1) return [];
+      return StaticSource.run(
+        source,
+        cancelToken,
+        (site) => site.search(key, filter: filter, shouldBreak: shouldBreak),
+      );
+    }
     final searchUrl = source.searchUrl;
     if (searchUrl == null || searchUrl.isEmpty) {
       throw SourceException('搜尋 URL 不能為空', sourceUrl: source.bookSourceUrl);
@@ -83,6 +92,7 @@ class WebBook {
     int? page = 1,
     CancelToken? cancelToken,
   }) async {
+    if (StaticSource.handles(source)) return [];
     final ruleData = RuleData();
     final analyzeUrl = AnalyzeUrl(
       url,
@@ -119,6 +129,10 @@ class WebBook {
     Book book, {
     CancelToken? cancelToken,
   }) async {
+    if (StaticSource.handles(source)) {
+      await StaticSource.run(source, cancelToken, (site) => site.detail(book));
+      return book;
+    }
     if (PublicBook.owns(book)) return book;
     if (book.infoHtml != null && book.infoHtml!.isNotEmpty) {
       final parsed = await BookInfoParser.parse(
@@ -166,6 +180,13 @@ class WebBook {
     CancelToken? cancelToken,
     bool requireComplete = false,
   }) async {
+    if (StaticSource.handles(source)) {
+      return StaticSource.run(
+        source,
+        cancelToken,
+        (site) => site.chapters(book, limit: chapterLimit),
+      );
+    }
     if (PublicBook.owns(book)) return PublicBook.refresh(book, cancelToken);
     final effectivePageConcurrency = pageConcurrency ?? _pageConcurrency;
     final rule = AnalyzeRule(source: source, ruleData: book);

@@ -388,6 +388,8 @@ class PublicChapterPage {
     return numbers.singleOrNull == volume;
   }
 
+  bool get incomplete => _incomplete;
+
   bool get _incomplete =>
       doc.querySelector(
             '.next-page,.prev-page,.pagination .next,.pagination .prev',
@@ -419,6 +421,8 @@ class PublicChapterPage {
     // A probe and the full plan can bind different adjacent links.
     _cachedText = null;
     _cachedImages = null;
+    textContainers.clear();
+    imageContainers.clear();
     imageOrder.clear();
     imageHints.clear();
   }
@@ -431,6 +435,15 @@ class PublicChapterPage {
   /// Group content by its actual DOM parent, independent of domain, CSS names
   /// or URL paths. Keep the opaque group IDs local to this document.
   List<String>? _cachedText;
+  final textContainers = <String>[];
+  final imageContainers = <String>[];
+  static String _container(Element element) {
+    final cls = element.classes
+        .where(RegExp(r'^[a-zA-Z_][\w-]{0,39}$').hasMatch)
+        .firstOrNull;
+    return '${element.localName}${cls == null ? '' : '.$cls'}';
+  }
+
   List<String> get textBlocks => _cachedText ??= _textBlocks();
   List<String> _textBlocks() {
     if (_incomplete) return [];
@@ -476,7 +489,7 @@ class PublicChapterPage {
         }
       }
     }
-    final blocks = <String>[];
+    final blocks = <(String, String)>[];
     for (final group in groups.entries) {
       final text = group.value.join('\n').trim();
       if (text.length < 100 ||
@@ -486,9 +499,11 @@ class PublicChapterPage {
           RegExp(r'[\uE000-\uF8FF]|<\s*img|\uFFFD').hasMatch(text)) {
         continue;
       }
-      blocks.add(text);
+      blocks.add((text, _container(group.key)));
     }
-    return blocks..sort((a, b) => b.length.compareTo(a.length));
+    blocks.sort((a, b) => b.$1.length.compareTo(a.$1.length));
+    textContainers.addAll(blocks.map((b) => b.$2));
+    return blocks.map((b) => b.$1).toList();
   }
 
   String text({int block = 0}) {
@@ -525,7 +540,7 @@ class PublicChapterPage {
         (groups[forum ? _thread.bodies.first : parent] ??= []).add(img);
       }
     }
-    final valid = <(List<Uri>, String, List<List<int>>)>[];
+    final valid = <(List<Uri>, String, List<List<int>>, String)>[];
     final counters = doc
         .querySelectorAll('p,span')
         .map(
@@ -533,7 +548,8 @@ class PublicChapterPage {
         )
         .whereType<String>()
         .toSet();
-    for (final group in groups.values) {
+    for (final entry in groups.entries) {
+      final group = entry.value;
       if (group.length > 180) continue;
       try {
         final links = <(int?, Uri)>[];
@@ -600,22 +616,41 @@ class PublicChapterPage {
                   .map((m) => m[0]!.length <= 3 ? int.parse(m[0]!) : -1)
                   .toList(),
           ];
-          for (var i = 0; i < numbers.first.length; i++) {
-            if (numbers.any((n) => n.length <= i)) continue;
+          var incompleteNumbers = false;
+          for (var i = 0; i < 4; i++) {
+            final values = {
+              for (final n in numbers)
+                if (n.length > i) n[i],
+            };
+            if (values.isEmpty) break;
+            if (numbers.any((n) => n.length <= i)) {
+              incompleteNumbers = true;
+              continue;
+            }
             final column = [for (final n in numbers) n[i]];
-            if (column.toSet().length == urls.length &&
+            if (values.length == urls.length &&
                 column.every((n) => n >= 1 && n <= urls.length)) {
               hints.add(column);
+            } else if (values.length > 1) {
+              incompleteNumbers = true;
             }
           }
+          // A partial sequence must not silently fall back to document order.
+          if (incompleteNumbers && hints.isEmpty) continue;
         }
-        valid.add((urls, numbered ? 'page_number' : 'document', hints));
+        valid.add((
+          urls,
+          numbered ? 'page_number' : 'document',
+          hints,
+          _container(entry.key),
+        ));
       } on FormatException {
         continue;
       }
     }
     valid.sort((a, b) => b.$1.length.compareTo(a.$1.length));
     imageOrder.addAll(valid.map((g) => g.$2));
+    imageContainers.addAll(valid.map((g) => g.$4));
     imageHints.addAll(valid.map((g) => g.$3));
     return valid.map((g) => g.$1).toList();
   }
