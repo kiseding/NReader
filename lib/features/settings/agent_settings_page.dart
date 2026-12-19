@@ -360,10 +360,9 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                 GroupedSwitchRow(
                   leading: const GroupedIconTile(
                     Icons.visibility_outlined,
-                    tint: AppTint.ochre,
+                    tint: AppTint.azurite,
                   ),
                   title: '显示思考与执行过程',
-                  subtitle: '开启后展示思考内容、搜索站点与每步详情；关闭时仅显示简洁状态',
                   value: _showProcessDetails,
                   onChanged: (v) => setState(() => _showProcessDetails = v),
                 ),
