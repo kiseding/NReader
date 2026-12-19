@@ -63,6 +63,23 @@ void main() {
     return s;
   }
 
+  test('模型整理工具回傳的目錄可等 150 秒，普通對話沿用預設逾時', () async {
+    final waits = <Duration?>[];
+    final model = services((r) {
+      waits.add(r.receiveTimeout);
+      return completion({'content': 'ok'});
+    });
+    for (final role in ['user', 'tool']) {
+      await model.complete(
+        [
+          {'role': role, 'content': '目錄'},
+        ],
+        [],
+        CancelToken(),
+      );
+    }
+    expect(waits, [null, const Duration(seconds: 150)]);
+  });
   test('金鑰留在安全儲存區，舊設定不會啟用模型或同步', () async {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({'ai_repair.service': 'old'});

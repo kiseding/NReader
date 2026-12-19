@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:xml/xml.dart';
 
+import '../chinese/chinese_utils.dart';
 import '../source/public_pages.dart';
 
 class AgentFailure implements Exception {
@@ -111,6 +112,7 @@ class AgentServices {
     String key = '',
     required String service,
     bool rss = false,
+    Duration? receiveTimeout,
   }) async {
     if (token.isCancelled) throw token.cancelError!;
     try {
@@ -120,6 +122,7 @@ class AgentServices {
         cancelToken: token,
         options: Options(
           responseType: ResponseType.stream,
+          receiveTimeout: receiveTimeout,
           receiveDataWhenStatusError: false,
           method: body == null ? 'GET' : 'POST',
           followRedirects: false,
@@ -181,6 +184,9 @@ class AgentServices {
     } on DioException catch (e) {
       if (token.isCancelled) rethrow;
       final status = e.response?.statusCode;
+      if (e.type == DioExceptionType.receiveTimeout) {
+        throw AgentFailure('$service回應逾時，請稍後重試。', transient: true);
+      }
       throw AgentFailure(
         status == null
             ? '$service連線失敗，請檢查網路與網址。'
@@ -203,6 +209,10 @@ class AgentServices {
       token,
       service: '模型服務',
       key: config.key,
+      // Non-streaming models may take over a minute to plan hundreds of links.
+      receiveTimeout: messages.lastOrNull?['role'] == 'tool'
+          ? const Duration(seconds: 150)
+          : null,
       body: {
         'model': config.model,
         'messages': messages,
@@ -217,6 +227,33 @@ class AgentServices {
     throw const AgentFailure('模型未回傳有效的對話結果。');
   }
 
+  static final _cjk = RegExp(r'[\u3400-\u9fff]');
+
+  /// Bing RSS reduces some multi-part Chinese queries to the first character.
+  /// Keep one leading name phrase; when the known title prefixes a compact
+  /// query, collapse it to title plus kind.
+  static String bingQuery(String query, {String title = '', bool? comic}) {
+    const brackets = r'[\s《》「」『』“”"]+';
+    final kind = comic == null
+        ? ''
+        : comic
+        ? '漫画'
+        : '小说';
+    final text = ChineseUtils.t2s(query.trim());
+    if (!_cjk.hasMatch(text)) return text;
+    final name = ChineseUtils.t2s(title.trim())
+        .replaceAll(RegExp(brackets), '');
+    if (_cjk.hasMatch(name) && name.runes.length >= 2) {
+      final compact = text.replaceAll(RegExp(brackets), '');
+      if (compact.startsWith(name)) return '$name$kind';
+    }
+    final first = text
+        .split(RegExp(r'\s+'))
+        .first
+        .replaceAll(RegExp(r'^[《「『“"（(]+|[》」』”"）)]+$'), '');
+    return first.runes.length >= 2 ? first : text;
+  }
+
   Future<List<Uri>> search(String query, CancelToken token) async {
     final Map data;
     switch (config.engine) {
@@ -224,7 +261,10 @@ class AgentServices {
         throw const AgentFailure('尚未開啟跨站搜尋。請在「AI 服務」設定搜尋引擎，或啟用書源。');
       case SearchEngine.bing:
         data = await _request(
-          Uri.https('www.bing.com', '/search', {'q': query, 'format': 'rss'}),
+          Uri.https('www.bing.com', '/search', {
+            'q': bingQuery(query),
+            'format': 'rss',
+          }),
           token,
           service: 'Bing 搜尋',
           rss: true,

@@ -81,8 +81,10 @@ class ChatCatalog {
     this.index,
     this.local,
     this.shelfCopy,
+    this.checkedAgainst,
     this.verifiedText = const {},
   });
+  final List<BookChapter>? checkedAgainst;
   final Map<String, String> verifiedText;
   final ({Book info, List<BookChapter> toc})? shelfCopy;
   final String source;

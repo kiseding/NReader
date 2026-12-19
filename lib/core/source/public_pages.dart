@@ -135,7 +135,8 @@ class PublicPages {
         responseType: ResponseType.stream,
         receiveTimeout: image ? const Duration(seconds: 15) : null,
         followRedirects: false,
-        validateStatus: (s) => s == 200 || robots && s == 404,
+        validateStatus: (s) =>
+            s == 200 || robots && s != null && s >= 400 && s < 500 && s != 429,
       ),
     );
     final bytes = BytesBuilder(copy: false);
@@ -150,7 +151,11 @@ class PublicPages {
       }
       bytes.add(chunk);
     }
-    return response.statusCode == 404 ? Uint8List(0) : bytes.takeBytes();
+    // RFC 9309 §2.3.1.3 permits access for unavailable robots.txt. Respect
+    // rate limiting (429) and keep the normal 200 requirement for content.
+    return robots && response.statusCode! >= 400
+        ? Uint8List(0)
+        : bytes.takeBytes();
   }
 
   Future<String> read(Uri uri) async =>

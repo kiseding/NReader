@@ -187,11 +187,19 @@ class AiShelf {
       }
       final previous = await provider.chapterDao.getByBook(book.bookUrl);
       if (web && checkedAgainst != null) {
-        final sources = {
-          for (final r in checkedAgainst) r.url: PublicBook.primary(r),
-        };
-        if (previous.length != sources.length ||
-            previous.any((r) => sources[r.url] != PublicBook.primary(r))) {
+        // A concurrent lookup can correct numbers or cache new images without
+        // changing the primary URL. Never overwrite that newer directory.
+        final snapshot = {for (final r in checkedAgainst) r.url: r};
+        if (previous.length != snapshot.length ||
+            previous.any((r) {
+              final before = snapshot[r.url];
+              return before == null ||
+                  before.variable != r.variable ||
+                  before.baseUrl != r.baseUrl ||
+                  before.title != r.title ||
+                  before.isVip != r.isVip ||
+                  before.isPay != r.isPay;
+            })) {
           throw const FormatException();
         }
       }

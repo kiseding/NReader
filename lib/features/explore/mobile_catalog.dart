@@ -170,9 +170,7 @@ class MobileCatalog {
           previous: old,
           chapter: reply.chapter,
           count: reply.count,
-          minimum: (query.minimumLatest ?? 0) > latest
-              ? query.minimumLatest
-              : latest,
+          minimum: query.minimumLatest,
           updating: updating,
           allowPartial: allowPartial,
           onVerifiedText: onVerifiedText,
@@ -194,6 +192,7 @@ class MobileCatalog {
         return ChatCatalog(
           book.originName,
           entries,
+          checkedAgainst: old,
           verifiedText: Map.unmodifiable(reader.verifiedText),
           shelfCopy: (info: book, toc: toc),
         );
@@ -358,9 +357,6 @@ class MobileCatalog {
 
   Future<BookUpdateCheckResult> check(Book book, CancelToken token) async {
     final previous = await shelf.provider.chapterDao.getByBook(book.bookUrl);
-    final latest = previous
-        .map((r) => PublicBook.number(r) ?? 0)
-        .fold(0, (a, b) => a > b ? a : b);
     final reply = ChatReply(
       '',
       [
@@ -383,8 +379,11 @@ class MobileCatalog {
       token: token,
       checkedAgainst: previous,
     );
-    final count = copy.toc
-        .where((r) => (PublicBook.number(r) ?? 0) > latest)
+    // A corrected number on an existing URL is not a new chapter.
+    final known = previous.map((r) => r.url).toSet();
+    final count = copy.toc.reversed
+        .takeWhile((r) => !known.contains(r.url))
+        .where((r) => PublicBook.number(r) != null)
         .length;
     return BookUpdateCheckResult(
       bookUrl: saved.bookUrl,

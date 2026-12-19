@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/features/explore/mobile_catalog.dart';
 
@@ -6,6 +7,33 @@ void main() {
   test('Bing 中文查詢只連寫書名與類別', () {
     expect(MobileCatalog.bingBookQuery(' 道诡异仙 ', comic: false), '道诡异仙小说');
     expect(MobileCatalog.bingBookQuery('一人之下', comic: true), '一人之下漫画');
+  });
+  test('Bing 搜尋把冗長中文查詢縮成作品名與類別', () {
+    expect(
+      AgentServices.bingQuery(
+        '一拳超人 漫画 免费在线阅读 章节目录',
+        title: '一拳超人',
+        comic: true,
+      ),
+      '一拳超人漫画',
+    );
+    expect(
+      AgentServices.bingQuery(
+        '《一拳超人》 漫畫 章節列表 第1話 第291話',
+        title: '一拳超人',
+        comic: true,
+      ),
+      '一拳超人漫画',
+    );
+    expect(AgentServices.bingQuery('一拳超人 漫画 章节列表', comic: true), '一拳超人');
+    expect(
+      AgentServices.bingQuery(
+        'One Punch Man manga',
+        title: 'One Punch Man',
+        comic: true,
+      ),
+      'One Punch Man manga',
+    );
   });
   final novel = Uri.https('stories.example', '/book/30');
   final comic = Uri.https('pictures.example', '/comic/30');

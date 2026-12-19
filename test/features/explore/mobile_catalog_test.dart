@@ -12,6 +12,8 @@ import 'package:night_reader/core/database/dao/book_group_dao.dart';
 import 'package:night_reader/core/database/dao/chapter_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/engine/web_book/complete_content_fetcher.dart';
+import 'package:night_reader/core/models/book/book_base.dart';
+import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
@@ -33,6 +35,7 @@ class _Model extends AgentServices {
   final List<(String, Map)> script;
   final messagesSeen = <String>[];
   final searches = <String>[];
+  final toolLists = <List<String>>[];
   @override
   Future<List<Uri>> search(String query, CancelToken token) async {
     searches.add(query);
@@ -46,6 +49,10 @@ class _Model extends AgentServices {
     CancelToken token,
   ) async {
     messagesSeen.add(jsonEncode(messages));
+    toolLists.add([
+      for (final tool in tools) (tool['function'] as Map)['name'] as String,
+    ]);
+    if (script.isEmpty) return {'content': ''};
     final (name, args) = script.removeAt(0);
     return {
       'tool_calls': [
@@ -74,6 +81,39 @@ class _FlakyModel extends _Model {
     }
     return super.complete(messages, tools, token);
   }
+}
+
+class _OfflineSearch extends _Model {
+  _OfflineSearch(super.candidates, super.script);
+  @override
+  Future<List<Uri>> search(String query, CancelToken token) async {
+    throw const AgentFailure('搜尋暫時無法使用');
+  }
+}
+
+class _StatusNetwork implements HttpClientAdapter {
+  _StatusNetwork(this.status);
+  final int status;
+  final paths = <String>[];
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? stream,
+    Future<void>? cancel,
+  ) async {
+    paths.add(options.uri.toString());
+    final robots = options.uri.path == '/robots.txt';
+    return ResponseBody.fromString(
+      robots ? '' : '<html>公開頁面</html>',
+      robots ? status : 200,
+      headers: {
+        Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _Pages extends PublicPages {
@@ -120,6 +160,57 @@ void main() {
         () => PublicChapterPage(thread, page).images(),
         throwsFormatException,
       );
+    }
+  });
+  test('隱藏的登入彈窗不視為付費牆，可見的密碼欄仍拒絕整頁', () {
+    final uri = Uri.parse('https://work.example/chapter/1');
+    const html =
+        '<div style="display: none"><form><input type="password"></form><img src="/login.jpg"></div>'
+        '<h1>星河 第1话</h1><main>'
+        '<img data-original="/1.jpg" src="/blank.gif">'
+        '<img data-original="/2.jpg" src="/blank.gif"></main>';
+    expect(PublicChapterPage(uri, html).images().map((u) => u.path), [
+      '/1.jpg',
+      '/2.jpg',
+    ]);
+    for (final marker in [
+      'hidden',
+      'aria-hidden="true"',
+      'style="visibility: hidden !important;"',
+    ]) {
+      final page = PublicChapterPage(
+        uri,
+        html.replaceFirst('style="display: none"', marker),
+      );
+      expect(page.imageGroups, hasLength(1));
+      expect(page.doc.querySelector('input'), isNull);
+    }
+    for (final visible in [
+      html.replaceFirst('style="display: none"', ''),
+      html.replaceFirst('display: none', '--display: none'),
+      '<aside class="paywall"></aside>$html',
+      '<aside hidden data-paywall></aside>$html',
+    ]) {
+      expect(() => PublicChapterPage(uri, visible), throwsFormatException);
+    }
+  });
+  test('robots.txt 不可用時可讀公開頁面，限流與伺服器錯誤仍停止抓取', () async {
+    final uri = Uri.parse('https://images.example/chapter/1');
+    final network = _StatusNetwork(403);
+    final pages = PublicPages(
+      CancelToken(),
+      client: Dio()..httpClientAdapter = network,
+    );
+    expect(await pages.read(uri), contains('公開頁面'));
+    expect(network.paths.first, 'https://images.example/robots.txt');
+    for (final status in [429, 500]) {
+      final failed = _StatusNetwork(status);
+      final denied = PublicPages(
+        CancelToken(),
+        client: Dio()..httpClientAdapter = failed,
+      );
+      await expectLater(denied.read(uri), throwsA(isA<DioException>()));
+      expect(failed.paths, ['https://images.example/robots.txt']);
     }
   });
   test('一般頁只接受連續頁碼，拒絕限制、缺頁、私網和禁止抓取的路徑', () {
@@ -229,6 +320,68 @@ Disallow: /users/*/private''';
         count: 1,
       ),
     );
+    test('工具清單固定可見，尚未編排就送入時回覆清楚狀態', () async {
+      const base = 'https://tools.example';
+      final model = _Model(
+        [Uri.parse('$base/book')],
+        [
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 1,
+              'ranges': [
+                [1, 1, 3],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      final body = '完整正文' * 60;
+      html = {
+        '$base/book': '<h1>星河</h1><main><a href="/3">第三回</a></main>',
+        '$base/3': '<h1>第三回</h1><article><p>$body</p></article>',
+      };
+      final found = await MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      ).lookup(query('novel'), CancelToken());
+      expect(found!.shelfCopy!.toc.single.title, '第三回');
+      const all = [
+        'inspect_pages',
+        'browse_links',
+        'arrange_chapters',
+        'send_to_reader',
+        'reject_selection',
+        'search_web',
+      ];
+      expect(model.toolLists, isNotEmpty);
+      expect(
+        model.toolLists.every((names) => names.toSet().containsAll(all)),
+        isTrue,
+      );
+      expect(model.messagesSeen.join(), contains('arrange_chapters first'));
+    });
     test('工具追蹤目錄、選擇第二個段落組，驗證後存入閱讀器，模型看不到參數和正文', () async {
       const base = 'https://unfamiliar.example';
       final model = _FlakyModel(
@@ -245,6 +398,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 1,
+              'target': 1,
               'ranges': [
                 [2, 1, 2],
               ],
@@ -307,6 +461,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 0,
+              'target': 0,
               'ranges': [
                 [0, 0, 1],
               ],
@@ -316,6 +471,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 1,
+              'target': 0,
               'ranges': [
                 [0, 0, 1],
               ],
@@ -365,6 +521,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 0,
+              'target': 2,
               'ranges': [
                 [1, 2, 1],
               ],
@@ -399,6 +556,455 @@ Disallow: /users/*/private''';
       expect(found.entries.single.title, '2.姐姐2');
       expect(found.entries.single.pages, hasLength(2));
     });
+    test('試讀不可入架；半話造成章號錯位時先修正，再送出完整目錄', () async {
+      const base = 'https://issues.example';
+      final model = _Model(
+        [Uri.parse('$base/book')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 3,
+              'probe': true,
+              'ranges': [
+                [3, 3, 18],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 3,
+              'ranges': [
+                [1, 5, 17],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 3,
+              'ranges': [
+                [1, 1, 17],
+                [3, 3, 18],
+                [5, 5, 20],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      html = {
+        '$base/book':
+            '<h1>星河</h1><a href="/17">第17話</a>'
+            '<a href="/extra">第17.5話</a><a href="/18">第18話</a>'
+            '<a href="/old">舊版第18話</a><a href="/20">第20話</a>',
+        '$base/18':
+            '<h1>星河 第18話</h1><main><img src="/p1"><img src="/p2"></main>',
+      };
+      final found =
+          await MobileCatalog(
+            shelf,
+            services: model,
+            openPages: (t) => _Pages(t, html, calls),
+          ).lookup(
+            CatalogQuery(
+              const ChatReply(
+                '',
+                [(title: '星河', author: '', kind: 'comic')],
+                catalog: true,
+                chapter: 18,
+              ),
+            ),
+            CancelToken(),
+          );
+      expect(
+        model.messagesSeen.last,
+        contains('target does not match assigned chapter'),
+      );
+      expect(model.messagesSeen.last, contains('probe only'));
+      expect(calls, isNot(contains('$base/extra')));
+      expect(found!.entries.single.title, '第18話');
+      expect(found.shelfCopy!.toc.map(PublicBook.number), [17, 18, 20]);
+      expect(found.entries.single.pages.map((p) => p.path), ['/p1', '/p2']);
+    });
+    test('同目錄修正錯號保留半話、舊版、圖片與閱讀位置，局部目錄不可改號', () async {
+      const base = 'https://issues.example';
+      final index = Uri.parse('$base/book');
+      final book = PublicBook.create('星河', '', true);
+      final page = _Pages(null, html, calls);
+      addTearDown(page.close);
+      final reader = PublicBook(page);
+      BookChapter issue(String path, int n) =>
+          BookChapter(url: '$base/$path', title: '第$path話', baseUrl: '$index')
+            ..putVariable('public.order', '$n');
+      html['$index'] = '<h1>星河</h1>';
+      for (final key in ['17.5', '18', '20', 'old']) {
+        html['$base/$key'] =
+            '<h1>星河 第$key話</h1><main><img src="/$key-a"><img src="/$key-b"></main>';
+      }
+      reader.chosenDirectories[index] = [
+        issue('17', 17),
+        issue('17.5', 18),
+        issue('18', 19),
+        issue('old', 20),
+        issue('20', 21),
+      ];
+      final original = await reader.collect(book, [index], chapter: 18);
+      final saved = await shelf.save(book, original);
+      await shelf.provider.bookDao.upsert(
+        saved
+          ..chapterIndex = 1
+          ..durChapterTime = 42
+          ..charOffset = 1,
+      );
+      final previous = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+      reader.chosenDirectories[index] = [issue('17', 17), issue('18', 18)];
+      await expectLater(
+        reader.collect(book, [index], previous: previous, chapter: 18),
+        throwsFormatException,
+      );
+      reader.chosenDirectories[index] = [
+        issue('16', 16),
+        issue('17', 17),
+        issue('18', 18),
+        issue('20', 20),
+      ];
+      final corrected = await reader.collect(
+        book,
+        [index],
+        previous: previous,
+        chapter: 18,
+      );
+      expect(previous.map(PublicBook.number), [17, 18, 19, 20, 21]);
+      expect(corrected.map(PublicBook.number), [16, 17, null, 18, null, 20]);
+      expect(corrected.skip(1).map((r) => r.url), previous.map((r) => r.url));
+      expect(PublicBook.sameVerifiedImages(previous[1], corrected[2]), isTrue);
+      expect(PublicBook.images(corrected[3]).first.path, '/18-a');
+      final updated = await shelf.save(
+        book,
+        corrected,
+        checkedAgainst: previous,
+      );
+      expect(updated.chapterIndex, 2);
+      expect(updated.charOffset, 1);
+      expect(updated.durChapterTitle, '第17.5話');
+      expect(
+        await PublicBook.content(updated, corrected[4], null, client: page),
+        contains('/old-a'),
+      );
+      final stored = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+      // A later refresh owns a new session, with no earlier query's latest
+      // number or manually selected directory.
+      final refreshed = await PublicBook(page)
+          .collect(updated, [index], previous: stored, updating: true);
+      expect(refreshed.map(PublicBook.number), [16, 17, null, 18, null, 20]);
+      expect(refreshed.map((r) => r.url), stored.map((r) => r.url));
+      await shelf.save(updated, refreshed, checkedAgainst: stored);
+      await expectLater(
+        shelf.save(updated, stored, checkedAgainst: stored),
+        throwsFormatException,
+      );
+      final latest = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+      expect(
+        PublicBook.sameVerifiedImages(refreshed.last, latest.last),
+        isTrue,
+      );
+    });
+    test('換源後按目前網址重編章號，原網址仍用於圖片快取和進度', () async {
+      const base = 'https://new.example';
+      final index = Uri.parse('$base/book');
+      final book = PublicBook.create('星河', '', true)
+        ..putVariable('public.mapped', '1');
+      final page = _Pages(null, html, calls);
+      addTearDown(page.close);
+      final reader = PublicBook(page);
+      BookChapter chapter(int n) =>
+          BookChapter(url: '$base/$n', title: '第$n話', baseUrl: '$index')
+            ..putVariable('public.order', '$n');
+      html['$index'] = '<h1>星河</h1>';
+      html['$base/2'] =
+          '<h1>星河 第2話</h1><article><img src="/a"><img src="/b"></article>';
+      final previous = [
+        chapter(1),
+        chapter(2).copyWith(url: 'https://old.example/2')
+          ..putVariable('public.primary', '$base/2')
+          ..putVariable('public.order', '3'),
+      ];
+      reader.chosenDirectories[index] = [chapter(1), chapter(2)];
+      final toc = await reader.collect(
+        book,
+        [index],
+        previous: previous,
+        chapter: 2,
+      );
+      expect(toc.map(PublicBook.number), [1, 2]);
+      expect(toc.last.url, previous.last.url);
+      expect(PublicBook.primary(toc.last), Uri.parse('$base/2'));
+      expect(PublicBook.images(toc.last).map((u) => u.path), ['/a', '/b']);
+      final persisted = await shelf.save(book, toc);
+      expect(await shelf.chapterIndex(persisted, previous.last.url), 1);
+    });
+    test('反序目錄檢查更新可校正末章號，只有原末章後的新網址計入新增', () async {
+      const base = 'https://updates.example';
+      final index = Uri.parse('$base/book');
+      final book = PublicBook.create('星河', '', true)
+        ..readConfig = ReadConfig(reverseToc: true);
+      final page = _Pages(null, html, calls);
+      addTearDown(page.close);
+      final reader = PublicBook(page);
+      final paths = ['1', '1.5', '2', '3'];
+      html['$index'] =
+          '<h1>星河</h1>${paths.map((p) => '<a href="/$p">第$p話</a>').join()}';
+      for (final p in paths) {
+        html['$base/$p'] =
+            '<h1>星河 第$p話</h1><main><img src="/$p-a"><img src="/$p-b"></main>';
+      }
+      reader.chosenDirectories[index] = [
+        for (final (i, p) in paths.indexed)
+          BookChapter(url: '$base/$p', baseUrl: '$index', title: '第$p話')
+            ..putVariable('public.order', '${i + 1}'),
+      ];
+      final saved = await shelf.save(book, await reader.collect(book, [index]));
+      final model = _OfflineSearch([], [
+        for (final end in [4, 5]) ...[
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': end,
+              'ranges': [
+                [1, 1, 1],
+                [3, end, 2],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      ]);
+      addTearDown(model.close);
+      final catalog = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      expect((await catalog.check(saved, CancelToken())).newChapterCount, 0);
+      final initial = jsonDecode(model.messagesSeen.first) as List;
+      expect(jsonDecode(initial.last['content'])['inspect_first'], 0);
+      final chapters = shelf.provider.chapterDao;
+      final rows = await chapters.getByBook(saved.bookUrl);
+      expect(rows.map(PublicBook.number), [3, 2, null, 1]);
+      expect(rows.map((r) => r.url), paths.reversed.map((p) => '$base/$p'));
+      html['$index'] = '${html['$index']}<a href="/4">第4話</a>';
+      html['$base/4'] =
+          '<h1>星河 第4話</h1><main><img src="/4-a"><img src="/4-b"></main>';
+      expect((await catalog.check(saved, CancelToken())).newChapterCount, 1);
+      expect((await chapters.getByBook(saved.bookUrl)).map(PublicBook.number), [
+        4,
+        3,
+        2,
+        null,
+        1,
+      ]);
+    });
+    test('長目錄核對末章章號，試讀與重新編排各自核對下一章連結', () async {
+      const base = 'https://sequence.example';
+      final model = _Model(
+        [Uri.parse('$base/book')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'probe': true,
+              'target': 1,
+              'ranges': [
+                [1, 1, 1],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 1,
+              'last_number': 52,
+              'ranges': [
+                [1, 51, 1],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 1,
+              'last_number': 52,
+              'ranges': [
+                [1, 50, 1],
+                [51, 51, 52],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      html['$base/book'] =
+          '<h1>星河</h1>${[for (var i = 1; i <= 52; i++)
+            if (i != 51) '<a href="/c$i">第$i話</a>'].join()}'
+          '<a href="/extra">第52.5話</a><h2>舊版</h2>'
+          '<a href="/v54">54</a><a href="/v53">53</a>';
+      html['$base/c1'] = '<h1>星河 第1話</h1><main><img src="/a"><img src="/b"></main><a rel="next" href="/c2">繼續</a>';
+      final found =
+          await MobileCatalog(
+            shelf,
+            services: model,
+            openPages: (t) => _Pages(t, html, calls),
+          ).lookup(
+            CatalogQuery(
+              const ChatReply(
+                '',
+                [(title: '星河', author: '', kind: 'comic')],
+                catalog: true,
+                chapter: 1,
+              ),
+            ),
+            CancelToken(),
+          );
+      expect(model.messagesSeen.last, contains('confirm last_number'));
+      final inspected = jsonDecode(model.messagesSeen[1]) as List;
+      expect(jsonDecode(inspected.last['content']).single['numeric_runs'], [
+        [1, 50, 1],
+        [54, 53, 53],
+      ]);
+      expect(model.messagesSeen.last, contains('no readable content groups'));
+      expect(found!.shelfCopy!.toc, hasLength(51));
+      expect(PublicBook.number(found.shelfCopy!.toc.last), 52);
+    });
+    test('模型按圖注頁碼選取圖片順序，錯序、重複與缺頁均不可送入閱讀器', () async {
+      const base = 'https://art.example';
+      final model = _Model(
+        [Uri.parse('$base/issue')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 0,
+              'ranges': [
+                [0, 0, 3],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+          for (final order in [
+            [1, 2, 3],
+            [2, 2, 1],
+            [2, 3],
+            [2, 3, 1],
+          ])
+            (
+              'send_to_reader',
+              {
+                'choices': [0],
+                'page_order': order,
+              },
+            ),
+        ],
+      );
+      addTearDown(model.close);
+      html['$base/issue'] =
+          '<h1>星河 第3話</h1><article>${[3, 1, 2].map((n) => '<img alt="第三話 Page $n secret" src="/$n">').join()}</article>';
+      final catalog = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      final found = (await catalog.lookup(query('comic'), CancelToken()))!;
+      expect(model.messagesSeen.last, contains('caption_numbers'));
+      expect(model.messagesSeen.last, contains('page_order required'));
+      expect(model.messagesSeen.last, isNot(contains('secret')));
+      expect(
+        'invalid page_order'.allMatches(model.messagesSeen.last),
+        hasLength(3),
+      );
+      expect(found.entries.single.pages.map((u) => u.path), ['/1', '/2', '/3']);
+      final copy = found.shelfCopy!;
+      final saved = await shelf.save(copy.info, copy.toc);
+      final row = (await shelf.provider.chapterDao.getByBook(saved.bookUrl))
+          .single;
+      html['$base/issue'] = html['$base/issue']!.replaceAll('">', '?new">');
+      final page = _Pages(null, html, calls);
+      addTearDown(page.close);
+      expect(
+        await PublicBook.content(saved, row, null, force: true, client: page),
+        '$base/1?new\n$base/2?new\n$base/3?new',
+      );
+      final stale = row.copyWith()..putVariable('public.hashes', '["stale"]');
+      await PublicBook.rememberImages(stale);
+      expect(
+        PublicBook.sameVerifiedImages(
+          row,
+          (await shelf.provider.chapterDao.getByBook(saved.bookUrl)).single,
+        ),
+        isTrue,
+      );
+    });
     test('模型虛構的網址無效，驗證出圖片重複時再查另一來源，閱讀器取出頁序不變', () async {
       const base = 'https://art.example';
       final model = _Model(
@@ -414,6 +1020,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 0,
+              'target': 0,
               'ranges': [
                 [0, 0, 3],
               ],
@@ -435,6 +1042,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 1,
+              'target': 0,
               'ranges': [
                 [0, 0, 3],
               ],
@@ -486,6 +1094,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 0,
+              'target': 3,
               'ranges': [
                 [2, 999, 1],
               ],
@@ -495,6 +1104,29 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 0,
+              'target': 3,
+              'ranges': [
+                [3, 2, 1],
+                [5, 5, 2.5],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 3,
+              'ranges': [
+                [3, 2, 1],
+                [5, 5, 2],
+              ],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'target': 3,
               'ranges': [
                 [3, 3, 1],
                 [3, 3, 2],
@@ -505,6 +1137,7 @@ Disallow: /users/*/private''';
             'arrange_chapters',
             {
               'page': 0,
+              'target': 3,
               'ranges': [
                 [3, 2, 1],
                 [5, 5, 4],
@@ -543,6 +1176,22 @@ Disallow: /users/*/private''';
       );
       final result = (await agent.lookup(CatalogQuery(parsed), CancelToken()))!;
       expect(model.searches, hasLength(2));
+      final history = jsonDecode(model.messagesSeen.last) as List;
+      final feedback = history
+          .where((m) => m['role'] == 'tool')
+          .map((m) => jsonDecode(m['content'] as String))
+          .whereType<Map>();
+      expect(
+        feedback.singleWhere(
+          (m) => m['status'] == 'invalid range item',
+        )['range'],
+        2,
+      );
+      final overlap = feedback.singleWhere(
+        (m) => m['status'] == 'invalid range or order',
+      );
+      expect(overlap['range'], 2);
+      expect(overlap['must_be_greater_than'], 2);
       expect(model.messagesSeen.join(), contains('星河篇'));
       expect(model.messagesSeen.join(), contains('groups'));
       expect(model.messagesSeen.last, isNot(contains(body)));
@@ -861,6 +1510,56 @@ Disallow: /users/*/private''';
           '<h1>第三回</h1><article>${'正文' * 60}</article>';
       final found = await catalog.lookup(query('novel'), CancelToken());
       expect(found!.entries.single.url!.host, 'second.example');
+    });
+    test('模型已核對的末章被鎖定時，不能用另一頁的前一章代替最新章', () async {
+      const base = 'https://latest.example';
+      final model = _Model(
+        [Uri.parse('$base/book'), Uri.parse('$base/old')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0, 1],
+            },
+          ),
+          for (final id in [0, 1])
+            (
+              'arrange_chapters',
+              {
+                'page': id,
+                'target': 1,
+                'ranges': [
+                  [1, 1, 4 - id],
+                ],
+              },
+            ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      html = {
+        '$base/book': '<h1>星河</h1><a class="vip" href="/4">第4章</a>',
+        '$base/old': '<h1>星河</h1><a href="/3">第3章</a>',
+        '$base/3': '<h1>星河 第3章</h1><article>${'舊文' * 60}</article>',
+      };
+      final request = query('novel');
+      final catalog = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      await expectLater(
+        catalog.lookup(request, CancelToken()),
+        throwsFormatException,
+      );
+      expect(request.minimumLatest, 4);
+      expect(model.messagesSeen.last, contains('unreadable'));
+      expect(calls, isNot(contains('$base/4')));
     });
     test('較新的目錄有收費章，第二次搜尋不能用較舊章節冒充最新', () async {
       final fromTool = Uri.parse('https://tool.example/book');

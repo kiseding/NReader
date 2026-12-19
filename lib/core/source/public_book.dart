@@ -51,7 +51,13 @@ class PublicBook {
   final chosenDirectories = <Uri, List<BookChapter>>{};
   final selections = <Uri, int>{};
   static const _selection = 'public.block';
+  static const _pageOrder = 'public.pageOrder';
+  static void setPageOrder(BookChapter row, List<int> order) =>
+      row.putVariable(_pageOrder, jsonEncode(order));
   static const _order = 'public.order';
+  // Previously saved links omitted from a corrected directory remain readable
+  // in place, but may no longer answer an integer chapter request.
+  static const _unassigned = 'unassigned';
   static const _next = 'public.next';
   static const _heading = 'public.heading';
   static const _mappedKey = 'public.mapped';
@@ -64,7 +70,7 @@ class PublicBook {
 
   static void mapChapter(BookChapter row, int order, Uri? next) {
     row.putVariable(_order, '$order');
-    if (next != null) row.putVariable(_next, '$next');
+    row.putVariable(_next, next?.toString());
   }
 
   static void bindPage(PublicChapterPage doc, BookChapter row) {
@@ -110,6 +116,8 @@ class PublicBook {
       final current = await dao.getByUrl(chapter.bookUrl, chapter.url);
       if (current == null ||
           current.isVip ||
+          current.getVariable(_hashes).isNotEmpty &&
+              !sameVerifiedImages(current, chapter) ||
           primary(current) != primary(chapter)) {
         return;
       }
@@ -183,9 +191,15 @@ class PublicBook {
     Map<String, PublicChapterPage> cache,
   ) async {
     if (!first.split) {
-      return first.images(
-        group: int.tryParse(row.getVariable(_selection)) ?? 0,
-      );
+      final group = int.tryParse(row.getVariable(_selection)) ?? 0;
+      final urls = first.images(group: group);
+      final encoded = row.getVariable(_pageOrder);
+      if (encoded.isEmpty) return urls;
+      final order = jsonDecode(encoded);
+      if (order is! List || !first.confirmsOrder(group, order)) {
+        throw const FormatException('無法核對圖片順序');
+      }
+      return [for (final i in order.cast<int>()) urls[i - 1]];
     }
     final group = parts(row);
     final start = first.part;
@@ -247,6 +261,52 @@ class PublicBook {
     row.putVariable(_images, _encode(unique));
   }
 
+  /// Reconcile a fresh model selection by URL before using numbers as keys.
+  /// Require both ends and the relative order of the saved directory: a
+  /// partial result must never renumber the book or displace a cached chapter.
+  static void _alignDirectory(
+    Book book,
+    List<BookChapter> previous,
+    Uri index,
+    List<BookChapter> selected,
+  ) {
+    // A switched chapter keeps its original cache key in row.url. Match
+    // against the link actually supplied by this directory instead.
+    final byUrl = {for (final row in selected) primary(row): row};
+    final saved = previous
+        .where((r) => r.baseUrl == '$index' && r.getVariable(_order).isNotEmpty)
+        .toList();
+    if (!saved.any(
+      (r) =>
+          byUrl.containsKey(primary(r)) &&
+          number(byUrl[primary(r)]!) != number(r),
+    )) {
+      return;
+    }
+    final numbered = saved.where((r) => number(r) != null);
+    if (numbered.length < 2 ||
+        !byUrl.containsKey(primary(numbered.first)) ||
+        !byUrl.containsKey(primary(numbered.last))) {
+      throw const FormatException('重新編號需要完整目錄');
+    }
+    var last = -1;
+    for (final row
+        in book.readConfig?.reverseToc == true ? saved.reversed : saved) {
+      final fresh = byUrl[primary(row)];
+      if (fresh == null) {
+        row.putVariable(_order, _unassigned);
+        continue;
+      }
+      final n = number(fresh)!;
+      if (n <= last) {
+        throw const FormatException('目錄順序已變更');
+      }
+      last = n;
+      row.putVariable(_order, '$n');
+      row.putVariable(_next, fresh.variableMap[_next]);
+    }
+  }
+
   /// Each site supplies a directory or a numbered, self-contained post.
   /// Try the previous successful sites first. A failed refresh never removes
   /// an old chapter or points an existing cache at a new chapter number.
@@ -266,17 +326,39 @@ class PublicBook {
     final indexesFound = <Uri>{};
     verified.clear();
     verifiedText.clear();
-    final old = <int, BookChapter>{
-      for (final row in previous)
-        number(row) ?? (throw const FormatException()): row.copyWith(),
-    };
-    if (old.length != previous.length) throw const FormatException();
-    final existing = {
-      for (final entry in old.entries) entry.value.url: entry.key,
-    };
+    final urls = candidates.toSet().take(40).toList();
+    final saved = previous.map((r) => r.copyWith()).toList();
+    if (mapped(book) && urls.length == 1) {
+      final chosen = chosenDirectories[urls.single];
+      if (chosen != null) _alignDirectory(book, saved, urls.single, chosen);
+    }
+    final old = <int, BookChapter>{};
+    final retained = <String?, List<BookChapter>>{};
+    String? anchor;
+    for (final row
+        in book.readConfig?.reverseToc == true ? saved.reversed : saved) {
+      if (row.getVariable(_order) == _unassigned) {
+        (retained[anchor] ??= []).add(row);
+        continue;
+      }
+      final n = number(row);
+      if (n == null || old.containsKey(n)) throw const FormatException();
+      old[n] = row;
+      anchor = row.url;
+    }
+    final existing = <String, int?>{};
+    for (final row in saved) {
+      final n = number(row);
+      for (final key in {row.url, primary(row).toString()}) {
+        if (existing.containsKey(key) && existing[key] != n) {
+          throw const FormatException('已存的章節網址重複');
+        }
+        existing[key] = n;
+      }
+    }
     final cache = <String, PublicChapterPage>{};
     final persistedDirectories = <Uri, List<BookChapter>>{};
-    for (final row in previous) {
+    for (final row in old.values) {
       final base = Uri.tryParse(row.baseUrl);
       if (base != null &&
           PublicPages.valid(base) &&
@@ -287,7 +369,6 @@ class PublicBook {
     final groups = <(String, String, int, int), List<PublicChapterPage>>{};
     hasCurrentDirectory = false;
     // Up to ten saved indexes, two tool searches and one fallback search.
-    final urls = candidates.toSet().take(40).toList();
     // Start a bounded number of checks together. Still merge in preference
     // order, regardless of which site responded first.
     final budget = Stopwatch()..start();
@@ -386,6 +467,12 @@ class PublicBook {
     if (byNumber.isEmpty) throw const FormatException('沒有可核對的公開目錄');
     final newest = byNumber.keys.reduce((a, b) => a > b ? a : b);
     if (newest > (newestSeen ?? -1)) newestSeen = newest;
+    // The old last URL may have been assigned a different number by this
+    // complete directory. Compare in the corrected numbering, while keeping
+    // the independently observed minimum from this lookup intact.
+    if ((updating || chapter == null) && old.keys.any((n) => n > newest)) {
+      throw const FormatException('網站目錄已過期');
+    }
     if (chapter == null && (newest < newestSeen! || newest < (minimum ?? 0))) {
       throw const FormatException();
     }
@@ -476,12 +563,13 @@ class PublicBook {
       row.putVariable(_alternates, _encode(alternates.take(8)));
       merged[n] = row;
     }
-    if (updating &&
-        old.isNotEmpty &&
-        newest < old.keys.reduce((a, b) => a > b ? a : b)) {
-      throw const FormatException('網站目錄已過期');
-    }
-    final ordered = [for (final n in merged.keys.toList()..sort()) merged[n]!];
+    final ordered = [
+      ...?retained[null],
+      for (final n in merged.keys.toList()..sort()) ...[
+        merged[n]!,
+        ...?retained[merged[n]!.url],
+      ],
+    ];
     if (ordered.map((r) => r.url).toSet().length != ordered.length) {
       throw const FormatException();
     }
@@ -535,7 +623,8 @@ class PublicBook {
         if (token?.isCancelled == true) break;
         try {
           final doc = await reader.page(url);
-          if (number(row) == null || !_acceptPage(book, row, doc)) {
+          if ((number(row) == null && row.getVariable(_order) != _unassigned) ||
+              !_acceptPage(book, row, doc)) {
             continue;
           }
           if (!comic) {

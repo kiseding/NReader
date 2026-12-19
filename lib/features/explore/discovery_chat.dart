@@ -433,6 +433,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                       copy.info,
                       copy.toc,
                       token: token,
+                      checkedAgainst: catalog.checkedAgainst,
                       verifiedText: catalog.verifiedText,
                     );
                     notice = '已加入 AI 書架，點書名即可閱讀。';

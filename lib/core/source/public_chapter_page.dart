@@ -32,11 +32,21 @@ const _noise =
 /// selectors, even if the markup changed and the first post is missing.
 class PublicChapterPage {
   PublicChapterPage(this.uri, String source) : doc = html.parse(source) {
-    if (doc.querySelector(
-          'input[type=password],.paywall,.login-wall,[data-paywall],.captcha',
-        ) !=
-        null) {
+    // Check gates before stripping sidebars or footers. Discard a hidden
+    // login dialog as a whole so its links and images cannot become content.
+    if (doc.querySelector('.paywall,[data-paywall],.captcha') != null) {
       throw const FormatException();
+    }
+    final hiddenGates = <Element>{};
+    for (final gate in doc.querySelectorAll(
+      'input[type=password],.login-wall',
+    )) {
+      final hidden = _hiddenContainer(gate);
+      if (hidden == null) throw const FormatException();
+      hiddenGates.add(hidden);
+    }
+    for (final hidden in hiddenGates) {
+      hidden.remove();
     }
     for (final node in doc.querySelectorAll(_noise)) {
       node.remove();
@@ -47,6 +57,26 @@ class PublicChapterPage {
   }
   final Uri uri;
   final Document doc;
+  static final _hiddenStyle = RegExp(
+    r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)',
+    caseSensitive: false,
+  );
+
+  static Element? _hiddenContainer(Element element) {
+    for (
+      Element? e = element;
+      e != null && e.localName != 'body';
+      e = e.parent
+    ) {
+      if (e.attributes.containsKey('hidden') ||
+          e.attributes['aria-hidden'] == 'true' ||
+          _hiddenStyle.hasMatch(e.attributes['style'] ?? '')) {
+        return e;
+      }
+    }
+    return null;
+  }
+
   static final _part = RegExp(
     r'(?:[（(【\[]\s*|分段\s*|\s+)(\d{1,2})\s*[/／]\s*(\d{1,2})(?!\d)',
   );
@@ -358,7 +388,7 @@ class PublicChapterPage {
     return numbers.singleOrNull == volume;
   }
 
-  late final bool _incomplete =
+  bool get _incomplete =>
       doc.querySelector(
             '.next-page,.prev-page,.pagination .next,.pagination .prev',
           ) !=
@@ -383,7 +413,16 @@ class PublicChapterPage {
   // A rel=next can be pagination or navigation to another chapter. Only
   // resolve this ambiguity against the adjacent URL in the chosen directory.
   Uri? _nextChapter;
-  void bindNext(Uri? url) => _nextChapter = url;
+  void bindNext(Uri? url) {
+    if (_nextChapter == url) return;
+    _nextChapter = url;
+    // A probe and the full plan can bind different adjacent links.
+    _cachedText = null;
+    _cachedImages = null;
+    imageOrder.clear();
+    imageHints.clear();
+  }
+
   bool _isMappedNext(Element anchor) {
     final ref = Uri.tryParse(anchor.attributes['href'] ?? '');
     return ref != null && uri.resolveUri(ref).removeFragment() == _nextChapter;
@@ -391,7 +430,8 @@ class PublicChapterPage {
 
   /// Group content by its actual DOM parent, independent of domain, CSS names
   /// or URL paths. Keep the opaque group IDs local to this document.
-  late final List<String> textBlocks = _textBlocks();
+  List<String>? _cachedText;
+  List<String> get textBlocks => _cachedText ??= _textBlocks();
   List<String> _textBlocks() {
     if (_incomplete) return [];
     final groups = <Element, List<String>>{};
@@ -460,7 +500,10 @@ class PublicChapterPage {
 
   bool get hasExplicitPageCount => !forum;
   final imageOrder = <String>[];
-  late final List<List<Uri>> imageGroups = _imageGroups();
+  // Only expose sequences that could be page numbers, never URLs or captions.
+  final imageHints = <List<List<int>>>[];
+  List<List<Uri>>? _cachedImages;
+  List<List<Uri>> get imageGroups => _cachedImages ??= _imageGroups();
   List<List<Uri>> _imageGroups() {
     if (_incomplete) return [];
     final groups = <Element, List<Element>>{};
@@ -482,7 +525,7 @@ class PublicChapterPage {
         (groups[forum ? _thread.bodies.first : parent] ??= []).add(img);
       }
     }
-    final valid = <(List<Uri>, String)>[];
+    final valid = <(List<Uri>, String, List<List<int>>)>[];
     final counters = doc
         .querySelectorAll('p,span')
         .map(
@@ -543,13 +586,37 @@ class PublicChapterPage {
             int.parse(counters.single) != urls.length) {
           continue;
         }
-        valid.add((urls, links.first.$1 == null ? 'document' : 'page_number'));
+        final numbered = links.first.$1 != null;
+        final hints = <List<int>>[];
+        if (!numbered && !forum && urls.length > 1) {
+          final digits = RegExp(r'\d+');
+          final numbers = [
+            for (final image in group)
+              digits
+                  .allMatches(
+                    image.attributes['alt'] ?? image.attributes['title'] ?? '',
+                  )
+                  .take(4)
+                  .map((m) => m[0]!.length <= 3 ? int.parse(m[0]!) : -1)
+                  .toList(),
+          ];
+          for (var i = 0; i < numbers.first.length; i++) {
+            if (numbers.any((n) => n.length <= i)) continue;
+            final column = [for (final n in numbers) n[i]];
+            if (column.toSet().length == urls.length &&
+                column.every((n) => n >= 1 && n <= urls.length)) {
+              hints.add(column);
+            }
+          }
+        }
+        valid.add((urls, numbered ? 'page_number' : 'document', hints));
       } on FormatException {
         continue;
       }
     }
     valid.sort((a, b) => b.$1.length.compareTo(a.$1.length));
     imageOrder.addAll(valid.map((g) => g.$2));
+    imageHints.addAll(valid.map((g) => g.$3));
     return valid.map((g) => g.$1).toList();
   }
 
@@ -558,6 +625,18 @@ class PublicChapterPage {
       throw const FormatException('沒有完整圖片');
     }
     return imageGroups[group];
+  }
+
+  bool confirmsOrder(int group, List order) {
+    if (group < 0 ||
+        group >= imageGroups.length ||
+        order.length != imageGroups[group].length ||
+        order.any((i) => i is! int || i < 1 || i > order.length)) {
+      return false;
+    }
+    return imageHints[group].any(
+      (hint) => order.indexed.every((e) => hint[(e.$2 as int) - 1] == e.$1 + 1),
+    );
   }
 
   late final _thread = _originalBodies();
