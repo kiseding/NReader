@@ -64,6 +64,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
@@ -74,6 +78,13 @@ jobs:
             exit 1
           fi
           stable_tag="v${app_version}"
+          has_release_signing=false
+          if [[ -n "${ANDROID_KEYSTORE_BASE64//[[:space:]]/}" &&
+                -n "${STORE_PASSWORD//[[:space:]]/}" &&
+                -n "${KEY_ALIAS//[[:space:]]/}" &&
+                -n "${KEY_PASSWORD//[[:space:]]/}" ]]; then
+            has_release_signing=true
+          fi
 
           # 上一個發出去的版本（正式版或測試版，見 find_published_tag）之後，有沒有改到會進 APK 的檔案；哪些算、標了
           # Release-Notes: none 的提交不算，都由 tool/changelog.sh 判斷，和更新說明的檢查同一套。
@@ -223,6 +234,17 @@ jobs:
           else
             echo "::error::Unsupported release ref: $GITHUB_REF"
             exit 1
+          fi
+
+          # 尚未設定發布簽章時，main 上的版本推送改為建置臨時簽章的測試 APK，不建立 Release；
+          # 避免沒有簽章金鑰的倉庫每次推送都失敗。四項 secrets 備齊後會自動恢復正式發布。
+          if [[ "$mode" == version-push && "$has_release_signing" != "true" ]]; then
+            echo '::notice::尚未設定 Android 發布簽章，改為建置臨時簽章測試 APK，不建立 Release。'
+            mode=manual-test
+            should_build=true
+            publish=false
+            prerelease=false
+            artifact_label="manual-${GITHUB_SHA::7}"
           fi
 
           # Release 說明（ADR 0049）：正式版取 CHANGELOG.md 的「X.Y.Z」整段；測試版取上一個
