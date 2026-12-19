@@ -148,13 +148,19 @@ class PublicBook {
   Future<void> _verifyImages(
     BookChapter row,
     List<Uri> urls, {
+    required bool explicitPageCount,
     BookChapter? previous,
   }) async {
     final hashes = <String>{};
     final unique = <Uri>[];
     for (final url in urls) {
       final bytes = await pages.image(url);
-      if (hashes.add(sha256.convert(bytes).toString())) unique.add(url);
+      if (hashes.add(sha256.convert(bytes).toString())) {
+        unique.add(url);
+      } else if (explicitPageCount) {
+        // A repeated placeholder cannot stand in for a numbered page.
+        throw const FormatException('漫畫頁面重複');
+      }
     }
     final encoded = jsonEncode(hashes.toList());
     final before = previous?.getVariable(_hashes) ?? '';
@@ -307,7 +313,12 @@ class PublicBook {
               row.putVariable(_images, _encode(urls));
               row.putVariable(_hashes, old[n]!.getVariable(_hashes));
             } else {
-              await _verifyImages(row, urls, previous: old[n]);
+              await _verifyImages(
+                row,
+                urls,
+                explicitPageCount: doc.hasExplicitPageCount,
+                previous: old[n],
+              );
             }
           } else {
             if (doc.split) continue;
@@ -428,7 +439,12 @@ class PublicBook {
           final urls = await reader._orderedImages(book, row, doc, {});
           if (force && _encode(urls) == _encode(saved)) continue;
           final checked = row.copyWith();
-          await reader._verifyImages(checked, urls, previous: row);
+          await reader._verifyImages(
+            checked,
+            urls,
+            explicitPageCount: doc.hasExplicitPageCount,
+            previous: row,
+          );
           if (saved.isNotEmpty && saved.length != images(checked).length) {
             continue;
           }

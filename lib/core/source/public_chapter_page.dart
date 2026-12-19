@@ -8,6 +8,8 @@ import 'package:night_reader/core/utils/string_utils.dart';
 
 import 'public_pages.dart';
 
+part 'public_serial_page.dart';
+
 final publicRestricted = RegExp(
   r'付[费費]|[试試][读讀看]|VIP|[请請]先?登[录錄入]|登[錄录入][后後]|[购購][买買]本|[会會][员員][专專]享|解[锁鎖]本|[驗验][證证][碼码]|captcha|preview only|sign in to read|subscribe to (read|continue)',
   caseSensitive: false,
@@ -128,6 +130,8 @@ class PublicChapterPage {
   }
 
   bool isChapter(String title, String author, int n) {
+    if (_hongxiu) return _novelChapter(title, author, n);
+    if (_kk) return _comicChapter(title, n);
     if (_xkcd) {
       final image = doc.querySelector('#comic img')?.attributes['src'];
       return matches(title, author) &&
@@ -148,7 +152,19 @@ class PublicChapterPage {
     return true;
   }
 
+  bool get hasExplicitPageCount => _kk;
+
+  bool get _paginated =>
+      doc.querySelector('a[rel=next],.pagination .next,.next-page') != null;
+
+  bool _locked(Element a) =>
+      publicRestricted.hasMatch(a.text) ||
+      a.querySelector('.lock,.vip,.pay,.ui-icon-pay,[data-paid="1"]') != null ||
+      RegExp(r'vip|lock|pay', caseSensitive: false).hasMatch(a.className) ||
+      a.attributes['data-paid'] == '1';
+
   List<BookChapter> directory({required bool comic}) {
+    if (_hongxiu || _kk) return _paginated ? [] : _serialDirectory(comic);
     final chapters = <int, BookChapter>{};
     if (_xkcd) {
       if (!comic || uri.path != '/archive/') return [];
@@ -185,8 +201,7 @@ class PublicChapterPage {
         ),
       ];
     }
-    if (forum ||
-        doc.querySelector('a[rel=next],.pagination .next,.next-page') != null) {
+    if (forum || _paginated) {
       return [];
     }
     final root =
@@ -219,16 +234,11 @@ class PublicChapterPage {
         throw const FormatException();
       }
       seen[url] = n;
-      final locked =
-          publicRestricted.hasMatch(label) ||
-          a.querySelector('.lock,.vip,.pay,.ui-icon-pay') != null ||
-          RegExp(r'vip|lock|pay', caseSensitive: false).hasMatch(a.className) ||
-          a.attributes['data-paid'] == '1';
       chapters[n] = BookChapter(
         title: label,
         url: url.toString(),
         baseUrl: uri.toString(),
-        isVip: locked || chapters[n]?.isVip == true,
+        isVip: _locked(a) || chapters[n]?.isVip == true,
       );
       if (chapters.length > 10000) throw const FormatException();
     }
@@ -354,6 +364,7 @@ class PublicChapterPage {
   }
 
   String text() {
+    if (_hongxiu) return _novelText();
     final text = _bodies()
         .map((b) {
           for (final tag in b.querySelectorAll('br,p,div')) {
@@ -370,6 +381,7 @@ class PublicChapterPage {
   }
 
   List<Uri> images() {
+    if (_kk) return _comicImages();
     final links = <Uri, int?>{};
     for (final body in _bodies()) {
       for (final node in body.querySelectorAll('img')) {
