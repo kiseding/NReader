@@ -10,7 +10,10 @@ import '../../theme/app_haptics.dart';
 import '../../theme/app_text_styles.dart';
 import '../../theme/app_tokens.dart';
 import 'glass.dart';
+import 'glass_menu_style.dart';
 import '../popups/popup_routes.dart';
+
+export 'glass_menu_style.dart';
 
 import 'package:night_reader/shared/widgets/text/drag_overflow_text.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
@@ -81,10 +84,16 @@ Future<T?> showGlassMenu<T>({
   required BuildContext context,
   required Rect anchor,
   required List<GlassMenuEntry<T>> entries,
+  GlassMenuStyle style = GlassMenuStyle.standard,
 }) {
   final origin = PopupOrigin.of(context);
   return Navigator.of(origin.context, rootNavigator: true).push<T>(
-    _GlassMenuRoute<T>(anchor: anchor, entries: entries, origin: origin),
+    _GlassMenuRoute<T>(
+      anchor: anchor,
+      entries: entries,
+      origin: origin,
+      style: style,
+    ),
   );
 }
 
@@ -92,11 +101,13 @@ Future<T?> showGlassMenu<T>({
 /// `submenu: true`），同一處換一個選單，不疊兩層。
 Future<T?> showGlassSubmenu<T>(
   BuildContext buttonContext,
-  List<GlassMenuEntry<T>> entries,
-) => showGlassMenu<T>(
+  List<GlassMenuEntry<T>> entries, {
+  GlassMenuStyle style = GlassMenuStyle.standard,
+}) => showGlassMenu<T>(
   context: buttonContext,
   anchor: globalRectOf(buttonContext),
   entries: entries,
+  style: style,
 );
 
 /// 長按預覽選單：[preview] 從 [sourceRect] 浮起，旁邊列出動作
@@ -109,6 +120,7 @@ Future<T?> showContextPreviewMenu<T>({
   BorderRadius previewRadius = AppRadius.cardLg,
   // 自訂排序時長按放開會接著開選單，拿起那一刻已經震過。
   bool alreadyLifted = false,
+  GlassMenuStyle style = GlassMenuStyle.standard,
 }) {
   if (!alreadyLifted) AppHaptics.lift();
   final origin = PopupOrigin.of(context);
@@ -119,6 +131,7 @@ Future<T?> showContextPreviewMenu<T>({
       preview: preview,
       previewRadius: previewRadius,
       origin: origin,
+      style: style,
     ),
   );
 }
@@ -140,6 +153,7 @@ class GlassMenuButton<T> extends StatelessWidget {
     this.child,
     this.enabled = true,
     this.color,
+    this.style = GlassMenuStyle.standard,
   });
 
   final List<GlassMenuEntry<T>> Function(BuildContext context) entriesBuilder;
@@ -156,11 +170,15 @@ class GlassMenuButton<T> extends StatelessWidget {
   /// 停用時按鈕變淡、點擊不開選單。
   final bool enabled;
 
+  /// 選單樣式，預設使用全局統一的 [GlassMenuStyle.standard]。
+  final GlassMenuStyle style;
+
   Future<void> _open(BuildContext context) async {
     final value = await showGlassMenu<T>(
       context: context,
       anchor: globalRectOf(context),
       entries: entriesBuilder(context),
+      style: style,
     );
     if (value != null) onSelected(value);
   }
@@ -200,6 +218,7 @@ class _GlassMenuRoute<T> extends PopupRoute<T> {
     required PopupOrigin origin,
     this.preview,
     this.previewRadius = AppRadius.cardLg,
+    this.style = GlassMenuStyle.standard,
   }) : barrierLabel = UiLanguageText.convert(origin.context, '關閉選單'),
        _origin = origin,
        capturedThemes = InheritedTheme.capture(
@@ -209,6 +228,7 @@ class _GlassMenuRoute<T> extends PopupRoute<T> {
 
   final Rect anchor;
   final List<GlassMenuEntry<T>> entries;
+  final GlassMenuStyle style;
 
   /// 打開處複製的主題（從 [DerivedTheme] 底下打開時是那一層外面的，
   /// [PopupOrigin]）。
@@ -258,10 +278,11 @@ class _GlassMenuOverlay<T> extends StatelessWidget {
     const edge = AppGrouped.margin;
     final hasPreview = route.preview != null;
 
-    final menuHeight = _estimateMenuHeight(route.entries);
+    final style = route.style;
+    final menuHeight = _estimateMenuHeight(route.entries, style);
     final maxMenuHeight = screen.height - safe.vertical - edge * 2;
     final clampedMenuHeight = math.min(menuHeight, maxMenuHeight);
-    final menuWidth = math.min(AppGlass.menuWidth, screen.width - edge * 2);
+    final menuWidth = math.min(style.width, screen.width - edge * 2);
 
     // 選單水平位置：靠錨點同側對齊。
     final anchor = route.anchor;
@@ -298,7 +319,7 @@ class _GlassMenuOverlay<T> extends StatelessWidget {
       // 改成可捲動，最後幾項才不會畫到螢幕外。至少留一列的高度。
       menuMaxHeight = math.max(
         screen.height - safe.bottom - edge - menuTop,
-        AppGlass.menuRowHeight,
+        style.itemMinHeight + style.contentPadding.vertical,
       );
     } else {
       final spaceBelow = screen.height - safe.bottom - edge - anchor.bottom;
@@ -320,14 +341,17 @@ class _GlassMenuOverlay<T> extends StatelessWidget {
       if (menuBelow) {
         menuMaxHeight = math.max(
           screen.height - safe.bottom - edge - menuTop,
-          AppGlass.menuRowHeight,
+          style.itemMinHeight + style.contentPadding.vertical,
         );
       } else {
-        final bottom = menuTop + clampedMenuHeight;
+        final bottom = math.min(
+          menuTop + clampedMenuHeight,
+          anchor.top - AppSpacing.sm,
+        );
         menuBottom = screen.height - bottom;
         menuMaxHeight = math.max(
           bottom - safe.top - edge,
-          AppGlass.menuRowHeight,
+          style.itemMinHeight + style.contentPadding.vertical,
         );
       }
     }
@@ -339,23 +363,12 @@ class _GlassMenuOverlay<T> extends StatelessWidget {
     );
     final fade = CurvedAnimation(parent: animation, curve: AppMotion.fadeCurve);
 
-    final menu = ConstrainedBox(
-      constraints: BoxConstraints.tightFor(width: menuWidth)
-          .copyWith(maxHeight: menuMaxHeight),
-      child: GlassSurface(
-        borderRadius: AppRadius.cardXl,
-        grouped: false,
-        tint: chrome.popupTint(0.9),
-        child: Material(
-          type: MaterialType.transparency,
-          child: ListView(
-            padding: EdgeInsets.zero,
-            shrinkWrap: true,
-            physics: const ClampingScrollPhysics(),
-            children: _buildEntries(context, chrome),
-          ),
-        ),
-      ),
+    final menu = GlassMenuPanel<T>(
+      entries: route.entries,
+      width: menuWidth,
+      maxHeight: menuMaxHeight,
+      style: style,
+      onSelect: (value) => Navigator.of(context).pop(value),
     );
 
     return Stack(
@@ -437,7 +450,7 @@ class _GlassMenuOverlay<T> extends StatelessWidget {
               final clipper = _MenuRevealClipper(
                 progress: progress,
                 alignment: Alignment(alignRight ? 1 : -1, menuBelow ? -1 : 1),
-                radius: AppRadius.cardXl.topLeft,
+                radius: style.borderRadius.topLeft,
               );
               return ClipRRect(clipper: clipper, child: child);
             },
@@ -459,168 +472,330 @@ class _GlassMenuOverlay<T> extends StatelessWidget {
     );
   }
 
-  double _estimateMenuHeight(List<GlassMenuEntry<T>> entries) {
-    var height = 0.0;
+  double _estimateMenuHeight(
+    List<GlassMenuEntry<T>> entries,
+    GlassMenuStyle style,
+  ) {
+    var height = style.contentPadding.vertical;
     for (final entry in entries) {
       switch (entry) {
         case GlassMenuDivider<T>():
-          height += AppSpacing.sm;
+          height += style.sectionDividerHeight;
         case GlassMenuItem<T>(:final subtitle, :final shortcuts):
           height += subtitle == null
-              ? AppGlass.menuRowHeight
-              : AppGrouped.rowTallMinHeight;
+              ? style.itemMinHeight
+              : style.itemTallMinHeight;
           if (shortcuts != null) height += AppGlass.menuShortcutHeight;
       }
     }
     return height;
   }
+}
 
-  List<Widget> _buildEntries(BuildContext context, AppChrome chrome) {
-    final scheme = Theme.of(context).colorScheme;
-    final danger = Theme.of(context).brightness == Brightness.dark
-        ? AppPalette.rustDark
-        : AppPalette.rust;
-    final hasShortcuts = route.entries.any(
+/// 可复用的弹出菜单面板组件（负责外框材质、内边距、滚动容器与条目编排）。
+class GlassMenuPanel<T> extends StatelessWidget {
+  const GlassMenuPanel({
+    super.key,
+    required this.entries,
+    required this.width,
+    required this.maxHeight,
+    required this.onSelect,
+    this.style = GlassMenuStyle.standard,
+  });
+
+  final List<GlassMenuEntry<T>> entries;
+  final double width;
+  final double maxHeight;
+  final ValueChanged<T> onSelect;
+  final GlassMenuStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final chrome = AppChrome.of(context);
+    final hasShortcuts = entries.any(
       (e) => e is GlassMenuItem<T> && e.shortcuts != null,
     );
     final hasChecks =
         !hasShortcuts &&
-        route.entries.any((e) => e is GlassMenuItem<T> && e.checked != null);
-    final widgets = <Widget>[];
+        entries.any((e) => e is GlassMenuItem<T> && e.checked != null);
+    final hasLeadingGlyph =
+        style.iconPosition == GlassMenuIconPosition.leading &&
+        entries.any(
+          (e) =>
+              e is GlassMenuItem<T> && (e.icon != null || e.swatch != null),
+        );
+
+    final children = <Widget>[];
     GlassMenuEntry<T>? previous;
-    for (final entry in route.entries) {
+    for (final entry in entries) {
       switch (entry) {
         case GlassMenuDivider<T>():
-          widgets.add(
-            Container(
-              height: AppSpacing.sm,
-              color: chrome.popupSeparator.withValues(
-                alpha: chrome.popupSeparator.a * 0.5,
-              ),
-            ),
-          );
+          children.add(GlassMenuSectionDivider(style: style));
         case GlassMenuItem<T>():
-          if (previous is GlassMenuItem<T>) {
-            widgets.add(
-              Container(
-                height: AppGlass.hairline,
-                color: chrome.popupSeparator,
+          if (style.showRowSeparators && previous is GlassMenuItem<T>) {
+            children.add(
+              Padding(
+                padding: EdgeInsetsDirectional.only(
+                  start: style.rowSeparatorIndent,
+                  end: style.sectionDividerInset,
+                ),
+                child: Container(
+                  height: AppGlass.hairline,
+                  color: chrome.popupSeparator,
+                ),
               ),
             );
           }
-          // 不能用的項目一律中性灰，危險色不留（[AppDisabled]）。
-          final color = entry.destructive && entry.enabled
-              ? danger
-              : scheme.onSurface;
-          final label = DragOverflowText(
-            child: UiText(
-              entry.label,
-              translate: entry.translate,
-              maxLines: 2,
-              style: AppTextStyles.bodyBase.copyWith(
-                height: 1.25,
-                color: color,
-              ),
+          children.add(
+            GlassMenuRow<T>(
+              entry: entry,
+              style: style,
+              hasShortcuts: hasShortcuts,
+              hasChecks: hasChecks,
+              reserveLeadingGlyph: hasLeadingGlyph,
+              onSelect: onSelect,
             ),
           );
-          final check = entry.checked == true
-              ? Icon(Icons.check_rounded, size: 18, color: color)
-              : null;
-          widgets.add(
-            // 讀屏要知道哪一項已勾選（單選群組或獨立的開關）、哪一項停用；
-            // 畫面上只靠勾號與透明度表示。沒有勾號的一般動作照按鈕念，
-            // 勾號欄（[hasChecks]）只管排版。
-            Semantics(
-              button: true,
-              enabled: entry.enabled,
-              checked: entry.checked,
-              inMutuallyExclusiveGroup: entry.checked != null && !entry.toggle,
-              child: PressInk(
-                onTap: entry.enabled
-                    ? () => Navigator.of(context).pop(entry.value)
-                    : null,
-                child: DisabledDim(
-                  disabled: !entry.enabled,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: entry.subtitle == null
-                          ? AppGlass.menuRowHeight
-                          : AppGrouped.rowTallMinHeight,
-                    ),
-                    child: Padding(
-                      padding: EdgeInsetsDirectional.only(
-                        start: hasShortcuts
-                            ? AppGlass.menuShortcutInset
-                            : AppGrouped.rowPadding,
-                        end: AppGrouped.rowPadding,
-                      ),
-                      child: Row(
-                        children: [
-                          if (hasChecks) SizedBox(width: 26, child: check),
-                          Expanded(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (hasShortcuts && check != null)
-                                  Row(
-                                    children: [
-                                      Flexible(child: label),
-                                      const SizedBox(width: AppSpacing.sm),
-                                      check,
-                                    ],
-                                  )
-                                else
-                                  label,
-                                if (entry.subtitle != null)
-                                  DragOverflowText(
-                                    child: UiText(
-                                      entry.subtitle!,
-                                      translate: entry.translate,
-                                      maxLines: 1,
-                                      style: AppTextStyles.bodySm.copyWith(
-                                        height: 1.25,
-                                        color: chrome.sectionText,
-                                      ),
-                                    ),
+          if (entry.shortcuts case final shortcuts?) children.add(shortcuts);
+      }
+      previous = entry;
+    }
+
+    return ConstrainedBox(
+      constraints: BoxConstraints.tightFor(
+        width: width,
+      ).copyWith(maxHeight: maxHeight),
+      child: GlassSurface(
+        borderRadius: style.borderRadius,
+        grouped: false,
+        tint: chrome.popupTint(style.tintOpacity),
+        child: Material(
+          type: MaterialType.transparency,
+          child: ListView(
+            padding: style.contentPadding,
+            shrinkWrap: true,
+            physics: const ClampingScrollPhysics(),
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 菜单分组细分割线组件。
+class GlassMenuSectionDivider extends StatelessWidget {
+  const GlassMenuSectionDivider({
+    super.key,
+    this.style = GlassMenuStyle.standard,
+  });
+
+  final GlassMenuStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final chrome = AppChrome.of(context);
+    return SizedBox(
+      height: style.sectionDividerHeight,
+      child: Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: style.sectionDividerInset),
+          child: Container(
+            height: AppGlass.hairline,
+            color: chrome.popupSeparator,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 单个可复用菜单项组件（圆角按压态、选中态底纹、统一图标与无障碍语义）。
+class GlassMenuRow<T> extends StatelessWidget {
+  const GlassMenuRow({
+    super.key,
+    required this.entry,
+    required this.style,
+    required this.hasShortcuts,
+    required this.hasChecks,
+    required this.reserveLeadingGlyph,
+    required this.onSelect,
+  });
+
+  final GlassMenuItem<T> entry;
+  final GlassMenuStyle style;
+  final bool hasShortcuts;
+  final bool hasChecks;
+  final bool reserveLeadingGlyph;
+  final ValueChanged<T> onSelect;
+
+  Widget? _buildGlyph(BuildContext context, Color iconColor) {
+    if (entry.icon != null) {
+      return Icon(entry.icon, size: style.iconSize, color: iconColor);
+    }
+    if (entry.swatch != null) {
+      return SizedBox.square(
+        dimension: style.iconSize,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: entry.swatch!(context),
+            shape: BoxShape.circle,
+          ),
+        ),
+      );
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final chrome = AppChrome.of(context);
+    final danger = theme.brightness == Brightness.dark
+        ? AppPalette.rustDark
+        : AppPalette.rust;
+
+    final isChecked = entry.checked == true;
+    final isDanger = entry.destructive && entry.enabled;
+    final textColor = isDanger
+        ? danger
+        : isChecked && entry.enabled
+        ? scheme.primary
+        : scheme.onSurface;
+    final iconColor = isDanger
+        ? danger
+        : isChecked && entry.enabled
+        ? scheme.primary
+        : scheme.onSurfaceVariant;
+
+    final label = DragOverflowText(
+      child: UiText(
+        entry.label,
+        translate: entry.translate,
+        maxLines: 2,
+        style: AppTextStyles.bodyBase.copyWith(
+          fontSize: style.labelFontSize,
+          fontWeight: isChecked ? FontWeight.w600 : style.labelFontWeight,
+          height: 1.25,
+          color: textColor,
+        ),
+      ),
+    );
+
+    final glyph = _buildGlyph(context, iconColor);
+    final leadingIconMode = style.iconPosition == GlassMenuIconPosition.leading;
+    final showCheckIcon = isChecked
+        ? Icon(
+            Icons.check_rounded,
+            size: 18,
+            color: isDanger ? danger : scheme.primary,
+          )
+        : null;
+
+    final trailingWidget = entry.submenu
+        ? Icon(
+            Icons.chevron_right_rounded,
+            size: 20,
+            color: scheme.onSurfaceVariant,
+          )
+        : leadingIconMode
+        ? showCheckIcon
+        : glyph;
+
+    final selectedBackground =
+        style.highlightSelectedItem && isChecked && entry.enabled
+        ? scheme.primary.withValues(alpha: 0.12)
+        : Colors.transparent;
+
+    return Semantics(
+      button: true,
+      enabled: entry.enabled,
+      checked: entry.checked,
+      inMutuallyExclusiveGroup: entry.checked != null && !entry.toggle,
+      child: ClipRRect(
+        borderRadius: style.itemBorderRadius,
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: selectedBackground),
+          child: PressInk(
+            onTap: entry.enabled ? () => onSelect(entry.value) : null,
+            child: DisabledDim(
+              disabled: !entry.enabled,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: entry.subtitle == null
+                      ? style.itemMinHeight
+                      : style.itemTallMinHeight,
+                ),
+                child: Padding(
+                  padding: hasShortcuts
+                      ? EdgeInsetsDirectional.only(
+                          start: AppGlass.menuShortcutInset -
+                              style.contentPadding.left,
+                          end: style.itemPadding.right,
+                          top: style.itemPadding.top,
+                          bottom: style.itemPadding.bottom,
+                        )
+                      : style.itemPadding,
+                  child: Row(
+                    children: [
+                      if (!leadingIconMode && hasChecks)
+                        SizedBox(width: 26, child: showCheckIcon),
+                      if (leadingIconMode && reserveLeadingGlyph) ...[
+                        SizedBox(
+                          width: style.iconSize,
+                          child: Center(child: glyph),
+                        ),
+                        SizedBox(width: style.iconGap),
+                      ],
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (hasShortcuts &&
+                                !leadingIconMode &&
+                                showCheckIcon != null)
+                              Row(
+                                children: [
+                                  Flexible(child: label),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  showCheckIcon,
+                                ],
+                              )
+                            else
+                              label,
+                            if (entry.subtitle != null) ...[
+                              const SizedBox(height: 2),
+                              DragOverflowText(
+                                child: UiText(
+                                  entry.subtitle!,
+                                  translate: entry.translate,
+                                  maxLines: 1,
+                                  style: AppTextStyles.bodySm.copyWith(
+                                    fontSize: style.subtitleFontSize,
+                                    height: 1.25,
+                                    color: chrome.sectionText,
                                   ),
-                              ],
-                            ),
-                          ),
-                          if (entry.submenu || entry.icon != null) ...[
-                            const SizedBox(width: AppSpacing.md),
-                            Icon(
-                              entry.submenu
-                                  ? Icons.chevron_right_rounded
-                                  : entry.icon,
-                              size: 20,
-                              color: color,
-                            ),
-                          ] else if (entry.swatch != null) ...[
-                            const SizedBox(width: AppSpacing.md),
-                            SizedBox.square(
-                              dimension: 20,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: entry.swatch!(context),
-                                  shape: BoxShape.circle,
                                 ),
                               ),
-                            ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
+                      if (trailingWidget != null) ...[
+                        SizedBox(width: style.iconGap),
+                        trailingWidget,
+                      ],
+                    ],
                   ),
                 ),
               ),
             ),
-          );
-          if (entry.shortcuts case final shortcuts?) widgets.add(shortcuts);
-      }
-      previous = entry;
-    }
-    return widgets;
+          ),
+        ),
+      ),
+    );
   }
 }
 

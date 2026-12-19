@@ -2508,8 +2508,33 @@ class _SessionsManagerSheetState extends State<_SessionsManagerSheet> {
           '${session.turns.length} 轮对话 · ${_formatTime(session.updatedAt)}',
           style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
         ),
-        trailing: PopupMenuButton<String>(
-          icon: const Icon(Icons.more_vert_rounded, size: 20),
+        trailing: GlassMenuButton<String>(
+          tooltip: '会话操作',
+          child: const Padding(
+            padding: EdgeInsets.all(8),
+            child: Icon(Icons.more_vert_rounded, size: 20),
+          ),
+          entriesBuilder: (_) => [
+            GlassMenuItem(
+              value: 'pin',
+              label: session.isPinned ? '取消置顶' : '置顶会话',
+              icon: session.isPinned
+                  ? Icons.push_pin_outlined
+                  : Icons.push_pin_rounded,
+            ),
+            const GlassMenuItem(
+              value: 'rename',
+              label: '重命名',
+              icon: Icons.edit_outlined,
+            ),
+            const GlassMenuDivider(),
+            const GlassMenuItem(
+              value: 'delete',
+              label: '删除',
+              icon: Icons.delete_outline_rounded,
+              destructive: true,
+            ),
+          ],
           onSelected: (action) async {
             if (action == 'pin') {
               final next = await widget.onTogglePin(session);
@@ -2522,20 +2547,6 @@ class _SessionsManagerSheetState extends State<_SessionsManagerSheet> {
               if (mounted) setState(() => _list = next);
             }
           },
-          itemBuilder: (_) => [
-            PopupMenuItem(
-              value: 'pin',
-              child: Text(context.ui(session.isPinned ? '取消置顶' : '置顶会话')),
-            ),
-            PopupMenuItem(value: 'rename', child: Text(context.ui('重命名'))),
-            PopupMenuItem(
-              value: 'delete',
-              child: Text(
-                context.ui('删除'),
-                style: TextStyle(color: scheme.error),
-              ),
-            ),
-          ],
         ),
         onTap: () => widget.onSelect(session),
       ),
