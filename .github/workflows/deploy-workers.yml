@@ -43,7 +43,43 @@ jobs:
       - name: Build Node self-host bundle
         run: npm run build:server
 
+      - name: Upload self-host server bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: night-reader-sync-server
+          path: |
+            workers/dist/server.mjs
+            workers/package.json
+            workers/Dockerfile
+            workers/compose.yaml
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Check Cloudflare deploy secrets
+        id: cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] &&
+             [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] &&
+             [ -n "${D1_DATABASE_ID:-}" ] &&
+             [ -n "${KV_NAMESPACE_ID:-}" ] &&
+             [ -n "${ADMIN_USERNAME:-}" ] &&
+             [ -n "${ADMIN_PASSWORD:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Cloudflare Workers secrets 尚未配置完整（需要 CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID、D1_DATABASE_ID、KV_NAMESPACE_ID、ADMIN_USERNAME、ADMIN_PASSWORD），已完成自托管服务端构建与产物上传，跳过自动部署。"
+          fi
+
       - name: Stamp build version
+        if: steps.cf.outputs.enabled == 'true'
         run: |
           cat > src/generated/version.ts << EOF
           export const BUILD_SHA = '${{ github.sha }}'.slice(0, 7);
@@ -51,15 +87,12 @@ jobs:
           EOF
 
       - name: Replace D1 / KV placeholders in wrangler.toml
+        if: steps.cf.outputs.enabled == 'true'
         env:
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
           KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
         run: |
           set -euo pipefail
-          if [ -z "${D1_DATABASE_ID:-}" ] || [ -z "${KV_NAMESPACE_ID:-}" ]; then
-            echo "Missing D1_DATABASE_ID or KV_NAMESPACE_ID secret" >&2
-            exit 1
-          fi
           python3 - <<'PY'
           import os, pathlib
           p = pathlib.Path('wrangler.toml')
@@ -70,12 +103,14 @@ jobs:
           PY
 
       - name: Apply D1 migrations
+        if: steps.cf.outputs.enabled == 'true'
         run: npx wrangler d1 migrations apply night-reader-sync --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Validate deployment bundle
+        if: steps.cf.outputs.enabled == 'true'
         run: npx wrangler deploy --dry-run --outdir .wrangler-dry-run
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -83,6 +118,7 @@ jobs:
 
       - name: Deploy
         id: deploy
+        if: steps.cf.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           DEPLOY_OUTPUT="$(npx wrangler deploy 2>&1)"
@@ -100,12 +136,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Push secrets
+        if: steps.cf.outputs.enabled == 'true'
         run: |
           set -euo pipefail
-          if [ -z "${ADMIN_USERNAME:-}" ] || [ -z "${ADMIN_PASSWORD:-}" ]; then
-            echo "ADMIN_USERNAME / ADMIN_PASSWORD secrets are required" >&2
-            exit 1
-          fi
           printf '%s' "$ADMIN_PASSWORD" | npx wrangler secret put ADMIN_PASSWORD
           printf '%s' "$ADMIN_USERNAME" | npx wrangler secret put ADMIN_USERNAME
           if [ -n "${ALLOW_REGISTRATION:-}" ]; then
@@ -120,6 +153,7 @@ jobs:
           ALLOW_REGISTRATION: ${{ secrets.ALLOW_REGISTRATION }}
 
       - name: Verify health and login
+        if: steps.cf.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           sleep 8

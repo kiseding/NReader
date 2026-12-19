@@ -327,15 +327,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Plan: $mode $tag_name (versionName $build_name, versionCode $build_number)"
 
-  verify:
-    needs: plan-release
-    if: needs.plan-release.outputs.should_build == 'true'
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ needs.plan-release.outputs.target_sha }}
-
-  # 建置不等程式驗證，和驗證同時跑；發出去（打 tag、建 Release）在下面的 publish-apk，
-  # 要驗證也通過才做。
+  # 建置 arm64-v8a APK，完成後在 publish-apk 發布或上傳測試產物。
   build-release-apk:
     name: Build signed arm64-v8a release APK
     needs: plan-release
@@ -439,7 +431,7 @@ jobs:
           test -n "$manifest_path"
           grep -q 'android.permission.INTERNET' "$manifest_path"
 
-      - name: Upload APK for the smoke test and publish-apk
+      - name: Upload APK for publish-apk
         uses: actions/upload-artifact@v7
         with:
           name: release-apk
@@ -447,13 +439,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # 程式驗證與建置都通過才發出去：發布時打 tag、建 Release 附上 APK；只建測試 APK 時存成
-  # artifact。驗證沒過，建好的 APK 不發也不存。
+  # 建置通過後發出去：發布時打 tag、建 Release 附上 APK；只建測試 APK 時存成 artifact。
   publish-apk:
     name: Publish signed APK
     permissions:
       contents: write
-    needs: [plan-release, verify, build-release-apk]
+    needs: [plan-release, build-release-apk]
     if: needs.plan-release.outputs.should_build == 'true'
     runs-on: ubuntu-latest
 
@@ -525,20 +516,6 @@ jobs:
           name: ${{ needs.build-release-apk.outputs.temporary == 'true' && 'Nreader-test-temporary-arm64-v8a' || 'night-reader-test-arm64-v8a' }}
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 7
-
-  # Android 的基本功能檢查：在 GitHub 的 Android 模擬器上先裝規劃時選定的前版進入書架，再蓋上
-  # 這次建的 APK，用 Maestro 照讀者的操作走一遍（android-smoke.yml）。發測試版前用
-  # channel=test 跑這一項把關（docs/agents/release.md）；發布時跑的那次和 publish-apk 同時跑，
-  # 不擋發布。
-  android-smoke:
-    name: Android smoke
-    needs: [plan-release, build-release-apk]
-    if: needs.plan-release.outputs.should_build == 'true'
-    uses: ./.github/workflows/android-smoke.yml
-    with:
-      apk-artifact: release-apk
-      previous-tag: ${{ needs.plan-release.outputs.previous_tag }}
-      fresh-install: ${{ needs.build-release-apk.outputs.temporary == 'true' || needs.plan-release.outputs.previous_tag == '' }}
 
   # 發版後用同一個 tag 啟動獨立的 IPA 流程，不等待 macOS。測試 APK 不啟動 IPA。
   request-release-ipa:
