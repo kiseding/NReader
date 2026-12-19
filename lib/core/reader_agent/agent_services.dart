@@ -114,6 +114,7 @@ class AgentConfig {
     this.searchKey = '',
     this.reasoningEffort = ReasoningEffort.auto,
     this.contextLengthK = defaultContextLengthK,
+    this.showProcessDetails = false,
   });
 
   /// 默认上下文长度（单位 K tokens；32 = 32K = 32768 tokens；0 表示不限）。
@@ -128,6 +129,9 @@ class AgentConfig {
 
   /// 上下文 Token 上限（单位 K，1K = 1024 tokens；0 表示不限制，全部携带）。
   final int contextLengthK;
+
+  /// 是否在 AI 对话中展示详细的思考过程与执行步骤（默认关闭，保持界面简洁）。
+  final bool showProcessDetails;
 
   int get contextTokenBudget => contextLengthK <= 0 ? 0 : contextLengthK * 1024;
 
@@ -145,6 +149,7 @@ class AgentConfig {
     String? searchKey,
     ReasoningEffort? reasoningEffort,
     int? contextLengthK,
+    bool? showProcessDetails,
   }) => AgentConfig(
     baseUrl: baseUrl ?? this.baseUrl,
     model: model ?? this.model,
@@ -154,6 +159,7 @@ class AgentConfig {
     searchKey: searchKey ?? this.searchKey,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     contextLengthK: contextLengthK ?? this.contextLengthK,
+    showProcessDetails: showProcessDetails ?? this.showProcessDetails,
   );
 
   static String contextLengthLabel(int k) => k <= 0 ? '不限' : '${k}K';
@@ -229,6 +235,7 @@ class AgentConfig {
       searchKey: search['apiKey']?.toString() ?? '',
       reasoningEffort: effort,
       contextLengthK: contextLengthK,
+      showProcessDetails: data['showProcessDetails'] == true,
     );
   }
 
@@ -246,6 +253,7 @@ class AgentConfig {
         'key': key,
         'reasoningEffort': reasoningEffort.name,
         'contextLengthK': contextLengthK,
+        'showProcessDetails': showProcessDetails,
         'search': {'type': engine.name, 'url': searchUrl, 'apiKey': searchKey},
       }),
     );

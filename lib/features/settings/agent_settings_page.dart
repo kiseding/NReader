@@ -45,11 +45,13 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _search.text != _original.searchUrl ||
       _searchKey.text != _original.searchKey ||
       _reasoningEffort != _original.reasoningEffort ||
-      _contextLengthK != _original.contextLengthK;
+      _contextLengthK != _original.contextLengthK ||
+      _showProcessDetails != _original.showProcessDetails;
 
   var _engine = SearchEngine.disabled;
   var _reasoningEffort = ReasoningEffort.auto;
   int _contextLengthK = AgentConfig.defaultContextLengthK;
+  bool _showProcessDetails = false;
   bool _ready = false, _saving = false, _testing = false;
   bool _obscureKey = true;
   String? _testResult;
@@ -75,6 +77,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _searchKey.text = config.searchKey;
       _reasoningEffort = config.reasoningEffort;
       _contextLengthK = config.contextLengthK;
+      _showProcessDetails = config.showProcessDetails;
     } catch (_) {
       if (mounted) AppNotice.of(context).show('无法读取设置，请重新填写。');
     }
@@ -106,6 +109,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     searchKey: _engine == SearchEngine.tavily ? _searchKey.text.trim() : '',
     reasoningEffort: _reasoningEffort,
     contextLengthK: _contextLengthK,
+    showProcessDetails: _showProcessDetails,
   );
 
   Future<void> _pickSearchEngine() async {
@@ -352,6 +356,16 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                   subtitle: '每次请求携带的历史对话 Token 上限',
                   value: AgentConfig.contextLengthLabel(_contextLengthK),
                   onTap: _pickContextLength,
+                ),
+                GroupedSwitchRow(
+                  leading: const GroupedIconTile(
+                    Icons.visibility_outlined,
+                    tint: AppTint.ochre,
+                  ),
+                  title: '显示思考与执行过程',
+                  subtitle: '开启后展示思考内容、搜索站点与每步详情；关闭时仅显示简洁状态',
+                  value: _showProcessDetails,
+                  onChanged: (v) => setState(() => _showProcessDetails = v),
                 ),
               ],
             ),

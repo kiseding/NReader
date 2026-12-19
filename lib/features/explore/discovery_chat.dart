@@ -1357,7 +1357,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           const SizedBox(height: 12),
           Text(
             context.ui(
-              '告诉我书名、类型或想看的故事方向。我会展示搜索、查站点和核对章节的每一步，找到后由你决定是否加入书架。',
+              '告诉我书名、类型或想看的故事方向，找到后由你决定阅读、加入书架或生成书源。',
             ),
             style: TextStyle(
               fontSize: 14.5,
@@ -1395,8 +1395,24 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     );
   }
 
-  /// 实时展示 AI 正在干什么（思考、搜索、抓网页、排目录、核对正文）
+  String _conciseLiveStatus() {
+    if (_liveActivities.isEmpty) return '正在思考…';
+    final latest = _liveActivities.last;
+    return switch (latest.kind) {
+      AgentActivityKind.thinking || AgentActivityKind.reasoning => '正在思考…',
+      AgentActivityKind.searching => '正在搜索作品来源…',
+      AgentActivityKind.inspecting => '正在查看来源网页…',
+      AgentActivityKind.arranging => '正在整理章节目录…',
+      AgentActivityKind.verifying => '正在核对免费章节…',
+      AgentActivityKind.error => '正在重试处理…',
+    };
+  }
+
+  /// 实时展示 AI 正在干什么：简洁模式仅显示一行状态，详细模式展开完整思考与步骤时间线。
   Widget _buildLiveActivityPanel() {
+    if (!_config.showProcessDetails) {
+      return _buildLiveStatusCard(_conciseLiveStatus());
+    }
     final scheme = Theme.of(context).colorScheme;
     final elapsedSec = (_elapsedMs / 1000).toStringAsFixed(1);
     final items = _liveActivities.isEmpty
@@ -1636,7 +1652,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _line(turn.question, true),
-        _buildCompletedProcessCard(turn),
+        if (_config.showProcessDetails) _buildCompletedProcessCard(turn),
         if (turn.reply.text.isNotEmpty) _line(turn.reply.text, false),
         if (turn.notice case final notice?) _line(context.ui(notice), false),
         for (final book in turn.reply.books)
