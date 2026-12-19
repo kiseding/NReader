@@ -1,0 +1,7 @@
+node_modules/
+dist/
+data/
+.wrangler/
+.wrangler-dry-run/
+.env
+*.sqlite*

@@ -1,0 +1,132 @@
+name: Deploy Workers Sync API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'workers/**'
+      - '.github/workflows/deploy-workers.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-workers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: workers
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build Node self-host bundle
+        run: npm run build:server
+
+      - name: Stamp build version
+        run: |
+          cat > src/generated/version.ts << EOF
+          export const BUILD_SHA = '${{ github.sha }}'.slice(0, 7);
+          export const BUILD_DATE = '$(date -u +%Y-%m-%d)';
+          EOF
+
+      - name: Replace D1 / KV placeholders in wrangler.toml
+        env:
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${D1_DATABASE_ID:-}" ] || [ -z "${KV_NAMESPACE_ID:-}" ]; then
+            echo "Missing D1_DATABASE_ID or KV_NAMESPACE_ID secret" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path('wrangler.toml')
+          text = p.read_text(encoding='utf-8')
+          text = text.replace('REPLACE_WITH_YOUR_D1_DATABASE_ID', os.environ['D1_DATABASE_ID'])
+          text = text.replace('REPLACE_WITH_YOUR_KV_NAMESPACE_ID', os.environ['KV_NAMESPACE_ID'])
+          p.write_text(text, encoding='utf-8')
+          PY
+
+      - name: Apply D1 migrations
+        run: npx wrangler d1 migrations apply night-reader-sync --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Validate deployment bundle
+        run: npx wrangler deploy --dry-run --outdir .wrangler-dry-run
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy
+        id: deploy
+        run: |
+          set -euo pipefail
+          DEPLOY_OUTPUT="$(npx wrangler deploy 2>&1)"
+          printf '%s\n' "$DEPLOY_OUTPUT"
+          WORKER_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | grep -Eo 'https://[a-zA-Z0-9.-]+\.workers\.dev' | tail -1 || true)"
+          if [ -z "$WORKER_URL" ]; then
+            echo "Could not parse workers.dev URL from deploy output" >&2
+            exit 1
+          fi
+          echo "WORKER_URL=$WORKER_URL" >> "$GITHUB_ENV"
+          echo "url=$WORKER_URL" >> "$GITHUB_OUTPUT"
+          sleep 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Push secrets
+        run: |
+          set -euo pipefail
+          if [ -z "${ADMIN_USERNAME:-}" ] || [ -z "${ADMIN_PASSWORD:-}" ]; then
+            echo "ADMIN_USERNAME / ADMIN_PASSWORD secrets are required" >&2
+            exit 1
+          fi
+          printf '%s' "$ADMIN_PASSWORD" | npx wrangler secret put ADMIN_PASSWORD
+          printf '%s' "$ADMIN_USERNAME" | npx wrangler secret put ADMIN_USERNAME
+          if [ -n "${ALLOW_REGISTRATION:-}" ]; then
+            printf '%s' "$ALLOW_REGISTRATION" | npx wrangler secret put ALLOW_REGISTRATION
+          fi
+          sleep 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          ALLOW_REGISTRATION: ${{ secrets.ALLOW_REGISTRATION }}
+
+      - name: Verify health and login
+        run: |
+          set -euo pipefail
+          sleep 8
+          curl -fsS "$WORKER_URL/api/health" | jq -e '.status == "ok"'
+          LOGIN_BODY="$(jq -n --arg username "$ADMIN_USERNAME" --arg password "$ADMIN_PASSWORD" '{username:$username,password:$password}')"
+          TOKEN="$(printf '%s' "$LOGIN_BODY" | curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @- "$WORKER_URL/api/user/login" | jq -er '.token')"
+          curl -fsS -H "Authorization: Bearer $TOKEN" "$WORKER_URL/api/user/auth/verify" | jq -e '.valid == true'
+        env:
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}

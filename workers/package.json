@@ -1,0 +1,26 @@
+{
+  "name": "night-reader-sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:server": "esbuild server/main.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server.mjs",
+    "start": "node dist/server.mjs",
+    "test:server": "npm run build:server && node --test server/integration.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "validate": "npm test && npm run typecheck",
+    "deploy": "npm run validate && wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.19.0",
+    "@cloudflare/workers-types": "5.20260717.1",
+    "esbuild": "0.28.1",
+    "typescript": "^5.6.0",
+    "vitest": "4.1.10",
+    "wrangler": "4.112.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
