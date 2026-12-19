@@ -124,6 +124,8 @@ class ChatReply {
         ? 'novel'
         : RegExp('漫[画畫]').hasMatch(request)
         ? 'comic'
+        : RegExp('有[聲声][書书]|[聽听][書书]|廣播劇|广播剧').hasMatch(request)
+        ? 'audio'
         : null;
     final choices = (books.isNotEmpty ? books : previous)
         .where((b) => kind == null || b.kind == kind)
@@ -223,7 +225,7 @@ class ChatReply {
           'title': final String title,
           'kind': final String kind,
         }) {
-          if (!{'novel', 'comic'}.contains(kind) ||
+          if (!{'novel', 'comic', 'audio'}.contains(kind) ||
               title.trim().isEmpty ||
               title.length > 120 ||
               RegExp(

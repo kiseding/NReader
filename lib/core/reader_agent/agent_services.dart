@@ -67,6 +67,10 @@ class AgentActivity {
   final bool done;
   final DateTime timestamp;
 
+  /// 是否为工具调用/读写步骤（区别于纯模型思考文本）。
+  bool get isToolStep =>
+      kind != AgentActivityKind.thinking && kind != AgentActivityKind.reasoning;
+
   AgentActivity copyWith({String? title, String? detail, bool? done}) =>
       AgentActivity(
         kind: kind,

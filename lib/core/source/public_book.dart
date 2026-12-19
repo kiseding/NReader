@@ -232,7 +232,7 @@ class PublicBook {
   static List<Uri> _links(String encoded) {
     if (encoded.isEmpty) return [];
     final data = jsonDecode(encoded);
-    if (data is! List || data.length > 180) throw const FormatException();
+    if (data is! List || data.length > 600) throw const FormatException();
     final urls = data.whereType<String>().map(Uri.parse).toList();
     if (urls.length != data.length || !urls.every(PublicPages.valid)) {
       throw const FormatException();
@@ -294,7 +294,7 @@ class PublicBook {
         throw const FormatException();
       }
       urls.addAll(doc.images());
-      if (urls.length > 180) throw const FormatException();
+      if (urls.length > 600) throw const FormatException();
     }
     return urls.toList();
   }
@@ -314,10 +314,10 @@ class PublicBook {
     }
 
     // Bound in-flight images and commit only fingerprints, in page order.
-    for (var start = 0; start < urls.length; start += 3) {
+    for (var start = 0; start < urls.length; start += 6) {
       if (pages.token?.isCancelled == true) throw const FormatException();
       final batch = await Future.wait(
-        urls.skip(start).take(3).map(fingerprint),
+        urls.skip(start).take(6).map(fingerprint),
         eagerError: true,
       );
       for (final (offset, hash) in batch.indexed) {

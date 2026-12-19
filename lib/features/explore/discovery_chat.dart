@@ -30,6 +30,7 @@ import 'package:night_reader/shared/widgets/loading_spinner.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'chat_catalog.dart';
@@ -41,6 +42,21 @@ import 'personal_library.dart';
 import 'reader_agent.dart';
 
 enum _Action { library, sources, settings }
+
+enum _ChatWorkKind {
+  novel('小说', Icons.auto_stories_outlined, '输入小说名或想看的类型…'),
+  comic('漫画', Icons.collections_outlined, '输入漫画名或想看的类型…'),
+  audio('有声书', Icons.headphones_outlined, '输入有声书名或想听的类型…');
+
+  const _ChatWorkKind(this.label, this.icon, this.hint);
+
+  final String label;
+  final IconData icon;
+  final String hint;
+
+  static _ChatWorkKind fromName(String? raw) =>
+      values.where((v) => v.name == raw).firstOrNull ?? _ChatWorkKind.novel;
+}
 
 class DiscoveryChat extends StatefulWidget {
   const DiscoveryChat({
@@ -65,6 +81,9 @@ class DiscoveryChat extends StatefulWidget {
 class _DiscoveryChatState extends State<DiscoveryChat> {
   static const _uuid = Uuid();
   static const _contextPresets = AgentConfig.contextLengthPresets;
+  static const _preferredKindKey = 'reader_agent.preferred_kind';
+
+  _ChatWorkKind _preferredKind = _ChatWorkKind.novel;
 
   final _draft = TextEditingController();
   final _scroll = ScrollController();
@@ -87,6 +106,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// 正在生成并启用书源的站点键（host|kind）。
   final Set<String> _addingSourceKeys = {};
 
+  /// 每个站点「加入源」过程中的 AI 工具调用/读写日志与计时（默认折叠）。
+  final Map<String, List<AgentActivity>> _sourceGenActivities = {};
+  final Map<String, int> _sourceGenElapsedMs = {};
+  final Map<String, bool> _sourceGenFailed = {};
+  final Set<String> _expandedSourceGenKeys = {};
+  final Map<String, Stopwatch> _sourceGenWatches = {};
+  Timer? _sourceGenTicker;
+
   /// 已在软件中启用的书源站点键（host|kind）。
   Set<String> _enabledSourceKeys = {};
 
@@ -100,6 +127,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   /// 当前正在执行的实时活动时间线。
   final List<AgentActivity> _liveActivities = [];
+  bool _liveProcessExpanded = false;
   Stopwatch? _activeWatch;
   Timer? _elapsedTicker;
   int _elapsedMs = 0;
@@ -116,10 +144,32 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   Future<void> _initData() async {
     await Future.wait([
       _reloadConfig(),
+      _loadPreferredKind(),
       _reloadShelf(),
       _reloadEnabledSources(),
       if (_persistEnabled) _loadSessions(),
     ]);
+  }
+
+  Future<void> _loadPreferredKind() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_preferredKindKey);
+      final value = _ChatWorkKind.fromName(saved);
+      if (mounted && value != _preferredKind) {
+        setState(() => _preferredKind = value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _selectPreferredKind(_ChatWorkKind next) async {
+    if (next == _preferredKind) return;
+    unawaited(HapticFeedback.selectionClick());
+    setState(() => _preferredKind = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_preferredKindKey, next.name);
+    } catch (_) {}
   }
 
   String _sourceKey(String host, BookSourceKind kind) => '$host|${kind.name}';
@@ -210,8 +260,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           .where(
             (b) =>
                 publicKey(b.name) == key &&
-                (kind == null ||
-                    (kind == 'comic') == (b.bookKind == BookSourceKind.comic)),
+                (kind == null || b.bookKind.name == kind),
           )
           .firstOrNull;
     }
@@ -433,7 +482,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     final existing = _findInShelf(
       bookUrl: copy.info.bookUrl,
       title: copy.info.name,
-      kind: copy.info.bookKind == BookSourceKind.comic ? 'comic' : 'novel',
+      kind: copy.info.bookKind.name,
     );
     if (existing != null) {
       await _resume('', url: existing.bookUrl, chapterUrl: chapterUrl);
@@ -494,6 +543,19 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (existing != null && existing.shelfCopy != null) {
         savedBook = existing.shelfCopy!.info;
         if (mounted) AppNotice.of(context).show('《${savedBook.name}》已在书架中');
+      } else if (copy.info.bookKind == BookSourceKind.audio) {
+        final audioBook = copy.info.copyWith(
+          isInBookshelf: true,
+          syncTime: DateTime.now().millisecondsSinceEpoch,
+          totalChapterNum: copy.toc.length,
+          latestChapterTitle: copy.toc.isNotEmpty ? copy.toc.last.title : null,
+        );
+        await provider.bookDao.saveJoinedShelf(audioBook);
+        await provider.chapterDao.insertChapters(copy.toc);
+        savedBook = audioBook;
+        if (mounted) {
+          AppNotice.of(context).show('已将《${savedBook.name}》加入书架');
+        }
       } else {
         savedBook = await shelf.save(
           copy.info,
@@ -524,6 +586,46 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
   }
 
+  void _recordSourceGenActivity(String key, AgentActivity activity) {
+    if (!mounted) return;
+    setState(() {
+      final list = _sourceGenActivities.putIfAbsent(key, () => []);
+      if (activity.done && list.isNotEmpty) {
+        final idx = list.lastIndexWhere(
+          (a) => !a.done && a.kind == activity.kind,
+        );
+        if (idx >= 0) {
+          list[idx] = activity;
+          return;
+        }
+      }
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].done &&
+            list[i].kind == AgentActivityKind.thinking &&
+            activity.kind != AgentActivityKind.thinking) {
+          list[i] = list[i].copyWith(done: true);
+        }
+      }
+      list.add(activity);
+    });
+  }
+
+  void _ensureSourceGenTicker() {
+    _sourceGenTicker ??= Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (!mounted) return;
+      if (_sourceGenWatches.isEmpty) {
+        _sourceGenTicker?.cancel();
+        _sourceGenTicker = null;
+        return;
+      }
+      setState(() {
+        for (final entry in _sourceGenWatches.entries) {
+          _sourceGenElapsedMs[entry.key] = entry.value.elapsedMilliseconds;
+        }
+      });
+    });
+  }
+
   /// 用户手动点击「加入源」：让 AI 分析当前网站并生成本软件支持的书源后启用。
   Future<void> _addSourceFromCatalog(
     AiChatTurn turn,
@@ -536,15 +638,28 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
     final key = _sourceKey(sample.detail.host, sample.kind);
     if (_addingSourceKeys.contains(key)) return;
-    setState(() => _addingSourceKeys.add(key));
-    AppNotice.of(
-      context,
-    ).show('正在让 AI 分析 ${sample.detail.host} 并生成书源，请稍候…');
+    final watch = Stopwatch()..start();
+    setState(() {
+      _addingSourceKeys.add(key);
+      _sourceGenActivities[key] = [
+        AgentActivity(
+          kind: AgentActivityKind.inspecting,
+          title: '开始分析 ${sample.detail.host}…',
+        ),
+      ];
+      _sourceGenElapsedMs[key] = 0;
+      _sourceGenFailed[key] = false;
+      _sourceGenWatches[key] = watch;
+    });
+    _ensureSourceGenTicker();
     try {
       final provider = context.read<BookshelfProvider>();
-      final result = await GeneratedSources(
-        provider.sourceDao,
-      ).generateAndEnable(sample, endpoint: _endpoint);
+      final result = await GeneratedSources(provider.sourceDao)
+          .generateAndEnable(
+            sample,
+            endpoint: _endpoint,
+            onActivity: (a) => _recordSourceGenActivity(key, a),
+          );
       if (!mounted) return;
       await _reloadEnabledSources();
       if (!mounted) return;
@@ -556,13 +671,34 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       };
       AppNotice.of(context).show(msg);
     } on AgentFailure catch (e) {
-      if (mounted) AppNotice.of(context).show(e.message);
+      if (mounted) {
+        setState(() => _sourceGenFailed[key] = true);
+        AppNotice.of(context).show(e.message);
+      }
     } catch (_) {
       if (mounted) {
+        setState(() => _sourceGenFailed[key] = true);
         AppNotice.of(context).show('生成书源失败，请确认 AI 服务可用且目标网站可公开访问。');
       }
     } finally {
-      if (mounted) setState(() => _addingSourceKeys.remove(key));
+      watch.stop();
+      _sourceGenWatches.remove(key);
+      if (_sourceGenWatches.isEmpty) {
+        _sourceGenTicker?.cancel();
+        _sourceGenTicker = null;
+      }
+      if (mounted) {
+        setState(() {
+          _sourceGenElapsedMs[key] = watch.elapsedMilliseconds;
+          final list = _sourceGenActivities[key];
+          if (list != null) {
+            for (var i = 0; i < list.length; i++) {
+              if (!list[i].done) list[i] = list[i].copyWith(done: true);
+            }
+          }
+          _addingSourceKeys.remove(key);
+        });
+      }
     }
   }
 
@@ -589,6 +725,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   void dispose() {
     _token?.cancel();
     _elapsedTicker?.cancel();
+    _sourceGenTicker?.cancel();
     _draft.dispose();
     _scroll.dispose();
     _library.close();
@@ -835,6 +972,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       _pending = text;
       _error = null;
       _liveActivities.clear();
+      _liveProcessExpanded = false;
     });
     _startTicker();
     if (choice == null) _draft.clear();
@@ -843,8 +981,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     AgentServices? services;
     ReaderAgent? agent;
     try {
-      const systemPrompt =
-          '''你是小说和漫画阅读助手。沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''';
+      final preferredKindHint = switch (_preferredKind) {
+        _ChatWorkKind.novel =>
+          '当前读者在输入框选择了「小说」模式：除非读者在消息里明确要求漫画或有声书，否则找书和推荐默认优先按小说（kind="novel"）处理。',
+        _ChatWorkKind.comic =>
+          '当前读者在输入框选择了「漫画」模式：除非读者在消息里明确要求小说或有声书，否则找书和推荐默认优先按漫画（kind="comic"）处理。',
+        _ChatWorkKind.audio =>
+          '当前读者在输入框选择了「有声书」模式：除非读者在消息里明确要求小说或漫画，否则找书和推荐默认优先按有声书（kind="audio"）处理。',
+      };
+      final systemPrompt =
+          '''你是小说、漫画与有声书阅读助手。$preferredKindHint沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''';
       final userText = discoveryText(text);
 
       // 按用户配置的上下文 Token 上限（K）从最近对话倒序截取（0 表示携带全部历史）。
@@ -1035,9 +1181,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           ? AiBookSnapshot(
               title: copyInfo.name,
               author: copyInfo.author,
-              kind: copyInfo.bookKind == BookSourceKind.comic
-                  ? 'comic'
-                  : 'novel',
+              kind: copyInfo.bookKind.name,
               coverUrl: copyInfo.coverUrl,
               sourceName: copyInfo.originName.isNotEmpty
                   ? copyInfo.originName
@@ -1050,9 +1194,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           ? AiBookSnapshot(
               title: catalog!.local!.name,
               author: catalog.local!.author ?? '',
-              kind: catalog.local!.bookKind == BookSourceKind.comic
-                  ? 'comic'
-                  : 'novel',
+              kind: catalog.local!.bookKind.name,
               coverUrl: catalog.local!.coverUrl,
               sourceName: catalog.source,
               bookUrl: catalog.local!.bookUrl,
@@ -1302,8 +1444,6 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   },
                 ),
               ),
-              if (!busy && MediaQuery.sizeOf(context).height > 420)
-                _buildSuggestionChips(empty),
               _buildQuickControlBar(busy),
               _buildComposerBar(busy),
             ],
@@ -1395,88 +1535,122 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     );
   }
 
+  List<AgentActivity> _visibleActivities(List<AgentActivity> all) =>
+      _config.showProcessDetails
+      ? all
+      : all.where((a) => a.isToolStep).toList(growable: false);
+
   String _conciseLiveStatus() {
+    final visible = _visibleActivities(_liveActivities);
+    if (visible.isNotEmpty) return visible.last.title;
     if (_liveActivities.isEmpty) return '正在思考…';
     final latest = _liveActivities.last;
     return switch (latest.kind) {
       AgentActivityKind.thinking || AgentActivityKind.reasoning => '正在思考…',
       AgentActivityKind.searching => '正在搜索作品来源…',
-      AgentActivityKind.inspecting => '正在查看来源网页…',
+      AgentActivityKind.inspecting => '正在读取来源网页…',
       AgentActivityKind.arranging => '正在整理章节目录…',
       AgentActivityKind.verifying => '正在核对免费章节…',
       AgentActivityKind.error => '正在重试处理…',
     };
   }
 
-  /// 实时展示 AI 正在干什么：简洁模式仅显示一行状态，详细模式展开完整思考与步骤时间线。
+  /// 实时展示 AI 调用工具与读写过程：默认折叠为单行，点击可展开查看实时明细。
   Widget _buildLiveActivityPanel() {
-    if (!_config.showProcessDetails) {
-      return _buildLiveStatusCard(_conciseLiveStatus());
-    }
     final scheme = Theme.of(context).colorScheme;
     final elapsedSec = (_elapsedMs / 1000).toStringAsFixed(1);
-    final items = _liveActivities.isEmpty
-        ? [
-            AgentActivity(
-              kind: AgentActivityKind.thinking,
-              title: '正在连接模型并分析请求…',
-            ),
-          ]
-        : _liveActivities;
+    final items = _visibleActivities(_liveActivities);
+    final canExpand = items.isNotEmpty;
+    final expanded = canExpand && _liveProcessExpanded;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16, right: 16),
-      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(bottom: 14, right: 20),
       decoration: BoxDecoration(
         color: scheme.surface,
-        borderRadius: AppRadius.cardLg,
+        borderRadius: AppRadius.cardMd,
         border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const LoadingSpinner(size: 15, strokeWidth: 2),
-              const SizedBox(width: 8),
-              Text(
-                context.ui('AI 正在工作'),
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: scheme.primary,
-                ),
+          InkWell(
+            borderRadius: AppRadius.cardMd,
+            onTap: canExpand
+                ? () => setState(
+                    () => _liveProcessExpanded = !_liveProcessExpanded,
+                  )
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  const LoadingSpinner(size: 14, strokeWidth: 2),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.ui(_conciseLiveStatus()),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    canExpand
+                        ? '${items.length} 步 · ${elapsedSec}s'
+                        : '${elapsedSec}s',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (canExpand) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      expanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ],
               ),
-              const Spacer(),
-              Text(
-                '${elapsedSec}s',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
-          for (final step in items) _buildActivityRow(step),
+          if (expanded) ...[
+            Divider(height: 1, color: AppChrome.of(context).separator),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [for (final step in items) _buildActivityRow(step)],
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  /// 历史对话上的可折叠「思考与执行过程」卡片（参考 Kelivo Thinking Block）。
+  /// 历史对话上的默认折叠「工具调用 / 读写过程」卡片（思考内容受 AI 设置开关控制）。
   Widget _buildCompletedProcessCard(AiChatTurn turn) {
-    if (turn.activities.isEmpty) return const SizedBox.shrink();
+    final items = _visibleActivities(turn.activities);
+    if (items.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
     final expanded = _expandedProcessTurns.contains(turn.id);
     final sec = (turn.durationMs / 1000).toStringAsFixed(1);
-    final hasReasoning = turn.activities.any(
-      (a) => a.kind == AgentActivityKind.reasoning,
-    );
+    final hasReasoning =
+        _config.showProcessDetails &&
+        items.any((a) => a.kind == AgentActivityKind.reasoning);
     final label = hasReasoning
-        ? '已思考并执行 ${turn.activities.length} 步 · ${sec}s'
-        : '执行过程（${turn.activities.length} 步 · ${sec}s）';
+        ? '思考与工具调用 · ${items.length} 步 · ${sec}s'
+        : '工具调用 · ${items.length} 步 · ${sec}s';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10, right: 20),
@@ -1502,7 +1676,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   Icon(
                     hasReasoning
                         ? Icons.psychology_alt_outlined
-                        : Icons.route_rounded,
+                        : Icons.build_circle_outlined,
                     size: 16,
                     color: scheme.primary,
                   ),
@@ -1531,12 +1705,10 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           if (expanded) ...[
             Divider(height: 1, color: AppChrome.of(context).separator),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final step in turn.activities) _buildActivityRow(step),
-                ],
+                children: [for (final step in items) _buildActivityRow(step)],
               ),
             ),
           ],
@@ -1652,7 +1824,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _line(turn.question, true),
-        if (_config.showProcessDetails) _buildCompletedProcessCard(turn),
+        _buildCompletedProcessCard(turn),
         if (turn.reply.text.isNotEmpty) _line(turn.reply.text, false),
         if (turn.notice case final notice?) _line(context.ui(notice), false),
         for (final book in turn.reply.books)
@@ -1683,9 +1855,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         snapshot?.coverUrl ??
         catalog?.local?.coverUrl;
     final origin = inShelfBook?.origin ?? copy?.info.origin;
-    final kind = book.kind == 'comic'
-        ? BookSourceKind.comic
-        : BookSourceKind.novel;
+    final kind = switch (book.kind) {
+      'comic' => BookSourceKind.comic,
+      'audio' => BookSourceKind.audio,
+      _ => BookSourceKind.novel,
+    };
+    final kindLabel = switch (book.kind) {
+      'comic' => '漫画',
+      'audio' => '有声书',
+      _ => '小说',
+    };
     final sourceHost =
         copy?.info.originName ?? snapshot?.sourceName ?? catalog?.source;
     final chapterCount = copy?.toc.length ?? snapshot?.chapterCount ?? 0;
@@ -1778,7 +1957,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                                 borderRadius: AppRadius.pillShape,
                               ),
                               child: Text(
-                                context.ui(book.kind == 'comic' ? '漫画' : '小说'),
+                                context.ui(kindLabel),
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
@@ -1828,35 +2007,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             child: Row(
               children: [
                 if (inShelf) ...[
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: compactButtonStyle,
-                      onPressed: null,
-                      icon: const Icon(Icons.check_rounded, size: 16),
-                      label: Text(
-                        context.ui('已在书架'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: FilledButton.icon(
-                      style: compactButtonStyle,
-                      onPressed: busy
-                          ? null
-                          : () => _resume('', url: inShelfBook.bookUrl),
-                      icon: const Icon(Icons.menu_book_rounded, size: 17),
-                      label: Text(
-                        context.ui('阅读'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
                   if (catalog != null && sourceSample != null) ...[
-                    const SizedBox(width: 8),
                     Expanded(
                       child: OutlinedButton.icon(
                         style: compactButtonStyle,
@@ -1886,8 +2037,68 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                   ],
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: compactButtonStyle,
+                      onPressed: null,
+                      icon: const Icon(Icons.check_rounded, size: 16),
+                      label: Text(
+                        context.ui('已在书架'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: compactButtonStyle,
+                      onPressed: busy
+                          ? null
+                          : () => _resume('', url: inShelfBook.bookUrl),
+                      icon: const Icon(Icons.menu_book_rounded, size: 17),
+                      label: Text(
+                        context.ui('阅读'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
                 ] else if (catalog != null && copy != null) ...[
+                  if (sourceSample != null) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: compactButtonStyle,
+                        onPressed: busy || isAddingSource || sourceEnabled
+                            ? null
+                            : () => unawaited(
+                                _addSourceFromCatalog(turn, catalog),
+                              ),
+                        icon: isAddingSource
+                            ? const LoadingSpinner(size: 15, strokeWidth: 2)
+                            : Icon(
+                                sourceEnabled
+                                    ? Icons.check_circle_outline_rounded
+                                    : Icons.extension_outlined,
+                                size: 17,
+                              ),
+                        label: Text(
+                          context.ui(
+                            sourceEnabled
+                                ? '已加入源'
+                                : isAddingSource
+                                ? '生成中…'
+                                : '加入源',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   Expanded(
                     child: FilledButton.tonalIcon(
                       style: compactButtonStyle,
@@ -1919,38 +2130,6 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                       ),
                     ),
                   ),
-                  if (sourceSample != null) ...[
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: compactButtonStyle,
-                        onPressed: busy || isAddingSource || sourceEnabled
-                            ? null
-                            : () => unawaited(
-                                _addSourceFromCatalog(turn, catalog),
-                              ),
-                        icon: isAddingSource
-                            ? const LoadingSpinner(size: 15, strokeWidth: 2)
-                            : Icon(
-                                sourceEnabled
-                                    ? Icons.check_circle_outline_rounded
-                                    : Icons.extension_outlined,
-                                size: 17,
-                              ),
-                        label: Text(
-                          context.ui(
-                            sourceEnabled
-                                ? '已加入源'
-                                : isAddingSource
-                                ? '生成中…'
-                                : '加入源',
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ],
                 ] else if (!turn.reply.catalog) ...[
                   Expanded(
                     child: FilledButton.tonalIcon(
@@ -1991,40 +2170,121 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               ],
             ),
           ),
+          if (sourceKey != null)
+            _buildSourceGenProcessCard(sourceKey, isAddingSource),
           if (catalog != null) ..._rows(turn, catalog, turn.reply, inShelfBook),
         ],
       ),
     );
   }
 
-  Widget _buildSuggestionChips(bool empty) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            if (widget.shelfMode && _books.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ActionChip(
-                  label: Text(context.ui('继续阅读')),
-                  onPressed: () => _resume(''),
-                ),
-              ),
-            for (final s
-                in empty
-                    ? ['悬疑漫画', '轻松的小说', '推荐一本完结作品']
-                    : ['换一本', '类似作品', '找小说'])
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ActionChip(
-                  label: Text(context.ui(s)),
-                  onPressed: () => _send(context.ui(s)),
-                ),
-              ),
-          ],
+  /// 「加入源」AI 生成与校验过程卡片（默认折叠，点击展开实时/历史步骤）。
+  Widget _buildSourceGenProcessCard(String sourceKey, bool running) {
+    final all = _sourceGenActivities[sourceKey];
+    if (all == null || all.isEmpty) return const SizedBox.shrink();
+    final items = _visibleActivities(all);
+    if (items.isEmpty) return const SizedBox.shrink();
+
+    final scheme = Theme.of(context).colorScheme;
+    final failed = _sourceGenFailed[sourceKey] == true;
+    final expanded = _expandedSourceGenKeys.contains(sourceKey);
+    final sec = ((_sourceGenElapsedMs[sourceKey] ?? 0) / 1000).toStringAsFixed(
+      1,
+    );
+    final headline = running
+        ? items.last.title
+        : failed
+        ? '生成书源失败 · ${items.length} 步 · ${sec}s'
+        : '书源生成过程 · ${items.length} 步 · ${sec}s';
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      decoration: BoxDecoration(
+        color: AppChrome.of(context).groupedBackground.withValues(alpha: 0.7),
+        borderRadius: AppRadius.cardMd,
+        border: Border.all(
+          color: running
+              ? scheme.primary.withValues(alpha: 0.3)
+              : failed
+              ? scheme.error.withValues(alpha: 0.35)
+              : AppChrome.of(context).separator,
         ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: AppRadius.cardMd,
+            onTap: () => setState(() {
+              if (!_expandedSourceGenKeys.remove(sourceKey)) {
+                _expandedSourceGenKeys.add(sourceKey);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              child: Row(
+                children: [
+                  if (running)
+                    const LoadingSpinner(size: 14, strokeWidth: 2)
+                  else
+                    Icon(
+                      failed
+                          ? Icons.error_outline_rounded
+                          : Icons.extension_outlined,
+                      size: 16,
+                      color: failed ? scheme.error : scheme.primary,
+                    ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.ui(headline),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: failed
+                            ? scheme.error
+                            : running
+                            ? scheme.onSurface
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (running) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '${items.length} 步 · ${sec}s',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 4),
+                  Icon(
+                    expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 17,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            Divider(height: 1, color: AppChrome.of(context).separator),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(11, 8, 11, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [for (final step in items) _buildActivityRow(step)],
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -2035,47 +2295,53 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     Widget pill({
       required IconData icon,
       required String label,
+      required String tooltip,
       required VoidCallback? onTap,
       bool highlighted = false,
     }) {
       return Padding(
         padding: const EdgeInsets.only(right: 6),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: AppRadius.pillShape,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: highlighted
-                  ? scheme.primary.withValues(alpha: 0.14)
-                  : scheme.surface,
-              borderRadius: AppRadius.pillShape,
-              border: Border.all(
+        child: Tooltip(
+          message: context.ui(tooltip),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: AppRadius.pillShape,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
                 color: highlighted
-                    ? scheme.primary.withValues(alpha: 0.35)
-                    : AppChrome.of(context).separator,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  icon,
-                  size: 14,
-                  color: highlighted ? scheme.primary : scheme.onSurfaceVariant,
+                    ? scheme.primary.withValues(alpha: 0.14)
+                    : scheme.surface,
+                borderRadius: AppRadius.pillShape,
+                border: Border.all(
+                  color: highlighted
+                      ? scheme.primary.withValues(alpha: 0.35)
+                      : AppChrome.of(context).separator,
                 ),
-                const SizedBox(width: 5),
-                Text(
-                  context.ui(label),
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    icon,
+                    size: 14,
                     color: highlighted
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Text(
+                    context.ui(label),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: highlighted
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2092,14 +2358,15 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         children: [
           pill(
             icon: Icons.psychology_alt_outlined,
-            label: '思考: ${_config.reasoningEffort.label}',
+            label: _config.reasoningEffort.label,
+            tooltip: '思考等级',
             highlighted: _config.reasoningEffort != ReasoningEffort.auto,
             onTap: busy ? null : _quickPickReasoning,
           ),
           pill(
             icon: Icons.forum_outlined,
-            label:
-                '上下文: ${AgentConfig.contextLengthLabel(_config.contextLengthK)}',
+            label: AgentConfig.contextLengthLabel(_config.contextLengthK),
+            tooltip: '上下文长度',
             onTap: busy ? null : _quickPickContextLength,
           ),
           pill(
@@ -2107,6 +2374,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             label: modelLabel.length > 18
                 ? '${modelLabel.substring(0, 18)}…'
                 : modelLabel,
+            tooltip: 'AI 模型设置',
             highlighted: !_config.configured,
             onTap: busy ? null : () => _page(const AgentSettingsPage()),
           ),
@@ -2117,34 +2385,97 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   Widget _buildComposerBar(bool busy) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(top: 8, bottom: 12),
-      padding: const EdgeInsets.fromLTRB(16, 4, 5, 4),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: AppChrome.of(context).separator),
-      ),
+    final separator = AppChrome.of(context).separator;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Expanded(
-            child: TextField(
-              controller: _draft,
-              minLines: 1,
-              maxLines: 4,
-              maxLength: 1200,
-              readOnly: busy,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _send(),
-              decoration: InputDecoration.collapsed(
-                hintText: context.ui('接着聊，或说说想看什么…'),
-              ).copyWith(counterText: ''),
+          GlassMenuButton<_ChatWorkKind>(
+            tooltip: '选择作品类型',
+            enabled: !busy,
+            style: GlassMenuStyle.standard.copyWith(width: 176),
+            entriesBuilder: (_) => [
+              for (final kind in _ChatWorkKind.values)
+                GlassMenuItem(
+                  value: kind,
+                  label: kind.label,
+                  icon: kind.icon,
+                  checked: kind == _preferredKind,
+                ),
+            ],
+            onSelected: (picked) => unawaited(_selectPreferredKind(picked)),
+            child: Container(
+              height: 50,
+              padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: BorderRadius.circular(25),
+                border: Border.all(color: separator),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(_preferredKind.icon, size: 17, color: scheme.primary),
+                  const SizedBox(width: 5),
+                  Text(
+                    context.ui(_preferredKind.label),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  Icon(
+                    Icons.arrow_drop_down_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
             ),
           ),
-          IconButton.filled(
-            tooltip: context.ui(busy ? '停止' : '发送'),
-            onPressed: busy ? () => _token?.cancel() : () => _send(),
-            icon: Icon(busy ? Icons.stop_rounded : Icons.arrow_upward_rounded),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 50),
+              padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: BorderRadius.circular(25),
+                border: Border.all(color: separator),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _draft,
+                      minLines: 1,
+                      maxLines: 4,
+                      maxLength: 1200,
+                      readOnly: busy,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: InputDecoration.collapsed(
+                        hintText: context.ui(_preferredKind.hint),
+                      ).copyWith(counterText: ''),
+                    ),
+                  ),
+                  SizedBox.square(
+                    dimension: 40,
+                    child: IconButton.filled(
+                      padding: EdgeInsets.zero,
+                      iconSize: 20,
+                      tooltip: context.ui(busy ? '停止' : '发送'),
+                      onPressed: busy ? () => _token?.cancel() : () => _send(),
+                      icon: Icon(
+                        busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),

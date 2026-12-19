@@ -70,8 +70,35 @@ class StaticSource {
       PublicChapterPage(url, await web.read(checked(url)));
 
   static String label(Element a) {
+    // 卡片式链接（如 <a class="comic-card"><img><strong>书名</strong><span>连载</span><small>...</small></a>）
+    // 优先提取标题节点，避免把状态/分类/评分/时间等元数据拼进书名或章名。
+    final heading = a.querySelectorAll('h1,h2,h3,h4,h5,h6').singleOrNull;
+    if (heading != null) {
+      final h = heading.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (h.isNotEmpty) return h;
+    }
+    final strong = a.querySelectorAll('strong').singleOrNull;
+    if (strong != null && a.querySelector('small,time,span,p,b,img') != null) {
+      final s = strong.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (s.isNotEmpty) return s;
+    }
     final text = a.text.trim().replaceAll(RegExp(r'\s+'), ' ');
-    return text.isEmpty ? (a.attributes['title'] ?? '').trim() : text;
+    if (text.isNotEmpty) return text;
+    final attr = (a.attributes['title'] ?? '').trim();
+    if (attr.isNotEmpty) return attr;
+    return (a.querySelector('img')?.attributes['alt'] ?? '').trim();
+  }
+
+  static String? _cardCover(PublicChapterPage page, Element a) {
+    final img = a.querySelector('img');
+    if (img == null) return null;
+    for (final attr in const ['data-src', 'data-original', 'src']) {
+      final raw = img.attributes[attr]?.trim();
+      if (raw == null || raw.isEmpty || raw.startsWith('data:')) continue;
+      final resolved = page.uri.resolve(raw);
+      if (PublicPages.valid(resolved)) return '$resolved';
+    }
+    return null;
   }
 
   static Uri? link(PublicChapterPage page, Element anchor) {
@@ -113,12 +140,24 @@ class StaticSource {
     // with no matches, or a caller filtering out the author, is not.
     final sample = source.ruleSearch?.checkKeyWord;
     var expectSample = key.trim() == sample;
-    for (final item in links(page, source.ruleSearch?.bookList).take(100)) {
+    final selector = source.ruleSearch?.bookList;
+    if (selector == null || !allowedSelector(selector)) {
+      throw const FormatException('書源規則無效');
+    }
+    final coverByUrl = <Uri, String>{};
+    for (final a in page.doc.querySelectorAll(selector)) {
+      final url = link(page, a);
+      if (url == null || coverByUrl.containsKey(url)) continue;
+      final cover = _cardCover(page, a);
+      if (cover != null) coverByUrl[url] = cover;
+    }
+    for (final item in links(page, selector).take(100)) {
       if (item.locked) continue;
       final hit = SearchBook(
         bookUrl: '${item.url}',
         tocUrl: '${item.url}',
         name: item.name,
+        coverUrl: coverByUrl[item.url],
         origin: source.bookSourceUrl,
         originName: source.bookSourceName,
         originOrder: source.customOrder,
@@ -168,6 +207,14 @@ class StaticSource {
         .trim();
     if (book.author.isEmpty && by.isNotEmpty && by.length <= 100) {
       book.author = by;
+    }
+    if ((book.coverUrl == null || book.coverUrl!.trim().isEmpty) &&
+        page.coverUrl != null) {
+      book.coverUrl = '${page.coverUrl}';
+    }
+    if ((book.intro == null || book.intro!.trim().isEmpty) &&
+        page.intro != null) {
+      book.intro = page.intro;
     }
     return page;
   }
@@ -268,7 +315,11 @@ class StaticSource {
       final tag = pattern(row.name);
       return tag.number != null && best[tag.number] != order.indexOf(tag.shape);
     });
-    if (selected.isEmpty) throw const FormatException('無法確認目錄分組');
+    if (selected.isEmpty) {
+      // 同站不同作品可能使用不同章节命名格式（如「第1话」与「1 标题」），
+      // 样本规则无命中时回退保留原目录，不误判为无目录。
+      return rows.where((r) => !discarded.contains(r.url)).toList();
+    }
     // Only order groups the model selected as a single numbered series.
     // Keep parts of a chapter in their original relative order.
     final positions = <Uri, int>{};

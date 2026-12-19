@@ -362,7 +362,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     Icons.visibility_outlined,
                     tint: AppTint.azurite,
                   ),
-                  title: '显示思考与执行过程',
+                  title: '显示模型思考过程',
                   value: _showProcessDetails,
                   onChanged: (v) => setState(() => _showProcessDetails = v),
                 ),

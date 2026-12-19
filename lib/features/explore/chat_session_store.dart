@@ -46,7 +46,11 @@ class AiBookSnapshot {
   factory AiBookSnapshot.fromJson(Map json) => AiBookSnapshot(
     title: json['title']?.toString() ?? '',
     author: json['author']?.toString() ?? '',
-    kind: json['kind']?.toString() == 'comic' ? 'comic' : 'novel',
+    kind: switch (json['kind']?.toString()) {
+      'comic' => 'comic',
+      'audio' => 'audio',
+      _ => 'novel',
+    },
     coverUrl: json['coverUrl']?.toString(),
     sourceName: json['sourceName']?.toString(),
     bookUrl: json['bookUrl']?.toString(),

@@ -121,6 +121,7 @@ class GeneratedSources {
     SourceSample sample, {
     String? endpoint,
     CancelToken? cancelToken,
+    AgentActivityCallback? onActivity,
   }) async {
     if (!PublicPages.valid(sample.detail) ||
         !PublicPages.valid(sample.chapter) ||
@@ -142,6 +143,13 @@ class GeneratedSources {
     AgentServices? agent;
     PublicPages? web;
     try {
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.inspecting,
+          title: '检查本地是否已有该站点书源',
+          detail: sample.detail.host,
+        ),
+      );
       final matches = (await dao.getAllPart())
           .where(
             (s) =>
@@ -158,6 +166,13 @@ class GeneratedSources {
           if (existing != null &&
               (!StaticSource.handles(existing) ||
                   existing.runtimeHealth == SourceRuntimeHealth.healthy)) {
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.verifying,
+                title: '已存在启用中的书源「${existing.bookSourceName}」',
+                done: true,
+              ),
+            );
             return GeneratedSourceResult(
               source: existing,
               status: GeneratedSourceStatus.alreadyEnabled,
@@ -173,6 +188,13 @@ class GeneratedSources {
               ..lastUpdateTime = DateTime.now().millisecondsSinceEpoch;
             await dao.upsert(existing);
             applied.value++;
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.verifying,
+                title: '已启用本地书源「${existing.bookSourceName}」',
+                done: true,
+              ),
+            );
             return GeneratedSourceResult(
               source: existing,
               status: GeneratedSourceStatus.enabledExisting,
@@ -180,6 +202,13 @@ class GeneratedSources {
           }
         }
       }
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.inspecting,
+          title: '本地暂无可用书源，准备由 AI 生成',
+          done: true,
+        ),
+      );
 
       final config = await AgentConfig.load();
       if (!config.configured) {
@@ -191,10 +220,22 @@ class GeneratedSources {
 
       agent = AgentServices(config);
       web = PublicPages(token);
-      final inference = SourceInference(agent, web, token);
+      final inference = SourceInference(
+        agent,
+        web,
+        token,
+        onActivity: onActivity,
+      );
       final fresh = await inference.generate(sample);
       fresh.enabled = true;
 
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.verifying,
+          title: '写入书源数据库并启用',
+          detail: fresh.bookSourceName,
+        ),
+      );
       final saved = await dao.transaction(() async {
         if (token.isCancelled) throw const FormatException('已取消生成书源');
         final current = await dao.getByUrl(fresh.bookSourceUrl);
@@ -217,24 +258,51 @@ class GeneratedSources {
       });
 
       applied.value++;
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.verifying,
+          title: '已写入并启用书源「${saved.bookSourceName}」',
+          done: true,
+        ),
+      );
       return GeneratedSourceResult(
         source: saved,
         status: GeneratedSourceStatus.created,
       );
-    } on AgentFailure {
+    } on AgentFailure catch (e) {
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.error,
+          title: e.message,
+          done: true,
+        ),
+      );
       rethrow;
     } on FormatException catch (e) {
       final msg = e.message.trim();
-      throw AgentFailure(
-        msg.isEmpty
-            ? '该站点结构暂不支持自动生成静态书源（可能缺少公开站内搜索或需要动态渲染）。'
-            : '生成书源失败：${UiLanguageText.toSimplified(msg)}',
+      final readable = msg.isEmpty
+          ? '该站点结构暂不支持自动生成静态书源（可能缺少公开站内搜索或需要动态渲染）。'
+          : '生成书源失败：${UiLanguageText.toSimplified(msg)}';
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.error,
+          title: readable,
+          done: true,
+        ),
       );
+      throw AgentFailure(readable);
     } on DioException catch (e) {
-      if (CancelToken.isCancel(e)) {
-        throw const AgentFailure('生成书源已取消或超时，请稍后重试。');
-      }
-      throw const AgentFailure('访问目标网站或 AI 服务失败，请检查网络后重试。');
+      final readable = CancelToken.isCancel(e)
+          ? '生成书源已取消或超时，请稍后重试。'
+          : '访问目标网站或 AI 服务失败，请检查网络后重试。';
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.error,
+          title: readable,
+          done: true,
+        ),
+      );
+      throw AgentFailure(readable);
     } finally {
       deadline.cancel();
       web?.close();

@@ -565,9 +565,23 @@ class ReadingTools {
         .where((u) => u.host != excludedHost && PublicPages.valid(u))
         .firstOrNull;
     final direct = <Uri>[];
+    onActivity?.call(
+      AgentActivity(
+        kind: AgentActivityKind.searching,
+        title: '调用 search_web：$initial',
+      ),
+    );
     try {
       direct.addAll(
         await _retryTransient(() => services.search(initial, token)),
+      );
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.searching,
+          title: 'search_web 返回 ${direct.length} 个候选网页',
+          detail: direct.take(5).map((u) => u.host).join(' · '),
+          done: true,
+        ),
       );
     } on AgentFailure {
       if (token.isCancelled || preferred == null) rethrow;
@@ -666,7 +680,7 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                 onActivity?.call(
                   AgentActivity(
                     kind: AgentActivityKind.searching,
-                    title: '跨站搜索：$queryText',
+                    title: '调用 search_web：$queryText',
                   ),
                 );
                 final found = await _retryTransient(
@@ -676,7 +690,7 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                 onActivity?.call(
                   AgentActivity(
                     kind: AgentActivityKind.searching,
-                    title: '找到 ${found.length} 个候选网页',
+                    title: 'search_web 返回 ${found.length} 个候选网页',
                     detail: found.take(5).map((u) => u.host).join(' · '),
                     done: true,
                   ),
@@ -694,40 +708,78 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                 AgentActivity(
                   kind: AgentActivityKind.inspecting,
                   title: hosts.isEmpty
-                      ? '正在查看候选网页…'
-                      : '查看网页：${hosts.toSet().join('、')}',
+                      ? '调用 inspect_pages（读取网页）'
+                      : '调用 inspect_pages：${hosts.toSet().join('、')}',
                 ),
               );
               result = await _inspectIds(idList);
               onActivity?.call(
                 AgentActivity(
                   kind: AgentActivityKind.inspecting,
-                  title: '已读取 ${hosts.length} 个网页结构',
+                  title: 'inspect_pages 读取 ${hosts.length} 个网页',
                   detail: hosts.toSet().join(' · '),
                   done: true,
                 ),
               );
             }
           case 'browse_links':
+            final pageId = args['page'];
+            final host =
+                pageId is int && pageId >= 0 && pageId < _urls.length
+                ? _urls[pageId].host
+                : null;
             onActivity?.call(
               AgentActivity(
                 kind: AgentActivityKind.inspecting,
-                title: '浏览更多目录链接…',
+                title: host == null
+                    ? '调用 browse_links（读取目录链接）'
+                    : '调用 browse_links：$host',
               ),
             );
             result = await _browseLinks(args);
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.inspecting,
+                title: 'browse_links 读取完成',
+                detail: host,
+                done: true,
+              ),
+            );
           case 'arrange_chapters':
+            final arrangePage = args['page'];
+            final arrangeHost =
+                arrangePage is int &&
+                    arrangePage >= 0 &&
+                    arrangePage < _urls.length
+                ? _urls[arrangePage].host
+                : null;
+            final isProbe = args['probe'] == true;
             onActivity?.call(
               AgentActivity(
                 kind: AgentActivityKind.arranging,
-                title: '整理《${query.book.title}》目录结构…',
+                title: isProbe
+                    ? '调用 arrange_chapters（试读探测）'
+                    : '调用 arrange_chapters（写入目录结构）',
+                detail: arrangeHost,
               ),
             );
             result = await _plan(args);
+            final planSummary = switch (result) {
+              {'total': final int total} => '共 $total 章',
+              {'status': final String s} => s,
+              _ => arrangeHost,
+            };
             onActivity?.call(
               AgentActivity(
                 kind: AgentActivityKind.arranging,
-                title: '目录编排完成，准备核对正文',
+                title: isProbe
+                    ? 'arrange_chapters 探测完成'
+                    : 'arrange_chapters 编排完成',
+                detail: [
+                  if (arrangeHost != null && planSummary != arrangeHost)
+                    arrangeHost,
+                  ?planSummary,
+                ].join(' · '),
                 done: true,
               ),
             );
@@ -735,7 +787,9 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
             onActivity?.call(
               AgentActivity(
                 kind: AgentActivityKind.verifying,
-                title: comic ? '核对漫画图片与页序…' : '核对免费正文与封面…',
+                title: comic
+                    ? '调用 send_to_reader（核对漫画图片与页序）'
+                    : '调用 send_to_reader（核对免费正文与封面）',
               ),
             );
             if (args['choices'] case final List choices) {
@@ -822,6 +876,16 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                   _rejected.add(key);
                   rejected.add(key);
                 }
+              }
+              if (rejected.isNotEmpty) {
+                onActivity?.call(
+                  AgentActivity(
+                    kind: AgentActivityKind.verifying,
+                    title: '调用 reject_selection（排除无效候选）',
+                    detail: '排除 ${rejected.length} 组内容，继续检查其他来源',
+                    done: true,
+                  ),
+                );
               }
               result = _choices.isEmpty
                   ? 'no chosen content group yet; arrange_chapters first'

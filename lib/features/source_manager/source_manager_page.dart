@@ -225,12 +225,15 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
           before.totalCount != after.totalCount ||
           before.loading != after.loading,
       builder: (context, shell, _) {
+        // 一旦有选中项即锁定编辑模式，后续全不选/反选清空也不自动退出，只有点「完成」或返回键才退出。
+        if (shell.hasSelection && shell.totalCount > 0) {
+          _editMode = true;
+        }
         // 書源全部刪光時順便結束編輯模式，之後匯入才不會直接回到選取狀態。
         if (shell.totalCount == 0 && !shell.loading) {
           _editMode = false;
         }
-        final editing =
-            (_editMode || shell.hasSelection) && shell.totalCount > 0;
+        final editing = _editMode && shell.totalCount > 0;
         return PopScope<void>(
           canPop: !editing,
           onPopInvokedWithResult: (didPop, _) {
@@ -451,6 +454,7 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
           onPressed: shape.hasVisibleSources && !busy
               ? () {
                   AppHaptics.select();
+                  if (!_editMode) setState(() => _editMode = true);
                   provider.selectAll();
                 }
               : null,

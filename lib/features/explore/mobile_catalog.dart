@@ -114,6 +114,7 @@ class MobileCatalog {
 
   Future<ChatCatalog?> lookup(CatalogQuery query, CancelToken token) async {
     final work = query.book;
+    if (work.kind == 'audio') return null;
     final book = PublicBook.create(
       work.title,
       work.author,

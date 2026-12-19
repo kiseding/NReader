@@ -12,18 +12,24 @@ import 'package:night_reader/core/utils/illustration_markers.dart';
 /// Public HTML and comic pages have a separate client. No source rules,
 /// redirects, stored cookies, login headers or model credentials.
 class PublicPages {
-  PublicPages(this.token, {Dio? client}) : _client = client ?? _create();
+  PublicPages(this.token, {Dio? client, this.respectRobots = false})
+    : _client = client ?? _create();
   final CancelToken? token;
   final Dio _client;
+  final bool respectRobots;
   final _rules = <String, Future<String>>{};
 
   static Dio _create() =>
       Dio(
           BaseOptions(
-            connectTimeout: const Duration(seconds: 5),
-            receiveTimeout: const Duration(seconds: 8),
+            connectTimeout: const Duration(seconds: 8),
+            receiveTimeout: const Duration(seconds: 12),
             followRedirects: false,
-            headers: {'User-Agent': 'Nreader/1.0'},
+            headers: {
+              'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+              'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+            },
           ),
         )
         ..httpClientAdapter = IOHttpClientAdapter(
@@ -64,7 +70,7 @@ class PublicPages {
     if (!valid(uri) || token?.isCancelled == true) {
       throw const FormatException();
     }
-    if (!robots) {
+    if (respectRobots && !robots) {
       final rules = await _robots(uri.origin);
       if (!allowed(rules, uri)) throw const FormatException('網站不開放自動存取');
     }
@@ -117,28 +123,51 @@ class PublicPages {
     _ => false,
   };
 
+  static bool _sameSiteHost(String a, String b) =>
+      a == b || a == 'www.$b' || b == 'www.$a';
+
+  static const _redirectCodes = {301, 302, 303, 307, 308};
+
   Future<Uint8List> _transfer(
     Uri uri,
     Uri? document,
     bool robots,
     bool image,
   ) async {
-    final response = await _client.getUri<ResponseBody>(
-      uri,
-      cancelToken: token,
-      options: Options(
-        // Same information a browser sends for a cross-origin image. Never
-        // disclose the document path, query, user info or fragment.
-        headers: image && document != null && valid(document)
-            ? {'Referer': '${document.origin}/'}
-            : null,
-        responseType: ResponseType.stream,
-        receiveTimeout: image ? const Duration(seconds: 15) : null,
-        followRedirects: false,
-        validateStatus: (s) =>
-            s == 200 || robots && s != null && s >= 400 && s < 500 && s != 429,
-      ),
-    );
+    var current = uri;
+    late Response<ResponseBody> response;
+    for (var hop = 0; ; hop++) {
+      response = await _client.getUri<ResponseBody>(
+        current,
+        cancelToken: token,
+        options: Options(
+          // Same information a browser sends for a cross-origin image. Never
+          // disclose the document path, query, user info or fragment.
+          headers: image && document != null && valid(document)
+              ? {'Referer': '${document.origin}/'}
+              : null,
+          responseType: ResponseType.stream,
+          receiveTimeout: image ? const Duration(seconds: 20) : null,
+          followRedirects: false,
+          validateStatus: (s) =>
+              s == 200 ||
+              (s != null && _redirectCodes.contains(s)) ||
+              (robots && s != null && s >= 400 && s < 500 && s != 429),
+        ),
+      );
+      final status = response.statusCode ?? 0;
+      if (!_redirectCodes.contains(status)) break;
+      final loc = response.headers.value('location')?.trim() ?? '';
+      await response.data?.stream.listen(null).cancel();
+      if (hop >= 3 || loc.isEmpty) {
+        throw const FormatException('网页跳转次数过多');
+      }
+      final next = current.resolve(loc);
+      if (!valid(next) || (!image && !_sameSiteHost(current.host, next.host))) {
+        throw const FormatException('网页跳转目标不受支持');
+      }
+      current = next;
+    }
     final bytes = BytesBuilder(copy: false);
     final max = robots
         ? 512000

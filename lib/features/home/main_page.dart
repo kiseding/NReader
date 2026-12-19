@@ -52,10 +52,10 @@ const List<MainDestination> _defaultDestinations = [
     background: _groupedBackground,
   ),
   MainDestination(
-    icon: Icons.person_outline,
-    label: '我的',
+    icon: Icons.settings_outlined,
+    label: '设置',
     page: SettingsPage(),
-    // 「我的」是 GroupedListView，底色是分組底色。
+    // 「设置」是 GroupedListView，底色是分組底色。
     background: _groupedBackground,
     scrollsToTopWhenLeft: true,
   ),

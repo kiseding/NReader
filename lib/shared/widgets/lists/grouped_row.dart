@@ -347,7 +347,7 @@ const ColorFilter _greyscale = ColorFilter.matrix(<double>[
   0, 0, 0, 1, 0, //
 ]);
 
-/// 列首上色圓角圖示徽章（柔和淺底配高辨識度圖示，適配手機視覺層次）。
+/// 列首上色圓角圖示徽章（高飽和度圖示配通透同色底，適配手機視覺層次）。
 class GroupedIconTile extends StatelessWidget {
   const GroupedIconTile(this.icon, {super.key, this.tint = AppTint.cinnabar});
 
@@ -357,18 +357,18 @@ class GroupedIconTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseColor = tint.color;
+    final foreground = isDark ? tint.darkColor : tint.color;
     return Container(
       width: AppGrouped.iconTile,
       height: AppGrouped.iconTile,
       decoration: BoxDecoration(
-        color: baseColor.withValues(alpha: isDark ? 0.24 : 0.13),
+        color: foreground.withValues(alpha: isDark ? 0.22 : 0.15),
         borderRadius: BorderRadius.circular(AppGrouped.iconTileRadius),
       ),
       child: Icon(
         icon,
         size: 20,
-        color: isDark ? Color.lerp(baseColor, Colors.white, 0.32)! : baseColor,
+        color: foreground,
       ),
     );
   }

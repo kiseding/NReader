@@ -648,7 +648,7 @@ class PublicChapterPage {
         .toSet();
     for (final entry in groups.entries) {
       final group = entry.value;
-      if (group.length > 180) continue;
+      if (group.length > 600) continue;
       try {
         final links = <(int?, Uri)>[];
         for (final img in group) {

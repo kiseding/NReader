@@ -21,7 +21,7 @@ class ReaderAgent {
       'author': {'type': 'string', 'maxLength': 100},
       'kind': {
         'type': 'string',
-        'enum': ['novel', 'comic'],
+        'enum': ['novel', 'comic', 'audio'],
       },
     },
     'required': ['title', 'kind'],
@@ -158,6 +158,21 @@ class ReaderAgent {
                   (chapter is! int || chapter < 1 || chapter > 999999)) {
                 throw const FormatException();
               }
+              final bookArg = args['book'];
+              final bookTitle = bookArg is Map
+                  ? bookArg['title']?.toString() ?? ''
+                  : '';
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.verifying,
+                  title: '调用 find_chapters（查找目录）',
+                  detail: [
+                    if (bookTitle.isNotEmpty) '《$bookTitle》',
+                    if (chapter != null) '第 $chapter 章',
+                  ].join(' · '),
+                  done: true,
+                ),
+              );
               results.add(
                 _result(
                   'catalog',
@@ -168,6 +183,15 @@ class ReaderAgent {
                 ),
               );
             case 'recommend_books':
+              final recBooks = args['books'];
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.verifying,
+                  title: '调用 recommend_books（推荐书单）',
+                  detail: recBooks is List ? '返回 ${recBooks.length} 部作品' : null,
+                  done: true,
+                ),
+              );
               results.add(
                 _result('recommend', args['books'], text: args['text']),
               );
@@ -196,7 +220,7 @@ class ReaderAgent {
           onActivity?.call(
             AgentActivity(
               kind: AgentActivityKind.searching,
-              title: '联网搜索：$query',
+              title: '调用 search_web：$query',
             ),
           );
         }
@@ -208,7 +232,7 @@ class ReaderAgent {
           onActivity?.call(
             AgentActivity(
               kind: AgentActivityKind.searching,
-              title: '搜索「$query」返回 ${urls.length} 个候选站点',
+              title: 'search_web 返回 ${urls.length} 个候选站点',
               detail: urls.take(5).map((u) => u.host).join(' · '),
               done: true,
             ),
@@ -254,7 +278,7 @@ class ReaderAgent {
       if (book is! Map ||
           book['title'] is! String ||
           book['author'] != null && book['author'] is! String ||
-          !{'comic', 'novel'}.contains(book['kind'])) {
+          !{'comic', 'novel', 'audio'}.contains(book['kind'])) {
         throw const FormatException();
       }
       final title = book['title'] as String;

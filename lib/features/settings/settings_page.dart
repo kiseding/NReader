@@ -16,7 +16,7 @@ import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
 
-/// 「我的」设置中心：针对手机单手操作优化的分组卡片排版。
+/// 「设置」中心：针对手机单手操作优化的分组卡片排版。
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
@@ -34,7 +34,7 @@ class SettingsPage extends StatelessWidget {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: GlassNavHeader(
-        title: '我的',
+        title: '设置',
         automaticallyImplyLeading: _impliesBack(context),
       ),
       body: GroupedListView(

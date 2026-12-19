@@ -251,11 +251,12 @@ Future<ChatCatalog?> sourceCatalog(
     requireCompleteCatalog: true,
     searchLimit: const Duration(seconds: 12),
   );
-  final found = await library.search(
-    book.title,
-    book.kind == 'comic' ? BookSourceKind.comic : BookSourceKind.novel,
-    token,
-  );
+  final bookKind = switch (book.kind) {
+    'comic' => BookSourceKind.comic,
+    'audio' => BookSourceKind.audio,
+    _ => BookSourceKind.novel,
+  };
+  final found = await library.search(book.title, bookKind, token);
   final exact = found.books.where(
     (b) =>
         _key(b.name) == _key(book.title) &&
@@ -284,6 +285,9 @@ Future<ChatCatalog?> sourceCatalog(
       var readable = true;
       for (final row in result.select(query.reply)) {
         if (token.isCancelled) return null;
+        if (book.kind == 'audio') {
+          continue;
+        }
         if (book.kind == 'comic') {
           final c = toc[toc.length - 1 - result.entries.indexOf(row)];
           if (!await library.readableComic(b, c, token)) {

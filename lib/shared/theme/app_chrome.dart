@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'app_layers.dart';
-import 'app_tokens.dart';
 
 /// 底部提示的底色、字色與按鈕色。
 typedef NoticeColors = ({Color background, Color foreground, Color action});
@@ -340,17 +339,20 @@ enum GlassStrength {
       .firstWhere((s) => s.name == value, orElse: () => defaultStrength);
 }
 
+/// 列首上色圖示方塊與滑動動作按鈕的高飽和色階；
+/// [color] 用於淺色模式圖示與滑動動作底色（與紙白前景維持對比），
+/// [darkColor] 用於深色模式圖示，直接保留高飽和度與明度。
 enum AppTint {
-  cinnabar(AppPalette.cinnabar),
-  azurite(AppPalette.azurite),
-  moss(AppPalette.moss),
-  tea(AppPalette.tea),
-  // 點金 gold 對紙白圖示只有 2.85:1；顏料色方塊用深一階的金，達 3:1 以上。
-  gold(Color(0xFF9A7A3C)),
-  aubergine(AppPalette.aubergine),
-  rust(AppPalette.rust),
-  ink(AppPalette.ink300);
+  cinnabar(Color(0xFFE53935), darkColor: Color(0xFFFF5C58)),
+  azurite(Color(0xFF1E88E5), darkColor: Color(0xFF42A5F5)),
+  moss(Color(0xFF1E9E52), darkColor: Color(0xFF39D977)),
+  tea(Color(0xFFDF6D0C), darkColor: Color(0xFFFF9A3C)),
+  gold(Color(0xFFC98600), darkColor: Color(0xFFFFC12E)),
+  aubergine(Color(0xFF8B44EE), darkColor: Color(0xFFB57AFF)),
+  rust(Color(0xFFDF3B34), darkColor: Color(0xFFFF5A52)),
+  ink(Color(0xFF546E7A), darkColor: Color(0xFF8CA6B5));
 
-  const AppTint(this.color);
+  const AppTint(this.color, {required this.darkColor});
   final Color color;
+  final Color darkColor;
 }
