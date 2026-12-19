@@ -30,7 +30,8 @@ class MobileCatalog {
   Future<List<Uri>> _search(
     String query,
     CancelToken token, {
-    required String shortQuery,
+    required String title,
+    required bool comic,
   }) async {
     if (token.isCancelled) return [];
     if (search != null) return search!(query, token);
@@ -40,19 +41,30 @@ class MobileCatalog {
       throw const CatalogFailure('服務已變更，請開新對話。');
     }
     if (config.engine != SearchEngine.disabled &&
-        shortQuery.startsWith('xkcd 漫畫 ')) {
+        comic &&
+        title.toLowerCase() == 'xkcd') {
       return [Uri.https('xkcd.com', '/archive/')];
     }
     final client = AgentServices(config);
     try {
       if (config.engine == SearchEngine.bing) {
         await ChineseUtils.initialize();
-        return await client.search(ChineseUtils.t2s(shortQuery), token);
+        return await client.search(bingBookQuery(title, comic: comic), token);
       }
       return await client.search(query, token);
     } finally {
       client.close();
     }
+  }
+
+  // Bing RSS can reduce multi-part Chinese queries to the first character.
+  // Find the work first. The requested number is checked against the directory.
+  static String bingBookQuery(String title, {required bool comic}) {
+    final name = ChineseUtils.t2s(discoveryText(title.trim()));
+    if (RegExp(r'[\u3400-\u9fff]').hasMatch(name)) {
+      return '$name${comic ? '漫画' : '小说'}';
+    }
+    return '$name ${comic ? 'comic' : 'novel'}';
   }
 
   Future<ChatCatalog?> lookup(CatalogQuery query, CancelToken token) async {
@@ -165,9 +177,8 @@ class MobileCatalog {
         results = await _search(
           '$subject $range 免費公開連載',
           token,
-          shortQuery: discoveryText(
-            '${book.name.toLowerCase()} ${comic ? '漫畫 $range' : '全文 目錄'}',
-          ),
+          title: book.name,
+          comic: comic,
         );
       } on AgentFailure catch (e) {
         throw CatalogFailure(e.message);

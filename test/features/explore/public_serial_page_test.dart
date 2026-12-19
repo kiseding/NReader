@@ -1,0 +1,121 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
+import 'package:night_reader/features/explore/mobile_catalog.dart';
+
+void main() {
+  test('Bing 中文查詢只連寫書名與類別', () {
+    expect(MobileCatalog.bingBookQuery(' 道诡异仙 ', comic: false), '道诡异仙小说');
+    expect(MobileCatalog.bingBookQuery('一人之下', comic: true), '一人之下漫画');
+  });
+  final novel = Uri.https('www.hongxiu.com', '/book/30');
+  final comic = Uri.https('kkwebtoon.com', '/comic/30');
+  test('只用公開卷，排除重號，拒絕跨作品連結', () {
+    const html = '''<div class="volume-wrap"><div class="volume">
+      <h3><span class="free">免费</span></h3><ul>
+      <li><a href="/chapter/30/91">第一章 開端</a></li>
+      <li><a href="/chapter/30/92">第二章 甲</a></li>
+      <li><a href="/chapter/30/93">第二章 乙</a></li></ul></div>
+      <div class="volume"><h3><span class="vip">VIP</span></h3><ul>
+      <li><a href="/chapter/30/94">第三章</a></li></ul></div></div>''';
+    final page = PublicChapterPage(novel, html);
+    expect(page.directory(comic: true), isEmpty);
+    final rows = page.directory(comic: false);
+    expect(rows.map((e) => e.title), ['第一章 開端', '第三章']);
+    expect(rows.map((e) => e.isVip), [false, true]);
+    for (final locked in [
+      html.replaceFirst('<a ', '<a class="is-vip" '),
+      html.replaceFirst('</a>', '<i class="ui-icon-pay"></i></a>'),
+    ]) {
+      expect(
+        PublicChapterPage(novel, locked).directory(comic: false).first.isVip,
+        isTrue,
+      );
+    }
+    expect(
+      PublicChapterPage(
+        novel,
+        '$html<a rel="next" href="/page/2">下一頁</a>',
+      ).directory(comic: false),
+      isEmpty,
+    );
+    for (final marker in ['class="vip"', 'data-paid="1"']) {
+      final marked = PublicChapterPage(
+        novel,
+        html.replaceFirst('<li>', '<li $marker>'),
+      );
+      expect(marked.directory(comic: false).first.isVip, isTrue);
+    }
+    expect(
+      () => PublicChapterPage(
+        novel,
+        html.replaceFirst('30/91', '31/91'),
+      ).directory(comic: false),
+      throwsFormatException,
+    );
+    expect(
+      PublicChapterPage(
+        novel,
+        html.replaceFirst('免费', '未知'),
+      ).directory(comic: false).first.isVip,
+      isTrue,
+    );
+  });
+  test('核對章名、書名與作者，拒絕試讀提示與缺字', () {
+    final uri = novel.resolve('/chapter/30/91');
+    final html =
+        '''<h1>夜航</h1><div class="main-text-wrap"><h1 class="j_chapterName">第一章 開端</h1>
+    <div class="info"><a href="/book/30">夜航</a><a href="/writer/5">甲</a></div>
+    <div class="read-content j_readContent"><p>開頭</p><p>${'正文' * 60}</p></div></div>''';
+    final page = PublicChapterPage(uri, html);
+    expect(page.isChapter('夜航', '甲', 1), isTrue);
+    expect(page.isChapter('夜航', '乙', 1), isFalse);
+    expect(page.isChapter('白日', '甲', 1), isFalse);
+    expect(page.isChapter('夜航', '甲', 2), isFalse);
+    expect(page.text(), startsWith('開頭\n正文'));
+    for (final text in ['试读', '\ue007']) {
+      expect(
+        () => PublicChapterPage(uri, html.replaceFirst('開頭', text)).text(),
+        throwsFormatException,
+      );
+    }
+  });
+  test('漫畫採用標題的話號，序號、日期與公告不算話號', () {
+    String entry(int id, String title, String price) =>
+        '''<li class="chapter-item"><a href="/chapter/30/$id"><span class="lz-ep-main"><small>$id</small><strong>$title</strong><small>2026-01-01</small></span><em class="lz-ep-price">$price</em></a></li>''';
+    final html =
+        '''<ul class="catalog-list">
+        ${entry(10, '1.啟程', '免费')}${entry(11, '公告', '免费')}
+        ${entry(12, '2.5 番外', '免费')}${entry(13, '3 結束', '未知')}
+        ${entry(14, '392', '免费')}${entry(15, '第656回', '免费')}
+        ${entry(16, '2026年停更公告', '免费')}${entry(17, '2026-01-01 休刊通知', '免费')}
+        ${entry(18, '2026 新年公告', '免费')}</ul>''';
+    final rows = PublicChapterPage(comic, html).directory(comic: true);
+    expect(rows.map((e) => e.title), ['第1話 啟程', '第3話 結束', '第392話', '第656回']);
+    expect(rows.map((e) => e.isVip), [false, true, false, false]);
+  });
+  test('漫畫驗證作品名、話號、每頁標籤、次序與總頁數，只讀正文區', () {
+    final uri = comic.resolve('/chapter/30/10');
+    const html = '''<title>夜航 1.啟程 - 漫畫</title><main id="mainView"><ul class="comic-list">
+      <li class="comic-page" data-index="1"><img alt="1.啟程 第1页" src="/p1"></li>
+      <li class="comic-page" data-index="2"><img alt="1.啟程 第2页" src="/p2"></li>
+      </ul><p class="read-pos">1/2</p></main><img src="/other">''';
+    final page = PublicChapterPage(uri, html);
+    expect(page.isChapter('夜航', '', 1), isTrue);
+    expect(page.isChapter('夜航', '', 2), isFalse);
+    expect(page.isChapter('其他', '', 1), isFalse);
+    for (final label in ['392', '第656回']) {
+      final chapter = PublicChapterPage(uri, html.replaceAll('1.啟程', label));
+      expect(chapter.isChapter('夜航', '', label == '392' ? 392 : 656), isTrue);
+      expect(chapter.images(), hasLength(2));
+    }
+    expect(page.images().map((e) => e.path), ['/p1', '/p2']);
+    for (final bad in [
+      html.replaceFirst('1/2', '1/3'),
+      html.replaceFirst('第2页', '第1页'),
+      html.replaceFirst('/p2', '/p1'),
+      html.replaceFirst('index="2"', 'index="3"'),
+    ]) {
+      expect(() => PublicChapterPage(uri, bad).images(), throwsFormatException);
+    }
+  });
+}

@@ -242,7 +242,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     else
       context.ui('未讀'),
     if (book.latestChapterTitle case final latest? when latest.isNotEmpty)
-      context.ui('更新至 $latest'),
+      context.ui(PublicBook.owns(book) ? '來源目錄至 $latest' : '更新至 $latest'),
   ].join(' · ');
 
   String _summary(Book book) => '${_metadata(book)}\n${_progress(book)}';

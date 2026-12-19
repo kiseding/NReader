@@ -145,6 +145,30 @@ void main() {
         count: 1,
       ),
     );
+    test('逐頁編號的漫畫若兩個網址回傳相同內容，拒絕整話以免頁碼錯位', () async {
+      const site = 'https://kkwebtoon.com';
+      const index = '$site/comic/30';
+      const chapter = '$site/chapter/30/1';
+      results = [Uri.parse(index)];
+      html = {
+        index:
+            '''<h1>星河</h1><ul class="catalog-list"><li class="chapter-item">
+        <a href="$chapter"><span class="lz-ep-main"><strong>1</strong></span>
+        <em class="lz-ep-price">免费</em></a></li></ul>''',
+        chapter: '''<title>星河 1 - 漫畫</title><main id="mainView"><ul class="comic-list">
+        <li class="comic-page" data-index="1"><img alt="1 第1页" src="/1"></li>
+        <li class="comic-page" data-index="2"><img alt="1 第2页" src="/copy"></li>
+        </ul><p class="read-pos">1/2</p></main>''',
+      };
+      await expectLater(
+        mobile.lookup(query('comic'), CancelToken()),
+        throwsA(isA<CatalogFailure>()),
+      );
+      expect(calls, contains('$site/copy'));
+      html[chapter] = html[chapter]!.replaceFirst('/copy', '/2');
+      final found = await mobile.lookup(query('comic'), CancelToken());
+      expect(found!.entries.single.pages, hasLength(2));
+    });
     test('同一話按段號合併，缺段、換樓主、重號都不採用，換簽名仍須核對舊頁序', () async {
       final second = thread.resolve('/p/124');
       results = [second, thread];
