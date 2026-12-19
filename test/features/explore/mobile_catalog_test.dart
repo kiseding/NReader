@@ -137,14 +137,60 @@ void main() {
         },
       );
     });
-    CatalogQuery query(String kind) => CatalogQuery(
+    CatalogQuery query(String kind, {String author = ''}) => CatalogQuery(
       ChatReply(
         '',
-        [(title: '星河', author: '', kind: kind)],
+        [(title: '星河', author: author, kind: kind)],
         catalog: true,
         count: 1,
       ),
     );
+    for (final first in ['', '小雨']) {
+      test('作者從「$first」變成有填或留空，同站同章沿用書架的書與進度', () async {
+        const index = 'https://a.example/book';
+        results = [Uri.parse(index)];
+        html = {
+          index: '<h1>星河</h1><main><a href="/3">第三回</a></main>',
+          'https://a.example/3': '<h1>第三回</h1><article>${'正文' * 60}</article>',
+        };
+        Future<ChatCatalog> find(String author) async => (await mobile.lookup(
+          query('novel', author: author),
+          CancelToken(),
+        ))!;
+        final copy = (await find(first)).shelfCopy!;
+        final saved = await shelf.save(copy.info, copy.toc);
+        await shelf.provider.bookDao.upsert(saved..charOffset = 42);
+        final other = first.isEmpty ? '小雨' : '';
+        final found = await find(other);
+        expect(found.shelfCopy!.info.bookUrl, isNot(saved.bookUrl));
+        final reused = await mobile.existingCopy(found);
+        expect(reused!.shelfCopy!.info.bookUrl, saved.bookUrl);
+        expect(reused.entries.single.chapterUrl, copy.toc.single.url);
+        expect((await shelf.books()).single.charOffset, 42);
+        if (first.isNotEmpty) {
+          expect(await mobile.existingCopy(await find('另一位')), isNull);
+        }
+        html[index] = '<h1>星河</h1><main><a href="/other">第三回</a></main>';
+        html['https://a.example/other'] = html['https://a.example/3']!;
+        expect(await mobile.existingCopy(await find(other)), isNull);
+      });
+    }
+    test('同名漫畫補上作者時須逐頁吻合，不以同網址取代已存圖片', () async {
+      results = [thread];
+      html['$thread'] = post;
+      final copy = (await mobile.lookup(
+        query('comic'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final saved = await shelf.save(copy.info, copy.toc);
+      Future<ChatCatalog?> match() async => mobile.existingCopy(
+        (await mobile.lookup(query('comic', author: '小雨'), CancelToken()))!,
+      );
+      expect((await match())!.shelfCopy!.info.bookUrl, saved.bookUrl);
+      html['$thread'] = post.replaceFirst('src="/2"', 'src="/4"');
+      expect(await match(), isNull);
+      expect((await shelf.books()).single.bookUrl, saved.bookUrl);
+    });
     test('逐頁編號的漫畫若兩個網址回傳相同內容，拒絕整話以免頁碼錯位', () async {
       const site = 'https://kkwebtoon.com';
       const index = '$site/comic/30';

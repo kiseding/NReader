@@ -399,14 +399,23 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 : '目前找不到這些章節的免費來源，可檢查已啟用的書源或稍後重試。';
           } else {
             status = 'found';
+            final count = catalog.entries.length;
             if (widget.shelfMode && mounted && !token.isCancelled) {
               final copy = catalog.shelfCopy;
               if (copy != null) {
                 try {
-                  await AiShelf(context.read<BookshelfProvider>())
-                      .save(copy.info, copy.toc, token: token);
+                  final shelf = AiShelf(context.read<BookshelfProvider>());
+                  final existing = await MobileCatalog(shelf)
+                      .existingCopy(catalog);
+                  if (!mounted || token.isCancelled) return;
+                  if (existing == null) {
+                    await shelf.save(copy.info, copy.toc, token: token);
+                    notice = '已加入 AI 書架，點書名即可閱讀。';
+                  } else {
+                    catalog = existing;
+                    notice = '這本書已在 AI 書架，點書名即可繼續閱讀。';
+                  }
                   if (mounted) await _reloadShelf();
-                  notice = '已加入 AI 書架，點書名即可閱讀。';
                 } catch (_) {
                   notice = '找到章節，但無法加入 AI 書架。請確認分組是否已滿。';
                 }
@@ -414,9 +423,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 notice = '只找到外部章節連結，尚未加入 AI 書架。';
               }
             }
-            if (reply.chapter == null && catalog.entries.length < reply.count) {
-              notice =
-                  '${notice ?? ''}目前只找到 ${catalog.entries.length} 個可免費閱讀的章節。';
+            if (reply.chapter == null && count < reply.count) {
+              notice = '${notice ?? ''}目前只找到 $count 個可免費閱讀的章節。';
             }
           }
         } on CatalogFailure catch (error) {

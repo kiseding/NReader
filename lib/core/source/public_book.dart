@@ -24,6 +24,11 @@ class PublicBook {
   static const _images = 'public.images';
   static const _parts = 'public.parts';
   static const _hashes = 'public.hashes';
+  static bool sameVerifiedImages(BookChapter saved, BookChapter verified) {
+    final hashes = saved.getVariable(_hashes);
+    return hashes.isNotEmpty && hashes == verified.getVariable(_hashes);
+  }
+
   static List<Uri> parts(BookChapter row) => _links(row.getVariable(_parts));
   static bool matchesImage(BookChapter row, int index, Uint8List bytes) {
     final encoded = row.getVariable(_hashes);
