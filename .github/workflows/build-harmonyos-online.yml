@@ -81,7 +81,9 @@ jobs:
           ref=de75b95acab28ac390fa4e466dc96964baa7fb45501e24d9db368e0180e810e4
           git init --object-format=sha256 ohos_plugins
           git -C ohos_plugins remote add origin https://github.com/kiseding/koyze-music.git
-          git -C ohos_plugins fetch --depth=1 --filter=blob:none origin "$ref"
+          # Fetch blobs up front: Git for Windows failed to lazy-load this SHA-256 tree.
+          git -C ohos_plugins fetch --no-tags --depth=1 origin "$ref"
+          test "$(git -C ohos_plugins rev-parse FETCH_HEAD)" = "$ref"
           git -C ohos_plugins checkout FETCH_HEAD -- third_party/{shared_preferences,shared_preferences_ohos,path_provider,path_provider_ohos}
 
       - name: 下载华为 Command Line Tools（复用分卷）
