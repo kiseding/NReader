@@ -12,7 +12,6 @@ import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:synchronized/synchronized.dart';
 
 import 'bookmark_sync.dart';
-import 'ai_find_sync.dart';
 import 'highlight_sync.dart';
 import 'bookshelf_sync.dart';
 import 'google_drive_auth.dart';
@@ -396,7 +395,6 @@ class SyncService {
     ShelfGroupSync(isOpen: service.isBookOpen),
     BookmarkSync(),
     HighlightSync(),
-    AiFindSync(),
     ReadStatsSync(settings: service._settings, bases: service._bases),
     SettingsSync(),
     ...LoginDataSync.kinds(),

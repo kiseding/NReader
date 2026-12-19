@@ -209,7 +209,7 @@ void main() {
     }
 
     await openMore();
-    for (final label in ['分組與篩選', '排序方式', '加入書源', '校驗與修復']) {
+    for (final label in ['分組與篩選', '排序方式', '加入書源', '書源校驗']) {
       expect(
         find.descendant(
           of: find.ancestor(of: find.text(label), matching: find.byType(Row)),
@@ -230,9 +230,11 @@ void main() {
     await tester.pumpAndSettle();
 
     await openMore();
-    await tester.tap(find.text('校驗與修復'));
+    await tester.tap(find.text('書源校驗'));
     await tester.pumpAndSettle();
-    expect(find.text('AI 服務設定'), findsOneWidget);
+    expect(find.text('AI 服務設定'), findsNothing);
+    expect(find.text('校驗所有書源'), findsOneWidget);
+    expect(find.text('清除校驗標記'), findsOneWidget);
     await tester.tapAt(const Offset(5, 590));
     await tester.pumpAndSettle();
 
@@ -268,7 +270,7 @@ void main() {
 
     await openBatch();
     expect(enabled('連續選取'), isFalse);
-    for (final label in ['啟用與停用', '分組', '匯出與分享', '校驗與修復']) {
+    for (final label in ['啟用與停用', '分組', '匯出與分享', '書源校驗']) {
       expect(
         find.descendant(
           of: find.ancestor(of: find.text(label), matching: find.byType(Row)),

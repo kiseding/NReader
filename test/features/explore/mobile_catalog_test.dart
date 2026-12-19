@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:night_reader/core/database/app_database.dart';
 import 'package:night_reader/core/database/dao/book_dao.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
@@ -14,6 +14,7 @@ import 'package:night_reader/core/engine/web_book/complete_content_fetcher.dart'
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/source/public_pages.dart';
+import 'package:night_reader/core/storage/reader_chapter_content_store.dart';
 import 'package:night_reader/features/bookshelf/ai_shelf.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'package:night_reader/features/explore/chat_catalog.dart';
@@ -107,6 +108,7 @@ void main() {
       await getIt.reset();
       setupTestDI();
       SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       addTearDown(db.close);
       getIt
@@ -236,6 +238,161 @@ void main() {
         'https://tieba.baidu.com/1?token=a%2Bb&p=1\nhttps://tieba.baidu.com/2\nhttps://tieba.baidu.com/3',
       );
     });
+    test('換源指令不使用舊站，成功時更新快取，沒找到時保留原進度與正文', () async {
+      const a = 'https://a.example';
+      const b = 'https://b.example';
+      const toc = '<h1>星河</h1><main><a href="/3">第三回</a></main>';
+      results = [Uri.parse('$a/book')];
+      html = {
+        '$a/book': toc,
+        '$a/3': '<h1>第三回</h1><article>${'舊文' * 60}</article>',
+      };
+      final copy = (await mobile.lookup(
+        query('novel'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final book = await shelf.save(copy.info, copy.toc);
+      await shelf.provider.bookDao.upsert(
+        book
+          ..charOffset = 32
+          ..durChapterTime = 50,
+      );
+      final chapters = shelf.provider.chapterDao;
+      final store = ReaderChapterContentStore(
+        chapterDao: chapters,
+        contentDao: chapters.attachedDatabase.readerChapterContentDao,
+      );
+      final row = (await chapters.getByBook(book.bookUrl)).single;
+      await store.saveRawContent(book: book, chapter: row, content: '舊文' * 60);
+      calls.clear();
+      await expectLater(
+        mobile.switchSource(book, CancelToken()),
+        throwsFormatException,
+      );
+      expect(calls, isEmpty);
+      expect(await store.getRawContent(book: book, chapter: row), '舊文' * 60);
+      results.add(Uri.parse('$b/book'));
+      html['$b/book'] = toc.replaceFirst(
+        '</main>',
+        '<a href="/4">第四回</a></main>',
+      );
+      html['$b/3'] = '<h1>第四回</h1><article>${'新文' * 60}</article>';
+      await expectLater(
+        mobile.switchSource(book, CancelToken()),
+        throwsFormatException,
+      );
+      expect((await shelf.books()).single.originName, 'a.example');
+      html['$b/3'] = html['$b/3']!.replaceAll('第四回', '第三回');
+      final changed = await mobile.switchSource(
+        book,
+        CancelToken(),
+        chapter: 3,
+      );
+      expect(changed.originName, 'b.example');
+      expect(changed.totalChapterNum, 1);
+      expect(changed.latestChapterTitle, '第三回');
+      expect(changed.charOffset, 32);
+      expect(changed.bookUrl, book.bookUrl);
+      expect((await shelf.books()).length, 1);
+      expect(
+        PublicBook.primary((await chapters.getByBook(book.bookUrl)).single)
+            .host,
+        'b.example',
+      );
+      expect(await store.getRawContent(book: book, chapter: row), '新文' * 60);
+      expect(calls.join(), isNot(contains('a.example')));
+      await expectLater(
+        shelf.save(copy.info, copy.toc, updating: true, checkedAgainst: [row]),
+        throwsFormatException,
+      );
+      expect(
+        PublicBook.primary((await chapters.getByBook(book.bookUrl)).single)
+            .host,
+        'b.example',
+      );
+    });
+    test('漫畫換源拒絕少頁和錯序，核對通過才儲存整話網址', () async {
+      const a = 'https://a.example';
+      const b = 'https://b.example';
+      String page(String order) =>
+          '<h1>星河 第3話</h1><article>${order.split('').map((n) => '<img src="/$n">').join()}</article>';
+      results = [Uri.parse('$a/issue')];
+      html['$a/issue'] = page('123');
+      final copy = (await mobile.lookup(
+        query('comic'),
+        CancelToken(),
+      ))!.shelfCopy!;
+      final book = await shelf.save(copy.info, copy.toc);
+      results = [Uri.parse('$b/issue')];
+      Future<List<String>> pages() async => PublicBook.images(
+        (await shelf.provider.chapterDao.getByBook(book.bookUrl)).single,
+      ).map((u) => '$u').toList();
+      for (final order in ['12', '132']) {
+        html['$b/issue'] = page(order);
+        await expectLater(
+          mobile.switchSource(book, CancelToken()),
+          throwsFormatException,
+        );
+        expect(await pages(), ['$a/1', '$a/2', '$a/3']);
+      }
+      html['$b/issue'] = page('123');
+      await mobile.switchSource(book, CancelToken());
+      expect(await pages(), ['$b/1', '$b/2', '$b/3']);
+    });
+    test('第二次工具搜尋的候選能核對，成功後不另送搜尋請求', () async {
+      final hit = Uri.parse('https://second.example/book');
+      final catalog = MobileCatalog(
+        shelf,
+        candidates: [
+          for (var i = 0; i < 19; i++) Uri.parse('https://$i.example/miss'),
+          hit,
+        ],
+        openPages: (t) => _Pages(t, html, calls),
+        search: (_, _) async => fail('已經找到目標章節'),
+      );
+      html['$hit'] = '<h1>星河</h1><main><a href="/3">第三回</a></main>';
+      html['https://second.example/3'] =
+          '<h1>第三回</h1><article>${'正文' * 60}</article>';
+      final found = await catalog.lookup(query('novel'), CancelToken());
+      expect(found!.entries.single.url!.host, 'second.example');
+    });
+    test('較新的目錄有收費章，第二次搜尋不能用較舊章節冒充最新', () async {
+      final fromTool = Uri.parse('https://tool.example/book');
+      final fromSearch = Uri.parse('https://search.example/book');
+      final catalog = MobileCatalog(
+        shelf,
+        candidates: [fromTool],
+        openPages: (t) => _Pages(t, html, calls),
+        search: (q, t) async => [
+          for (var i = 0; i < 9; i++) Uri.parse('https://$i.example/miss'),
+          fromSearch,
+        ],
+      );
+      html = {
+        '$fromTool': '<h1>星河</h1><main><a class="vip" href="/4">第4章</a></main>',
+        '$fromSearch': '<h1>星河</h1><main><a href="/3">第3章</a></main>',
+        'https://search.example/3':
+            '<h1>第3章</h1><article>${'舊文' * 60}</article>',
+      };
+      await expectLater(
+        catalog.lookup(query('novel'), CancelToken()),
+        throwsFormatException,
+      );
+      expect(calls, isNot(contains('https://search.example/3')));
+      final reply = ChatReply(
+        '',
+        query('novel').reply.books,
+        catalog: true,
+        count: 2,
+      );
+      await expectLater(
+        lookupCatalog(reply, CancelToken(), [
+          (_, _) async => const ChatCatalog('舊站', [CatalogEntry('第3章')]),
+          catalog.lookup,
+        ]),
+        throwsFormatException,
+      );
+    });
     test('續讀先查已記錄目錄，失效才重搜，換域名補章保留快取鍵與字元位置', () async {
       const site = 'https://a.example';
       const next = 'https://b.example';
@@ -280,6 +437,7 @@ void main() {
       );
       expect(searches.single, isNot(contains('第3章')));
       expect(fixed!.book.chapterIndex, 2);
+      expect(fixed.notice, contains('沒有新增'));
       expect(fixed.book.charOffset, 43);
       expect(PublicBook.indexes(fixed.book).first.host, 'b.example');
       final rows = await shelf.provider.chapterDao.getByBook(book.bookUrl);
@@ -287,6 +445,9 @@ void main() {
       expect(rows.last.url, '$site/3');
       expect(PublicBook.primary(rows.last).toString(), '$next/3');
       expect(await shelf.chapterIndex(book, rows.last.url), 2);
+      html['$next/new'] = toc([1, 2, 3, 4]);
+      html['$next/4'] = chapter(4);
+      expect((await mobile.check(fixed.book, token)).newChapterCount, 1);
       html.clear();
       results.clear();
       final offline = await shelf.resume(
@@ -343,22 +504,12 @@ void main() {
       );
       expect(searches, isEmpty);
     });
-    test('使用 OpenCode Go 預設模型時說明搜尋限制，不另送聊天請求', () async {
-      await AiRepairSettings().save((
-        baseUrl: 'https://opencode.ai/inference/go/openai/v1',
-        model: 'deepseek-v4.1-flash',
-        apiKey: '',
-        effort: '',
-      ));
+    test('未設定獨立搜尋時不另送聊天請求', () async {
       final go = MobileCatalog(shelf, openPages: (t) => _Pages(t, html, calls));
       await expectLater(
         go.lookup(query('comic'), CancelToken()),
         throwsA(
-          isA<CatalogFailure>().having(
-            (e) => e.message,
-            '原因',
-            contains('OpenCode Go'),
-          ),
+          isA<CatalogFailure>().having((e) => e.message, '原因', contains('搜尋')),
         ),
       );
       expect(calls, isEmpty);

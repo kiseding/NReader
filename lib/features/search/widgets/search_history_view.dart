@@ -10,7 +10,6 @@ import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
 import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 
-import '../ai_find/ai_find_page.dart';
 import '../search_provider.dart';
 
 /// SearchHistoryView - 搜尋歷史顯示元件
@@ -79,14 +78,25 @@ class _SearchHistoryViewState extends State<SearchHistoryView> {
                     size: 20,
                     color: chrome.sectionText,
                   ),
-                  // 同一筆在列的字沒變時不重建，報告照 id 拿最新讀到的。
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => AiFindPage(
-                        record: provider.pastFindById(find.id) ?? find,
-                      ),
-                    ),
-                  ),
+                  onTap: () {
+                    final record = provider.pastFindById(find.id) ?? find;
+                    showAppAlert<bool>(
+                      context: context,
+                      title: record.description,
+                      translateTitle: false,
+                      translateMessage: false,
+                      message: [
+                        record.summary,
+                        record.failure,
+                        for (final pick in record.picks)
+                          '${pick.book.name}　${pick.reason}',
+                        if (record.passed.isNotEmpty) '未推薦',
+                        for (final pick in record.passed)
+                          '${pick.book.name}　${pick.reason}',
+                      ].where((s) => s.isNotEmpty).join('\n\n'),
+                      actions: const [AppAlertAction(label: '關閉', value: true)],
+                    );
+                  },
                   onLongPress: () => _confirmDeleteFind(context, find),
                 ),
             ],

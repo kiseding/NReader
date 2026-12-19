@@ -4,7 +4,7 @@ import 'package:night_reader/core/engine/js/replacement_js.dart';
 import 'dart:async';
 import 'dart:isolate';
 
-import 'package:night_reader/core/ai_replace_rule/ai_replace_rule_matches.dart';
+import 'package:night_reader/core/engine/replace_rule_matches.dart';
 import 'package:night_reader/core/chinese/replace_rule_script.dart';
 import 'package:night_reader/core/models/replace_rule.dart';
 
@@ -23,7 +23,7 @@ final class ReplaceRulePreviewDone extends ReplaceRulePreviewResult {
   const ReplaceRulePreviewDone(this.text, {this.changes});
 
   final String text;
-  final AiReplaceRuleChanges? changes;
+  final ReplaceRuleChanges? changes;
 
   @override
   String get display => text;
@@ -143,7 +143,7 @@ class _PreviewRun {
     switch (message) {
       case ('rule', final int index):
         _deadline.start(_rules[index]);
-      case ('done', final String text, final AiReplaceRuleChanges? changes):
+      case ('done', final String text, final ReplaceRuleChanges? changes):
         finish(ReplaceRulePreviewDone(text, changes: changes));
       case ('invalid', final String reason, final String? feedback):
         finish(ReplaceRulePreviewInvalid(reason, feedback: feedback));
@@ -178,18 +178,18 @@ void _previewMain(
   // 處理，不然結束時整個 App 中止（[QuickJsRuntime2.interruptible]）。
   QuickJsRuntime2.interruptible = false;
   final (reply, variants, input, selection) = args;
-  AiReplaceRuleChanges? changes;
+  ReplaceRuleChanges? changes;
   var text = input;
   for (var i = 0; i < variants.length; i++) {
     reply.send(('rule', i));
     if (selection != null) {
       try {
-        changes = measureAiReplaceRuleChanges(text, variants[i], selection);
+        changes = measureReplaceRuleChanges(text, variants[i], selection);
       } on FormatException catch (error) {
         reply.send((
           'invalid',
           error.message,
-          error is AiReplaceRuleTrialException ? error.feedback : null,
+          error is ReplaceRuleTrialException ? error.feedback : null,
         ));
         return;
       }

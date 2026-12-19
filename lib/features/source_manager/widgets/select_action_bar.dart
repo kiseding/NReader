@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/theme/app_haptics.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
-import 'package:night_reader/features/source_manager/ai_repair/repair_runs.dart';
+import 'package:night_reader/core/background_work/background_run.dart';
 import 'package:night_reader/shared/layout/readable_width.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
@@ -32,7 +32,6 @@ class SelectActionBar extends StatelessWidget {
   final VoidCallback onExport;
   final VoidCallback onShare;
   final VoidCallback onCheckSource;
-  final VoidCallback onAiRepair;
   final VoidCallback onClearCheckMarks;
   final VoidCallback onDelete;
   final bool externallyBusy;
@@ -52,7 +51,6 @@ class SelectActionBar extends StatelessWidget {
     required this.onExport,
     required this.onShare,
     required this.onCheckSource,
-    required this.onAiRepair,
     required this.onClearCheckMarks,
     required this.onDelete,
     this.externallyBusy = false,
@@ -167,10 +165,10 @@ class SelectActionBar extends StatelessWidget {
     ),
     const GlassMenuDivider(),
     const GlassMenuItem(value: 'menu_share', label: '匯出與分享', submenu: true),
-    const GlassMenuItem(value: 'menu_check', label: '校驗與修復', submenu: true),
+    const GlassMenuItem(value: 'menu_check', label: '書源校驗', submenu: true),
   ];
 
-  /// 第二層；校驗與 AI 修復在有背景工作跑的時候是灰的：一次一件（ADR 0058）。
+  /// 第二層；校驗在有背景工作跑的時候是灰的：一次一件（ADR 0058）。
   static Map<String, List<GlassMenuEntry<String>>> _submenus() => {
     'menu_toggle': [
       GlassMenuItem(
@@ -223,12 +221,6 @@ class SelectActionBar extends StatelessWidget {
         label: '校驗選中',
       ),
       GlassMenuItem(
-        value: 'ai_repair',
-        enabled: backgroundWorkIdle(),
-        icon: Icons.auto_fix_high_outlined,
-        label: 'AI 修復選中',
-      ),
-      GlassMenuItem(
         value: 'clear_check_marks',
         icon: Icons.layers_clear_outlined,
         label: '清除校驗標記',
@@ -271,8 +263,6 @@ class SelectActionBar extends StatelessWidget {
         onShare();
       case 'check':
         onCheckSource();
-      case 'ai_repair':
-        onAiRepair();
       case 'clear_check_marks':
         onClearCheckMarks();
     }

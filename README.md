@@ -2,9 +2,11 @@
 
 > Nreader 以夜讀為基礎。在書架點星光進入獨立的「AI 書架」，從「更多 → AI 服務」設定找書模型。說出作品名，手機會找免費章節，驗證成功後自動入架。輸入「繼續閱讀」或「繼續看《書名》」即可按需檢查更新並回到上次的位置，無需自架伺服器。也可以在普通書架長按書籍加入。下方網站與下載連結指向夜讀上游發行版，未包含此功能。
 
-AI 書架先查已啟用的書源。來源不足時，AI 找書和 AI 書架都可用找書服務搜尋公開網頁。請選能聯網並回傳搜尋來源的 API 和模型，例如 DeepSeek 官方 `deepseek-flash`、OpenAI Responses、Anthropic Messages 或 OpenRouter。搜尋可能另外計費。OpenCode Go 的 DeepSeek 模型可用於對話及查已啟用的書源，目前無法用於手機跨站搜尋。
+在「AI 服務」填入支援工具呼叫的 OpenAI 相容服務網址（例如 `https://api.openai.com/v1`）、金鑰和模型名稱。跨站搜尋預設關閉，可選 Bing（免搜尋金鑰）、SearXNG（須支援 JSON）或 Tavily（另填搜尋金鑰）。服務可能計費。模型與搜尋各自設定，手機只從已啟用書源、結構化搜尋結果和可辨認的公開目錄驗證章節。目錄進度不代表每一章都能免費閱讀。
 
 手機只解析允許自動存取的公開 HTTPS 靜態網頁，跳過需登入、驗證、付費或無法確認的內容。漫畫按頁序整理，論壇只收樓主正文，全程不用辨識圖片。離線前請先下載。原「發現」頁另有選用的[個人書庫](server/README.md)。
+
+在 AI 書架試試「看《西遊記》第一回」「繼續閱讀」「檢查更新《西遊記》」或「換源《西遊記》第一回」。換源會為公開網頁書核對另一站的同一章，成功才替換該章快取。未指定章號時，接續剛查詢的章節或上次閱讀的位置。一般書源的書仍可在詳情頁換源。新加入的書預設於續讀或收到指令時檢查更新。
 
 <p align="center">
   <a href="https://bennytsai1234.github.io/Night-Reader/"><img src="docs/readme/hero.webp" width="100%" alt="夜讀：讀網路小說、漫畫、有聲書與 TXT、EPUB，書源相容 Legado。免費、開源、沒有廣告"></a>
@@ -22,15 +24,11 @@ AI 書架先查已啟用的書源。來源不足時，AI 找書和 AI 書架都�
 
 <p align="center"><img src="docs/readme/reading.webp" width="100%" alt="流暢：開書、換頁都不掉幀；六種風格：白天、晚上各選一個，正文可以另選，晚上可以純黑；朗讀：標出正在讀的那句，從選到的地方開始念，可以定時停"></p>
 
-<p align="center"><img src="docs/readme/tidy.webp" width="100%" alt="隱藏廣告：長按選字按「隱藏」，套用替換規則的書都不再出現；正文整理：替換規則清掉雜訊，簡體轉成繁體，選一段字，自己的 AI 服務也能找出替換規則，網站亂換行時，替一本書打開「重新分段」；隱藏狀態列：整個螢幕都是正文；統一封面：書架上的書不用書源的封面"></p>
-
 <p align="center"><img src="docs/readme/kinds.webp" width="100%" alt="漫畫：漫畫書源一路往下捲，CBZ 與圖片資料夾也能匯入；有聲書：一集一集聽，離開播放器也能從書架暫停、繼續，要離線聽可以選範圍下載；插圖：打開「顯示插圖」，正文與 EPUB 的圖夾在字中間"></p>
 
 <p align="center"><img src="docs/readme/library.webp" width="100%" alt="多書源搜尋：繁簡一起找，同一本書合成一筆；換源：照章名與章號找回讀到的那一章，書籤和標註都還在。某一章抓不到時，可以只向別的書源借這一章，不用整本換源；整本下載：小說與漫畫放上書架就整本下載，沒網路也能讀；本地書：TXT、EPUB 匯入自動分章；多台同步：經 WebDAV，Android 也能用 Google 雲端硬碟"></p>
 
 <p align="center"><img src="docs/readme/records.webp" width="100%" alt="閱讀統計：今天、本週、總計，有聲書的收聽也算；書籤：留一句記號，換源、同步後換手機也還在；標註與備忘：選字畫上底色或底線，旁邊寫一段自己的備忘；書架分組：自己建分組，一本書可以同時在好幾組"></p>
-
-<p align="center"><img src="docs/readme/sources.webp" width="100%" alt="書源校驗：批次找出失效的書源，也能逐步除錯；AI 修復：用自己的 AI 服務修好壞掉的書源，校驗通過才換上，也能一次修一批；AI 建立書源：貼一個網址，自己的 AI 服務寫出書源，校驗通過才加入，付費、要登入的網站不建立；AI 找書：寫一段想看的，用自己的 AI 服務在書源裡搜尋、看詳情、讀章節、看書架與發現頁，推薦幾本並寫理由，看過沒推薦的也列出原因。夜讀不附書源，網路上搜「Legado 書源」，Android 上在書源網站點「一鍵導入」就會打開夜讀"></p>
 
 <p align="center"><a href="https://github.com/bennytsai1234/Night-Reader/releases/latest"><img src="docs/readme/download.webp" width="100%" alt="下載夜讀"></a></p>
 

@@ -12,7 +12,7 @@ import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/background_work/background_work.dart';
 import 'package:night_reader/core/background_work/reading_fetches.dart';
-import 'package:night_reader/features/source_manager/ai_repair/repair_runs.dart';
+import 'package:night_reader/core/background_work/background_run.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'search_model.dart';
@@ -23,12 +23,12 @@ import 'search_run.dart';
 /// 抓章（ADR 0070）。一次只有一件；測試換成自己的一份。
 class BackgroundSearches {
   BackgroundSearches({
-    RepairRuns? runs,
+    BackgroundRuns? runs,
     BackgroundWork? work,
     Future<Directory> Function()? directory,
     ReadingFetches? readingFetches,
     this.loader,
-  }) : runs = runs ?? RepairRuns(newEndsPaused: true),
+  }) : runs = runs ?? BackgroundRuns(newEndsPaused: true),
        work = work ?? BackgroundWork.instance,
        readingFetches = readingFetches ?? ReadingFetches.instance,
        _directory = directory ?? _defaultDirectory;
@@ -36,7 +36,7 @@ class BackgroundSearches {
   static BackgroundSearches instance = BackgroundSearches();
 
   /// 暫停中的那件不擋新的一件：再把一次搜尋放到背景時它就結束（同修書源）。
-  final RepairRuns runs;
+  final BackgroundRuns runs;
   final BackgroundWork work;
   final ReadingFetches readingFetches;
   final Future<Directory> Function() _directory;
@@ -293,7 +293,7 @@ _Restored? _readResults(String path) {
 /// 一件放到背景的搜尋（ADR 0070，ADR 0058 的第五件背景工作）：搜尋頁關了照跑，
 /// 通知欄標題「搜尋書籍 · 關鍵字」、內文同搜尋頁的進度那一列。暫停是不再送
 /// 新的書源、正在搜的取消，按繼續只搜沒搜完的；結束是結果留著、不再續搜。
-class BackgroundSearchRun extends RepairRun implements SearchRecorder {
+class BackgroundSearchRun extends BackgroundRun implements SearchRecorder {
   BackgroundSearchRun(this.search, {required this._file, super.work})
     : _headerWritten = false {
     _adopt();

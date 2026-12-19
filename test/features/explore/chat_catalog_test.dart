@@ -111,22 +111,7 @@ void main() {
     expect(opened.toString(), 'https://cdn.example/10.png?x=3');
     expect(copied, 'https://cdn.example/2.png\nhttps://cdn.example/10.png?x=3');
   });
-  test('只在連線後提供書庫介面，動作、參數和實作一致', () {
-    final offline = discoveryPrompt(libraryConnected: false);
-    expect(offline.role, 'system');
-    expect(offline.content, isNot(contains('POST /catalog')));
-    final online = discoveryPrompt(libraryConnected: true).content;
-    for (final action in [
-      'chat',
-      'recommend',
-      'catalog',
-      'publicComic',
-      'sourceCatalog',
-      'POST /catalog',
-      'chapter_missing',
-    ]) {
-      expect(online, contains(action));
-    }
+  test('拒絕未支援的動作，依追問決定數量和章號', () {
     expect(
       () => ChatReply.parse('{"action":"download","books":[],"text":"ok"}'),
       throwsFormatException,
@@ -182,6 +167,20 @@ void main() {
     const signed = '<a class="works-author-name">甲</a>$page';
     expect(comicDirectory(signed, '星河', index, author: '乙'), isNull);
     expect(comicDirectory(signed, '星河', index, author: '甲'), isNotNull);
+  });
+  test('推薦只保留指定類別的書卡和說明，追問沿用顯示的作品', () {
+    const novel = (title: '夜航', author: '某人', kind: 'novel');
+    const mixed = ChatReply('漫畫星河，小說夜航', [book, novel]);
+    final result = mixed.resolve('輕鬆的小說', []);
+    expect(result.books, [novel]);
+    expect(result.text, isNot(contains('星河')));
+    expect(
+      const ChatReply('', []).resolve('最新一章', result.books).books.single,
+      novel,
+    );
+    expect(mixed.resolve('推荐悬疑漫画', []).books, [book]);
+    expect(mixed.resolve('漫画和小说都行', []).books, [book, novel]);
+    expect(const ChatReply('星河', [book]).resolve('推荐小说', []).books, isEmpty);
   });
   test('一般推薦不查目錄，追問指定作品可從書名號辨認漫畫', () {
     const suggestion = ChatReply('推薦這一本', [book]);

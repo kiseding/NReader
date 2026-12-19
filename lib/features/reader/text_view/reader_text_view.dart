@@ -66,7 +66,6 @@ class ReaderTextView extends StatefulWidget {
     this.onSelectionBlocked,
     this.onHideText,
     this.onReplaceText,
-    this.onAiReplaceText,
     this.onBookmarkText,
     this.marks,
     this.onHighlightText,
@@ -117,8 +116,6 @@ class ReaderTextView extends StatefulWidget {
   /// 選字選單的「替換」：把選到的字照段落切開交給上層，打開替換規則的
   /// 編輯畫面；沒給就不顯示這個按鈕。
   final ValueChanged<ParagraphSelection>? onReplaceText;
-
-  final ValueChanged<ParagraphSelection>? onAiReplaceText;
 
   /// 選字選單的「書籤」：在選到的字那一句的開頭留一個書籤
   /// （[ReaderTextSelection.asBookmark]）。沒給就不顯示這個按鈕。
@@ -1658,9 +1655,6 @@ class _ReaderTextViewState extends State<ReaderTextView>
           onReplace: widget.onReplaceText == null
               ? null
               : (selection) => widget.onReplaceText!(selection.inParagraphs),
-          onAiReplace: widget.onAiReplaceText == null
-              ? null
-              : (selection) => widget.onAiReplaceText!(selection.inParagraphs),
           onBookmark: widget.onBookmarkText == null
               ? null
               : (selection) => widget.onBookmarkText!(selection.asBookmark),

@@ -52,10 +52,8 @@ import 'core/background_work/background_work.dart';
 import 'core/storage/book_storage_service.dart';
 import 'core/diagnostics/crash_handler.dart';
 import 'core/startup/startup_retry_gate.dart';
-import 'features/search/ai_find/ai_find_run.dart';
 import 'features/search/search_provider.dart';
 import 'features/search/background_search.dart';
-import 'features/source_manager/ai_repair/repair_runs.dart';
 import 'features/source_manager/source_check_job.dart';
 import 'shared/widgets/animation_latency.dart';
 import 'shared/widgets/skeleton/skeleton_text.dart';
@@ -328,9 +326,7 @@ void _runPostLaunchTasks() {
   unawaited(SearchProvider.prefetchHistory());
   // 上次被收掉的背景工作：收掉留下的通知，暫停的工作讀回來（ADR 0058）。
   BackgroundWork.instance.clearLeftover();
-  unawaited(restorePausedAiFind());
   unawaited(PausedSourceCheck.instance.restore());
-  unawaited(restorePausedRepair());
   unawaited(BackgroundSearches.instance.restore());
   // 書源被刪掉的書架網路書：開 App 前記下的這時才換（ADR 0069）。
   unawaited(

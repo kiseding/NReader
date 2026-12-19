@@ -1,12 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_secrets.dart';
-import 'package:night_reader/core/ai_replace_rule/ai_replace_rule_generator.dart';
 import 'package:night_reader/core/exception/user_error.dart';
-import 'package:night_reader/features/replace_rule/ai_replace_rule_sheet.dart';
 import 'package:night_reader/core/database/dao/replace_rule_dao.dart';
-import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/book/book_extensions.dart';
 import 'package:night_reader/core/models/reading/bookmark.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
@@ -14,10 +10,8 @@ import 'package:night_reader/features/reader/features/bookmark/reader_bookmarks.
 import 'package:night_reader/core/models/reading/highlight.dart';
 import 'package:night_reader/features/reader/features/highlight/reader_highlights.dart';
 import 'package:night_reader/core/models/replace_rule.dart';
-import 'package:night_reader/core/storage/reader_chapter_content_store.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/features/reader/chapter/reader_content_transformer.dart';
-import 'package:night_reader/features/reader/features/replace_rule/reader_ai_replace_rule_book.dart';
 import 'package:night_reader/features/reader/features/replace_rule/selection_source_text.dart';
 import 'package:night_reader/features/reader/text_view/overlay/selection_service.dart';
 import 'package:night_reader/features/reader/chapter/reader_content.dart';
@@ -335,100 +329,6 @@ class ReaderPageCoordinator {
     await _reloadAfterRule(
       replaceDao,
       [saved],
-      done: '已新增替換規則',
-      notReloaded: '已新增替換規則，但正文沒有更新',
-    );
-  }
-
-  Future<void> findReplaceRules(
-    BuildContext context,
-    ParagraphSelection selection,
-  ) async {
-    final book = _host.book;
-    final service = await aiReplaceRuleService(context);
-    if (service == null || !context.mounted) return;
-    final source = await _selectionSource(selection, action: '分析');
-    if (source == null || !context.mounted) return;
-    final bookSource = book.isLocal
-        ? null
-        : await _host.dependencies.sourceDao.getByUrl(book.origin);
-    if (!context.mounted) return;
-    final request = (
-      chapter: source.chapter,
-      selection: (
-        start: source.selectionStart,
-        end: source.selectionStart + source.pattern.length,
-      ),
-      bookName: book.name,
-      sourceName: book.isLocal
-          ? '本地書'
-          : bookSource?.bookSourceName ?? book.originName,
-      scope: book.isLocal ? book.name : book.origin,
-      isLocal: book.isLocal,
-      chineseConvertType: source.chineseConvertType,
-    );
-    final generator = getIt<AiReplaceRuleGenerator>(param1: service);
-    final ids = <int>[];
-    final saved = await AiReplaceRuleSheet.show(
-      context,
-      constraints: ReaderMenuSheet.constraintsFor(context, _host.settings),
-      request: request,
-      generate: (cancelToken, showLoadProgress) async {
-        final contentDao = _host.dependencies.readerChapterContentDao;
-        final current = (
-          number: selection.chapterIndex + 1,
-          text: source.chapter,
-        );
-        // 其他章只走本機讀取。替換用的 JavaScript 也可能發請求。
-        final localRules = source.enabledRules
-            .where(
-              (rule) => !rule.isRegex || !rule.replacement.startsWith('@js:'),
-            )
-            .toList();
-        return generator.generate(
-          request,
-          cancelToken: cancelToken,
-          secrets: bookSource == null
-              ? const {}
-              : await aiRepairSecretsOf(bookSource),
-          currentChapter: current.number,
-          skippedJsRules: localRules.length != source.enabledRules.length,
-          loadChapters: contentDao == null
-              ? null
-              : (job) async {
-                  try {
-                    return await loadAiReplaceRuleChapters(
-                      book: book,
-                      chapters: _host.runtime?.repository.chapters ?? const [],
-                      current: current,
-                      store: ReaderChapterContentStore(
-                        chapterDao: _host.dependencies.chapterDao,
-                        contentDao: contentDao,
-                      ),
-                      enabledRules: localRules,
-                      chineseConvertType: source.chineseConvertType,
-                      cancelToken: cancelToken,
-                      addChapter: job.addChapter,
-                      onProgress: showLoadProgress,
-                    );
-                  } finally {
-                    showLoadProgress(null);
-                  }
-                },
-        );
-      },
-      onSave: (rules) async {
-        final dao = source.replaceDao;
-        final inserted = await dao.transaction(
-          () async => [for (final rule in rules) await dao.append(rule)],
-        );
-        ids.addAll(inserted);
-      },
-    );
-    if (!saved || !context.mounted) return;
-    await _reloadAfterRule(
-      source.replaceDao,
-      ids,
       done: '已新增替換規則',
       notReloaded: '已新增替換規則，但正文沒有更新',
     );

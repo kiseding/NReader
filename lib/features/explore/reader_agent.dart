@@ -1,0 +1,239 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:night_reader/core/reader_agent/agent_services.dart';
+
+import 'chat_reply.dart';
+
+typedef AgentMessage = ({String role, String content});
+
+/// Search uses Kelivo's search_web(query) contract. Keep actual URLs on the
+/// device. Only public, structurally valid results can enter chapter checks.
+class ReaderAgent {
+  ReaderAgent(this.services);
+  final AgentServices services;
+  final candidates = <Uri>{};
+
+  static const _book = {
+    'type': 'object',
+    'properties': {
+      'title': {'type': 'string', 'maxLength': 120},
+      'author': {'type': 'string', 'maxLength': 100},
+      'kind': {
+        'type': 'string',
+        'enum': ['novel', 'comic'],
+      },
+    },
+    'required': ['title', 'kind'],
+  };
+
+  static Map<String, dynamic> _tool(
+    String name,
+    String description,
+    Map<String, Object> properties,
+    List<String> requiredFields,
+  ) => {
+    'type': 'function',
+    'function': {
+      'name': name,
+      'description': description,
+      'parameters': {
+        'type': 'object',
+        'properties': properties,
+        'required': requiredFields,
+        'additionalProperties': false,
+      },
+    },
+  };
+
+  static final _catalog = _tool(
+    'find_chapters',
+    '由手機搜尋書源、驗證免費章節，顯示可閱讀的結果。',
+    {
+      'book': _book,
+      'chapter': {'type': 'integer', 'minimum': 1, 'maximum': 999999},
+      'count': {'type': 'integer', 'minimum': 1, 'maximum': 20},
+    },
+    ['book'],
+  );
+  static final _recommend = _tool(
+    'recommend_books',
+    '推薦一到三部作品。讀者指定小說或漫畫時，推薦文字與所有書卡都只列指定類別。',
+    {
+      'books': {'type': 'array', 'items': _book, 'minItems': 1, 'maxItems': 3},
+      'text': {'type': 'string'},
+    },
+    ['books', 'text'],
+  );
+  static final _search = _tool(
+    'search_web',
+    '搜尋作品名、作者、章號的公開網頁。結果僅是候選來源。',
+    {
+      'query': {'type': 'string', 'maxLength': 200},
+    },
+    ['query'],
+  );
+
+  Future<String> ask(List<AgentMessage> history, CancelToken token) async {
+    final messages = [
+      for (final m in history)
+        <String, dynamic>{'role': m.role, 'content': m.content},
+    ];
+    final searches = <String>{};
+    for (var round = 0; round < 3; round++) {
+      final tools = [
+        _catalog,
+        _recommend,
+        if (services.config.engine != SearchEngine.disabled &&
+            searches.length < 2)
+          _search,
+      ];
+      final message = await services.complete(messages, tools, token);
+      if (token.isCancelled) throw token.cancelError!;
+      final calls = message['tool_calls'];
+      if (calls == null || calls is List && calls.isEmpty) {
+        final text = message['content'];
+        if (text is! String || text.trim().isEmpty) {
+          throw const AgentFailure('模型沒有回覆，請確認支援工具呼叫。');
+        }
+        // Plain model text never constitutes a command, even if it looks like JSON.
+        return jsonEncode({
+          'action': 'chat',
+          'text': discoveryText(text),
+          'books': [],
+        });
+      }
+      if (calls is! List || calls.length > 6) {
+        throw const AgentFailure('工具呼叫過多，請縮小查詢範圍。');
+      }
+      final pending = <String, String>{};
+      final results = <String>{};
+      for (final call in calls) {
+        if (call case {
+          'id': final String id,
+          'function': {
+            'name': final String name,
+            'arguments': final String arguments,
+          },
+        }) {
+          final args = jsonDecode(arguments);
+          if (args is! Map || id.isEmpty) throw const FormatException();
+          switch (name) {
+            case 'search_web':
+              final query = args['query'];
+              if (services.config.engine == SearchEngine.disabled ||
+                  query is! String ||
+                  query.trim().isEmpty ||
+                  query.length > 200 ||
+                  discoveryText(query) != query ||
+                  pending.containsKey(id)) {
+                throw const AgentFailure('搜尋指令重複或無效，請指定作品和章號。');
+              }
+              pending[id] = query.trim();
+            case 'find_chapters':
+              final chapter = args['chapter'];
+              if (chapter != null &&
+                  (chapter is! int || chapter < 1 || chapter > 999999)) {
+                throw const FormatException();
+              }
+              results.add(
+                _result(
+                  'catalog',
+                  [args['book']],
+                  count: args['count'] ?? 3,
+                  chapter: chapter,
+                ),
+              );
+            case 'recommend_books':
+              results.add(
+                _result('recommend', args['books'], text: args['text']),
+              );
+            default:
+              throw const AgentFailure('模型要求了不支援的工具。');
+          }
+        } else {
+          throw const FormatException();
+        }
+      }
+      if (results.length > 1) throw const AgentFailure('請一次查詢一部作品。');
+      // A terminal chapter lookup already includes independent search. Avoid
+      // dispatching extra billable queries alongside the same lookup.
+      if (results.isNotEmpty) return results.single;
+      messages.add({
+        'role': 'assistant',
+        'content': null,
+        'tool_calls': calls,
+        if (message['reasoning_content'] is String)
+          'reasoning_content': message['reasoning_content'],
+      });
+      var ran = false;
+      for (final MapEntry(key: id, value: query) in pending.entries) {
+        final allowed = searches.length < 2 && searches.add(query);
+        final urls = allowed
+            ? await services.search(query, token)
+            : const <Uri>[];
+        if (token.isCancelled) throw token.cancelError!;
+        ran = ran || allowed;
+        candidates.addAll(urls);
+        messages.add({
+          'role': 'tool',
+          'tool_call_id': id,
+          'content': jsonEncode({
+            'items': [
+              for (final url in urls) {'host': url.host},
+            ],
+            'verified': false,
+            if (!allowed) 'skipped': true,
+          }),
+        });
+      }
+      if (!ran) throw const AgentFailure('搜尋指令重複或已達上限，請指定作品和章號。');
+    }
+    throw const AgentFailure('搜尋次數已達上限，請縮小範圍。');
+  }
+
+  String _result(
+    String action,
+    Object? books, {
+    Object? text = '',
+    Object? count = 3,
+    int? chapter,
+  }) {
+    if (books is! List ||
+        books.isEmpty ||
+        books.length > 3 ||
+        text is! String ||
+        count is! int ||
+        count < 1 ||
+        count > 20) {
+      throw const FormatException();
+    }
+    for (final book in books) {
+      if (book is! Map ||
+          book['title'] is! String ||
+          book['author'] != null && book['author'] is! String ||
+          !{'comic', 'novel'}.contains(book['kind'])) {
+        throw const FormatException();
+      }
+      final title = book['title'] as String;
+      final author = book['author'] as String? ?? '';
+      if (title.trim().isEmpty ||
+          title.length > 120 ||
+          author.length > 100 ||
+          discoveryText('$title $author') != '$title $author' ||
+          RegExp(r'[\r\n]').hasMatch('$title $author')) {
+        throw const FormatException();
+      }
+    }
+    return jsonEncode({
+      'action': action,
+      'books': [
+        for (final b in books)
+          {'title': b['title'], 'author': b['author'] ?? '', 'kind': b['kind']},
+      ],
+      'text': discoveryText(text),
+      'count': count,
+      'chapter': chapter,
+    });
+  }
+}

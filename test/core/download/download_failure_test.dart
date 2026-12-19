@@ -64,7 +64,7 @@ void main() {
     'rule js error': (
       RuleJsException('TypeError: Cannot read property "text" of null'),
       '書源抓不到正文',
-      'AI 修復',
+      '校驗書源',
     ),
     'empty content': (ContentEmptyException('章節內容為空'), '書源抓不到正文', '校驗'),
     // #693：回應超過 Nreader 的大小上限，只有這一章失敗，說得出原因。

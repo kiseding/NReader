@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:night_reader/core/background_work/background_work.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_backups.dart';
+import 'package:night_reader/core/source/legacy_source_backups.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
@@ -22,7 +22,8 @@ import 'package:night_reader/core/sync/source_sync.dart';
 import 'package:night_reader/features/explore/explore_group_order.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'ai_repair/repair_runs.dart';
+import 'package:night_reader/core/background_work/background_run.dart';
+
 import 'source_check_job.dart';
 import 'source_share.dart';
 import 'widgets/import_preview_sheet.dart';
@@ -708,7 +709,6 @@ class SourceManagerProvider with ChangeNotifier {
     this._uncovered,
     SourceImportService? importService,
     CheckSourceService? sourceCheckService,
-    RepairRuns? repairRuns,
     PausedSourceCheck? pausedCheck,
     Future<int> Function(List<BookSource> sources, {String? preferredUrl})?
     mergeDuplicates,
@@ -720,13 +720,11 @@ class SourceManagerProvider with ChangeNotifier {
              preferredUrl: preferredUrl,
            )),
        checkService = sourceCheckService ?? getIt<CheckSourceService>(),
-       _repairRuns = repairRuns ?? RepairRuns.instance,
        pausedCheck = pausedCheck ?? PausedSourceCheck.instance,
        lastSourceCount = _readLastCount(),
        lastRows = _readLastRows() {
     _seenCheckRunCount = checkService.finishedRunCount;
     checkService.addListener(_handleCheckServiceChanged);
-    _repairRuns.addListener(_handleRepairRunsChanged);
     this.pausedCheck.addListener(notifyListeners);
     BackgroundWork.instance.addListener(_handleSlotChanged);
     unawaited(
@@ -742,7 +740,6 @@ class SourceManagerProvider with ChangeNotifier {
   }
 
   final Future<void> Function()? _uncovered;
-  final RepairRuns _repairRuns;
 
   /// 暫停中的校驗（ADR 0058）：校驗膠囊照它顯示已暫停。
   final PausedSourceCheck pausedCheck;
@@ -754,9 +751,6 @@ class SourceManagerProvider with ChangeNotifier {
   final ValueNotifier<int> duplicatesMerged = ValueNotifier(0);
   int lastMergedDuplicates = 0;
 
-  /// 已經為它重讀過清單的那一件修復，與那時它刪、併過幾次書源。
-  RepairRun? _reloadedRun;
-  int _reloadedEdits = 0;
   Set<String> _aiRepairedUrls = const {};
   bool _listeningSync = false;
   bool _syncReloadPending = false;
@@ -779,20 +773,6 @@ class SourceManagerProvider with ChangeNotifier {
     _syncReloadPending = false;
     if (_disposed) return;
     await loadSources(showLoading: false);
-  }
-
-  /// 修復在背景做完了（ADR 0058）：存進去的、標了「AI 修不好」的都要重讀；
-  /// 做完之後在結果頁刪了或併了書源也重讀。
-  void _handleRepairRunsChanged() {
-    if (_disposed) return;
-    final run = _repairRuns.current;
-    if (run == null || !run.isFinished) return;
-    if (identical(run, _reloadedRun) && run.sourceEdits == _reloadedEdits) {
-      return;
-    }
-    _reloadedRun = run;
-    _reloadedEdits = run.sourceEdits;
-    unawaited(loadSources(showLoading: false));
   }
 
   void _handleCheckServiceChanged() {
@@ -822,7 +802,6 @@ class SourceManagerProvider with ChangeNotifier {
     _loadGeneration++;
     _checkNotifyTimer?.cancel();
     checkService.removeListener(_handleCheckServiceChanged);
-    _repairRuns.removeListener(_handleRepairRunsChanged);
     pausedCheck.removeListener(notifyListeners);
     BackgroundWork.instance.removeListener(_handleSlotChanged);
     if (_listeningSync) SourceSync.applied.removeListener(_handleSourcesSynced);
@@ -924,10 +903,10 @@ class SourceManagerProvider with ChangeNotifier {
   /// 讀不到就當沒有；它只決定長按選單有沒有「還原 AI 修改前」。
   Future<void> _refreshAiRepaired(List<BookSource> sources) async {
     try {
-      await AiRepairBackups.instance.keepOnly({
+      await LegacySourceBackups.instance.keepOnly({
         for (final source in sources) source.bookSourceUrl,
       });
-      final urls = await AiRepairBackups.instance.urls();
+      final urls = await LegacySourceBackups.instance.urls();
       if (_disposed || setEquals(urls, _aiRepairedUrls)) return;
       _aiRepairedUrls = urls;
       notifyListeners();

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:night_reader/features/source_manager/ai_repair/repair_runs.dart';
+import 'package:night_reader/core/background_work/background_run.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
 
 import '../source_manager_provider.dart';
@@ -104,12 +104,9 @@ class SourceManagerMenus {
     ),
   ];
 
-  /// 加入書源的選單項目：三種匯入、新建，與從網站建立（AI，ADR 0082；有
-  /// 別的背景工作在跑時灰掉，ADR 0058）。
   static List<GlassMenuEntry<String>> _addEntries({
     required bool importEnabled,
     required bool mutationEnabled,
-    required bool aiCreateEnabled,
   }) => [
     GlassMenuItem(
       value: 'import_url',
@@ -135,15 +132,8 @@ class SourceManagerMenus {
       label: '新建書源',
       enabled: mutationEnabled,
     ),
-    GlassMenuItem(
-      value: 'ai_create',
-      icon: Icons.auto_awesome_outlined,
-      label: '從網站建立（AI）',
-      enabled: mutationEnabled && aiCreateEnabled,
-    ),
   ];
 
-  /// 校驗與修復的選單項目；AI 服務設定放這裡當快速入口。
   static List<GlassMenuEntry<String>> _checkEntries(
     SourceManagerProvider provider, {
     required bool mutationEnabled,
@@ -162,22 +152,6 @@ class SourceManagerMenus {
       icon: Icons.layers_clear_outlined,
       label: '清除校驗標記',
       enabled: provider.totalSourceCount > 0 && mutationEnabled,
-    ),
-    GlassMenuItem(
-      value: 'repair_abnormal',
-      icon: Icons.healing_outlined,
-      label: '修復異常書源',
-      // 整批修復跑著時也能按：打開它的進度頁。
-      enabled:
-          RepairRuns.instance.current is BatchRepairRun ||
-          (provider.abnormalSourceUrls.isNotEmpty &&
-              mutationEnabled &&
-              canRepairBatch()),
-    ),
-    const GlassMenuItem(
-      value: 'ai_settings',
-      icon: Icons.auto_fix_high_outlined,
-      label: 'AI 服務設定',
     ),
   ];
 
@@ -199,11 +173,8 @@ class SourceManagerMenus {
     required VoidCallback onImportClipboard,
     required VoidCallback onManageGroups,
     required VoidCallback onNewSource,
-    required VoidCallback onAiCreateSource,
     required VoidCallback onCheckAllSources,
     required VoidCallback onClearCheckMarks,
-    required VoidCallback onAiRepairSettings,
-    required VoidCallback onRepairAbnormal,
     required VoidCallback onDeleteByTags,
     bool importEnabled = true,
     bool mutationEnabled = true,
@@ -238,13 +209,11 @@ class SourceManagerMenus {
                 _addEntries(
                   importEnabled: importEnabled,
                   mutationEnabled: mutationEnabled,
-                  aiCreateEnabled: canAiCreateSource(),
                 ),
                 (value) => switch (value) {
                   'import_url' => onImportUrl(),
                   'import_file' => onImportFile(),
                   'import_clipboard' => onImportClipboard(),
-                  'ai_create' => onAiCreateSource(),
                   _ => onNewSource(),
                 },
               );
@@ -254,9 +223,7 @@ class SourceManagerMenus {
                 _checkEntries(provider, mutationEnabled: mutationEnabled),
                 (value) => switch (value) {
                   'check_all' => onCheckAllSources(),
-                  'clear_check_marks' => onClearCheckMarks(),
-                  'repair_abnormal' => onRepairAbnormal(),
-                  _ => onAiRepairSettings(),
+                  _ => onClearCheckMarks(),
                 },
               );
             case 'delete_by_tags':
@@ -269,7 +236,7 @@ class SourceManagerMenus {
           const GlassMenuItem(value: 'sort', label: '排序方式', submenu: true),
           const GlassMenuDivider(),
           const GlassMenuItem(value: 'add', label: '加入書源', submenu: true),
-          const GlassMenuItem(value: 'check', label: '校驗與修復', submenu: true),
+          const GlassMenuItem(value: 'check', label: '書源校驗', submenu: true),
           const GlassMenuDivider(),
           GlassMenuItem(
             value: 'delete_by_tags',

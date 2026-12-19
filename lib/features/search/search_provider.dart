@@ -4,7 +4,6 @@ import 'package:flutter/widgets.dart';
 import 'package:night_reader/core/background_work/work_phase.dart';
 import 'package:night_reader/core/source_switch/same_book.dart';
 import 'package:night_reader/core/database/dao/ai_find_dao.dart';
-import 'package:night_reader/features/search/ai_find/ai_find_run.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/database/dao/search_book_dao.dart';
 import 'package:night_reader/core/database/dao/search_keyword_dao.dart';
@@ -86,7 +85,7 @@ enum _Attachment {
   /// （ADR 0070）。
   holding,
 
-  /// 看著：結果放出來了，離開時算這一頁不看了（[RepairRun.detach]）。
+  /// 看著：結果放出來了，離開時算這一頁不看了（[BackgroundRun.detach]）。
   watching,
 }
 
@@ -398,8 +397,6 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
     await _bookshelfTracker.initialize(onChanged: notifyListeners);
     await _loadGroups();
     if (_disposed) return;
-    // 先聽再讀：讀的途中做完的找書也會再讀一次。
-    aiFindRuns.addListener(_onFindRunsChanged);
     // 兩段都讀完才一起套用：紀錄讀完才決定畫不畫空頁，兩段同一次出現。
     final history = await _keywordDao.getByTime();
     final finds = await _readPastFinds();
@@ -407,12 +404,6 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
     final findsChanged = finds != null && !_sameFindRows(finds, _pastFinds);
     if (finds != null) _pastFinds = finds;
     _setHistory(history, findsChanged: findsChanged);
-  }
-
-  /// 背景的找書做完時已經存成一筆：搜尋頁開著也要看到它（Codex 審查）。
-  /// 每次找書的背景工作只在做完、頁面開關時通知，重讀的次數很少。
-  void _onFindRunsChanged() {
-    if (aiFindRuns.current?.isFinished ?? false) unawaited(loadPastFinds());
   }
 
   int _findReads = 0;
@@ -1080,7 +1071,6 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
     _progressNotify?.cancel();
     _progressUpdates.dispose();
     _coverSubscription?.cancel();
-    aiFindRuns.removeListener(_onFindRunsChanged);
     _backgroundSearches.work.removeListener(_slotChanged);
     _backgroundSearches.runs.removeListener(_slotChanged);
     _unlisten(_run);

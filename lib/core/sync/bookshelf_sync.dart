@@ -8,6 +8,7 @@ import 'package:night_reader/core/database/dao/read_record_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/engine/app_event_bus.dart';
 import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/storage/book_storage_service.dart';
 import 'package:night_reader/core/download/download_service.dart';
@@ -128,6 +129,9 @@ class BookshelfSync extends SyncKind {
     return SyncRecord.fingerprintOf({
       for (final field in [..._userFields, 'bookUrl', 'origin'])
         field: record.data[field],
+      // 公開網頁書換站仍沿用原本的書籍網址，讓新裝置取得換站後的目錄。
+      if (PublicBook.isPublicOrigin(record.data['origin']))
+        'tocUrl': record.data['tocUrl'],
     });
   }
 

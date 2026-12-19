@@ -49,7 +49,10 @@ class PublicPages {
       uri.port == 443 &&
       uri.userInfo.isEmpty &&
       uri.host.contains('.') &&
-      uri.path.length > 1 &&
+      (uri.path.length > 1 ||
+          // Some publishers give each work a dedicated subdomain.
+          uri.path == '/' &&
+              RegExp(r'^[a-z0-9-]+\.5000yan\.com$').hasMatch(uri.host)) &&
       !uri.hasFragment &&
       uri.toString().length <= 4096 &&
       !isLocalNetworkSourceUrl(uri.toString());

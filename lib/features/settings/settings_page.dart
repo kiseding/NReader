@@ -8,7 +8,7 @@ import 'package:night_reader/shared/navigation/app_page_transition.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
-import 'package:night_reader/features/source_manager/ai_repair/ai_repair_settings_page.dart';
+import 'package:night_reader/features/settings/agent_settings_page.dart';
 import 'package:night_reader/features/source_manager/source_manager_page.dart';
 import 'package:night_reader/features/settings/appearance_settings_page.dart';
 import 'package:night_reader/features/settings/reading_settings_page.dart';
@@ -106,7 +106,7 @@ class SettingsPage extends StatelessWidget {
                   tint: AppTint.azurite,
                 ),
                 title: 'AI 服務',
-                onTap: () => _push(context, const AiRepairSettingsPage()),
+                onTap: () => _push(context, const AgentSettingsPage()),
               ),
               GroupedRow(
                 leading: const GroupedIconTile(

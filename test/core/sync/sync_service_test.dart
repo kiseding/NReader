@@ -25,6 +25,7 @@ import 'package:night_reader/core/models/reading/bookmark.dart';
 import 'package:night_reader/core/models/reading/highlight.dart';
 import 'package:night_reader/core/models/replace_rule.dart';
 import 'package:night_reader/core/storage/book_storage_service.dart';
+import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/sync/bookmark_sync.dart';
 import 'package:night_reader/core/sync/bookshelf_sync.dart';
 import 'package:night_reader/core/sync/highlight_sync.dart';
@@ -1441,6 +1442,24 @@ void main() {
       expect(book.charOffset, 30);
       expect(b.downloaded, ['a-src']);
       expect(b.sync.status.value.error, isNull);
+    });
+
+    test('公開網頁書換站後新裝置使用新目錄，既有裝置保留自己的選擇', () async {
+      final book = PublicBook.create('夜航', '某人', false)..isInBookshelf = true;
+      PublicBook.preferIndex(book, Uri.parse('https://a.example/list'));
+      await a.books.upsert(book);
+      await a.sync.syncAll();
+      final next = Uri.parse('https://b.example/list');
+      PublicBook.preferIndex(book, next);
+      await a.books.upsert(book);
+      await a.sync.syncAll();
+      await b.sync.syncAll();
+      expect(PublicBook.indexes(await b.book(book.bookUrl)).first, next);
+      PublicBook.preferIndex(book, Uri.parse('https://c.example/list'));
+      await a.books.upsert(book);
+      await a.sync.syncAll();
+      await b.sync.syncAll();
+      expect(PublicBook.indexes(await b.book(book.bookUrl)).first, next);
     });
 
     test('a novel and a comic of the same title and author are two books, '

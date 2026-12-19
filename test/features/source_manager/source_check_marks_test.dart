@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
-import 'package:night_reader/core/ai_repair/source_repair_batch.dart';
 import 'package:night_reader/core/database/app_database.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
@@ -121,11 +120,11 @@ void main() {
       final source = BookSource(
         bookSourceUrl: 'https://unstable.example',
         bookSourceName: '不穩定網站',
-        bookSourceGroup: '精選,$searchBrokenSourceGroupTag',
-        bookSourceComment: '// Error: 舊的搜尋失效\n\n作者的說明',
+        bookSourceGroup:
+            '精選,$aiUnfixableSourceGroupTag,$unstableSourceGroupTag',
+        bookSourceComment: '// Error: 網站不穩定\n\n作者的說明',
       );
       await dao.upsert(source);
-      await markAiUnfixable(source, 'site_unstable');
 
       final marked = (await dao.getByUrl(source.bookSourceUrl))!;
       expect(marked.hasGroupTag(aiUnfixableSourceGroupTag), isTrue);
