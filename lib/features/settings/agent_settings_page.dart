@@ -1,10 +1,18 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/shared/theme/app_chrome.dart';
+import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
+import 'package:night_reader/shared/widgets/loading_spinner.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 import 'package:night_reader/shared/widgets/popups/discard_changes_scope.dart';
+import 'package:night_reader/shared/widgets/skeleton/grouped_list_skeleton.dart';
 
 class AgentSettingsPage extends StatefulWidget {
   const AgentSettingsPage({super.key});
@@ -18,12 +26,16 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _model = TextEditingController(),
       _search = TextEditingController(),
       _searchKey = TextEditingController();
+
   static const _labels = {
-    SearchEngine.disabled: '關閉',
-    SearchEngine.bing: 'Bing（免金鑰）',
+    SearchEngine.disabled: '关闭',
+    SearchEngine.bing: 'Bing（免密钥）',
     SearchEngine.searxng: 'SearXNG',
     SearchEngine.tavily: 'Tavily',
   };
+
+  static const _contextPresets = [6, 12, 20, 40, 0];
+
   AgentConfig _original = const AgentConfig();
   bool get _dirty =>
       _url.text != _original.baseUrl ||
@@ -31,9 +43,18 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _model.text != _original.model ||
       _engine != _original.engine ||
       _search.text != _original.searchUrl ||
-      _searchKey.text != _original.searchKey;
+      _searchKey.text != _original.searchKey ||
+      _reasoningEffort != _original.reasoningEffort ||
+      _contextLength != _original.contextLength;
+
   var _engine = SearchEngine.disabled;
-  bool _ready = false, _saving = false;
+  var _reasoningEffort = ReasoningEffort.auto;
+  int _contextLength = AgentConfig.defaultContextLength;
+  bool _ready = false, _saving = false, _testing = false;
+  bool _obscureKey = true;
+  String? _testResult;
+  bool _testSuccess = false;
+  CancelToken? _testToken;
 
   @override
   void initState() {
@@ -52,8 +73,10 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _engine = config.engine;
       _search.text = config.searchUrl;
       _searchKey.text = config.searchKey;
+      _reasoningEffort = config.reasoningEffort;
+      _contextLength = config.contextLength;
     } catch (_) {
-      if (mounted) AppNotice.of(context).show('無法讀取設定，請重新填寫。');
+      if (mounted) AppNotice.of(context).show('无法读取设置，请重新填写。');
     }
     if (mounted) {
       for (final c in [_url, _key, _model, _search, _searchKey]) {
@@ -67,16 +90,28 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
 
   @override
   void dispose() {
+    _testToken?.cancel();
     for (final c in [_url, _key, _model, _search, _searchKey]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _pick() async {
+  AgentConfig _draftConfig() => AgentConfig(
+    baseUrl: _url.text.trim(),
+    model: _model.text.trim(),
+    key: _key.text.trim(),
+    engine: _engine,
+    searchUrl: _engine == SearchEngine.searxng ? _search.text.trim() : '',
+    searchKey: _engine == SearchEngine.tavily ? _searchKey.text.trim() : '',
+    reasoningEffort: _reasoningEffort,
+    contextLength: _contextLength,
+  );
+
+  Future<void> _pickSearchEngine() async {
     final selected = await showAppActionSheet<SearchEngine>(
       context: context,
-      title: '跨站搜尋',
+      title: '跨站搜索',
       actions: [
         for (final e in _labels.entries)
           AppSheetAction(
@@ -89,29 +124,141 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     if (mounted && selected != null) setState(() => _engine = selected);
   }
 
+  Future<void> _pickReasoningEffort() async {
+    final selected = await showAppActionSheet<ReasoningEffort>(
+      context: context,
+      title: '思考等级',
+      message: '控制推理模型的思考深度；普通模型选「自动」即可',
+      actions: [
+        for (final level in ReasoningEffort.values)
+          AppSheetAction(
+            value: level,
+            label: level.label,
+            subtitle: level.description,
+            selected: level == _reasoningEffort,
+          ),
+      ],
+    );
+    if (mounted && selected != null) {
+      setState(() => _reasoningEffort = selected);
+    }
+  }
+
+  Future<void> _pickContextLength() async {
+    final selected = await showAppActionSheet<int>(
+      context: context,
+      title: '上下文长度',
+      message: '每次请求携带的最近消息条数，越大记忆越长但耗时和 Token 消耗也越高',
+      actions: [
+        for (final count in _contextPresets)
+          AppSheetAction(
+            value: count,
+            label: AgentConfig.contextLengthLabel(count),
+            selected: count == _contextLength,
+          ),
+        const AppSheetAction(
+          value: -1,
+          label: '自定义条数…',
+          icon: Icons.edit_outlined,
+        ),
+      ],
+    );
+    if (!mounted || selected == null) return;
+    if (selected == -1) {
+      final ctrl = TextEditingController(
+        text: _contextLength == 0 ? '' : '$_contextLength',
+      );
+      final confirmed = await showAppAlert<bool>(
+        context: context,
+        title: '自定义上下文条数',
+        message: '输入 0–200（0 表示不限）',
+        content: Padding(
+          padding: const EdgeInsets.only(top: AppSpacing.sm),
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              hintText: '例如 12',
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: const [
+          AppAlertAction(label: '取消', value: false),
+          AppAlertAction(label: '确定', value: true),
+        ],
+      );
+      final input = confirmed == true ? ctrl.text : null;
+      ctrl.dispose();
+      if (!mounted || input == null) return;
+      final parsed = int.tryParse(input.trim());
+      if (parsed == null || parsed < 0 || parsed > 200) {
+        AppNotice.of(context).show('请输入 0 到 200 之间的整数。');
+        return;
+      }
+      setState(() => _contextLength = parsed);
+      return;
+    }
+    setState(() => _contextLength = selected);
+  }
+
+  Future<void> _testConnection() async {
+    if (_testing) return;
+    final config = _draftConfig();
+    if (!config.configured) {
+      AppNotice.of(context).show('请先填写服务地址和模型名称。');
+      return;
+    }
+    final token = CancelToken();
+    _testToken = token;
+    setState(() {
+      _testing = true;
+      _testResult = null;
+    });
+    final services = AgentServices(config);
+    try {
+      AgentConfig.endpoint(config.baseUrl);
+      final res = await services.testConnection(token);
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _testSuccess = true;
+        _testResult = '连接成功 · ${res.latency.inMilliseconds} ms';
+      });
+    } catch (e) {
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _testSuccess = false;
+        _testResult = e is AgentFailure ? e.message : '连接测试失败，请检查地址与密钥。';
+      });
+    } finally {
+      services.close();
+      if (mounted && identical(_testToken, token)) {
+        setState(() {
+          _testing = false;
+          _testToken = null;
+        });
+      }
+    }
+  }
+
   Future<void> _save() async {
     if (_saving) return;
     setState(() => _saving = true);
     try {
-      final config = AgentConfig(
-        baseUrl: _url.text.trim(),
-        model: _model.text.trim(),
-        key: _key.text.trim(),
-        engine: _engine,
-        searchUrl: _engine == SearchEngine.searxng ? _search.text.trim() : '',
-        searchKey: _engine == SearchEngine.tavily ? _searchKey.text.trim() : '',
-      );
+      final config = _draftConfig();
       if (!config.configured &&
           (config.key.isNotEmpty ||
               config.baseUrl.isNotEmpty ||
               config.model.isNotEmpty)) {
-        throw const AgentFailure('請填寫服務網址和模型名稱。');
+        throw const AgentFailure('请填写服务地址和模型名称。');
       }
       await config.save();
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(config);
     } catch (e) {
       if (mounted) {
-        AppNotice.of(context).show(e is AgentFailure ? e.message : '無法儲存設定。');
+        AppNotice.of(context).show(e is AgentFailure ? e.message : '无法保存设置。');
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -119,96 +266,231 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   }
 
   @override
-  Widget build(BuildContext context) => DiscardChangesScope(
-    dirty: _dirty,
-    blocked: _saving,
-    child: Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: const GlassNavHeader(title: 'AI 服務'),
-      body: GroupedListView(
-        ready: _ready,
-        children: [
-          GroupedSection(
-            header: 'OpenAI 相容服務',
-            children: [
-              GroupedTextFieldRow(
-                label: '服務網址',
-                controller: _url,
-                hintText: 'https://api.openai.com/v1',
-                keyboardType: TextInputType.url,
-                onChanged: (_) {
-                  if (_key.text.isNotEmpty) _key.clear();
-                },
-              ),
-              GroupedTextFieldRow(
-                label: '金鑰',
-                controller: _key,
-                obscureText: true,
-                keyboardType: TextInputType.visiblePassword,
-              ),
-              GroupedTextFieldRow(
-                label: '模型',
-                controller: _model,
-                hintText: '支援工具呼叫的模型',
-              ),
-            ],
-          ),
-          GroupedSection(
-            children: [
-              GroupedRow(title: '跨站搜尋', value: _labels[_engine], onTap: _pick),
-              if (_engine == SearchEngine.searxng)
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DiscardChangesScope(
+      dirty: _dirty,
+      blocked: _saving,
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: const GlassNavHeader(title: 'AI 服务'),
+        body: GroupedListView(
+          ready: _ready,
+          children: [
+            GroupedSection(
+              header: 'OpenAI 兼容服务',
+              children: [
                 GroupedTextFieldRow(
-                  label: '搜尋網址',
-                  controller: _search,
-                  hintText: 'https://search.example',
+                  label: '服务地址',
+                  controller: _url,
+                  hintText: 'https://api.openai.com/v1',
                   keyboardType: TextInputType.url,
+                  onChanged: (_) {
+                    if (_key.text.isNotEmpty) _key.clear();
+                  },
                 ),
-              if (_engine == SearchEngine.tavily)
                 GroupedTextFieldRow(
-                  label: '搜尋金鑰',
-                  controller: _searchKey,
-                  obscureText: true,
+                  label: '密钥',
+                  controller: _key,
+                  hintText: 'sk-...',
+                  obscureText: _obscureKey,
                   keyboardType: TextInputType.visiblePassword,
+                  suffix: _VisibilitySuffix(
+                    obscure: _obscureKey,
+                    tooltip: context.ui(_obscureKey ? '显示密钥' : '隐藏密钥'),
+                    onTap: () => setState(() => _obscureKey = !_obscureKey),
+                  ),
                 ),
-            ],
-          ),
-          const GroupedSection(
-            children: [
-              GroupedHelpRow(
-                title: '會送出什麼',
-                sections: [
-                  (
-                    heading: '模型',
-                    items: [
-                      '目前問題與最近六輪對話。找書時模型可多次查看公開網站的主機名、標題、章名、導覽標籤、文字長度、段落數、圖片張數、排序方式與圖注中的候選頁碼。對模型編排的目錄，主動換源或檢查更新時會傳送該書的書名、作者、類別及指定章號。搜尋與模型呼叫可能另計費。',
-                    ],
+                GroupedTextFieldRow(
+                  label: '模型',
+                  controller: _model,
+                  hintText: '支持工具调用的模型（如 gpt-4o / deepseek-chat）',
+                ),
+                GroupedRow(
+                  leading: const GroupedIconTile(
+                    Icons.wifi_tethering_rounded,
+                    tint: AppTint.azurite,
                   ),
-                  (
-                    heading: '跨站搜尋',
-                    items: [
-                      '將搜尋關鍵字送給指定搜尋服務。手機會直接連線檢查公開章節，不把正文或圖片送給模型。',
-                      '開啟後，入架和修復自動生成的書源時，模型可查看公開站名、搜尋欄位、網頁結構與作品標題。手機驗證兩部作品後啟用書源。可能另計費；關閉跨站搜尋可停止新的生成與修復。',
-                    ],
+                  title: _testing ? '正在测试连接…' : '测试模型连接',
+                  subtitle: _testResult,
+                  showChevron: false,
+                  trailing: _testing
+                      ? const LoadingSpinner(size: 18, strokeWidth: 2)
+                      : _testResult != null
+                      ? Icon(
+                          _testSuccess
+                              ? Icons.check_circle_rounded
+                              : Icons.error_outline_rounded,
+                          size: 20,
+                          color: _testSuccess ? Colors.green : scheme.error,
+                        )
+                      : null,
+                  onTap: _testing ? null : () => unawaited(_testConnection()),
+                ),
+              ],
+            ),
+            GroupedSection(
+              header: '推理与上下文（参考 Kelivo）',
+              children: [
+                GroupedRow(
+                  leading: const GroupedIconTile(
+                    Icons.psychology_alt_outlined,
+                    tint: AppTint.aubergine,
                   ),
-                  (
-                    heading: '本機設定',
-                    items: ['金鑰存入裝置安全儲存區，不隨 Nreader 備份或同步。變更服務網址會清空金鑰。'],
+                  title: '思考等级',
+                  subtitle: _reasoningEffort.description,
+                  value: _reasoningEffort.label,
+                  onTap: _pickReasoningEffort,
+                ),
+                GroupedRow(
+                  leading: const GroupedIconTile(
+                    Icons.forum_outlined,
+                    tint: AppTint.moss,
                   ),
-                ],
-              ),
-            ],
-          ),
-          GroupedSection(
-            children: [
-              GroupedRow(
-                title: '儲存',
-                accent: true,
-                showChevron: false,
-                onTap: _saving ? null : _save,
-              ),
-            ],
-          ),
-        ],
+                  title: '上下文长度',
+                  subtitle: '每次对话附带的历史消息上限',
+                  value: AgentConfig.contextLengthLabel(_contextLength),
+                  onTap: _pickContextLength,
+                ),
+              ],
+            ),
+            GroupedSection(
+              header: '联网找书',
+              children: [
+                GroupedRow(
+                  leading: const GroupedIconTile(
+                    Icons.travel_explore_rounded,
+                    tint: AppTint.azurite,
+                  ),
+                  title: '跨站搜索',
+                  value: _labels[_engine],
+                  onTap: _pickSearchEngine,
+                ),
+                if (_engine == SearchEngine.searxng)
+                  GroupedTextFieldRow(
+                    label: '搜索地址',
+                    controller: _search,
+                    hintText: 'https://search.example',
+                    keyboardType: TextInputType.url,
+                  ),
+                if (_engine == SearchEngine.tavily)
+                  GroupedTextFieldRow(
+                    label: '搜索密钥',
+                    controller: _searchKey,
+                    obscureText: true,
+                    keyboardType: TextInputType.visiblePassword,
+                  ),
+              ],
+            ),
+            const GroupedSection(
+              children: [
+                GroupedHelpRow(
+                  title: '隐私与数据说明',
+                  sections: [
+                    (
+                      heading: '模型请求',
+                      items: [
+                        '发送当前问题与设定上限内的最近历史对话。找书时模型会查看公开网站标题、目录链接结构与图片分组信息，正文与图片校验在手机本地完成。',
+                      ],
+                    ),
+                    (
+                      heading: '跨站搜索',
+                      items: [
+                        '将搜索关键词发送至所选搜索引擎，由手机直接核对章节可用性。找到的作品不会自动加入书架，由你确认后再入架。',
+                      ],
+                    ),
+                    (
+                      heading: '本机安全存储',
+                      items: ['API 密钥仅存储在设备安全存储区，不随备份或云同步上传。修改服务地址会自动清空密钥。'],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            _SaveButtonBlock(
+              saving: _saving,
+              label: context.ui('保存设置'),
+              onPressed: _saving ? null : _save,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VisibilitySuffix extends StatelessWidget implements GroupedSkeletonItem {
+  const _VisibilitySuffix({
+    required this.obscure,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final bool obscure;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  GroupedItemShape skeletonShape(
+    BuildContext context, {
+    required double width,
+  }) => groupedGlyphShape(20);
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: tooltip,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Icon(
+          obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+          size: 20,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    ),
+  );
+}
+
+class _SaveButtonBlock extends StatelessWidget implements GroupedSkeletonItem {
+  const _SaveButtonBlock({
+    required this.saving,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final bool saving;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  GroupedItemShape skeletonShape(
+    BuildContext context, {
+    required double width,
+  }) => const GroupedItemShape(52 + AppGrouped.sectionGap + AppSpacing.lg);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(
+      AppGrouped.margin,
+      AppGrouped.sectionGap,
+      AppGrouped.margin,
+      AppSpacing.lg,
+    ),
+    child: SizedBox(
+      height: 52,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          shape: RoundedRectangleBorder(borderRadius: AppRadius.cardLg),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        child: saving
+            ? const LoadingSpinner(size: 20, strokeWidth: 2)
+            : Text(label),
       ),
     ),
   );

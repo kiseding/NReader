@@ -1,0 +1,314 @@
+import 'dart:convert';
+
+import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+
+import 'chat_catalog.dart';
+import 'chat_reply.dart';
+
+/// 持久化在会话中的书籍卡片摘要（封面、来源、章节数、是否曾加入书架）。
+class AiBookSnapshot {
+  const AiBookSnapshot({
+    required this.title,
+    this.author = '',
+    this.kind = 'novel',
+    this.coverUrl,
+    this.sourceName,
+    this.bookUrl,
+    this.chapterCount = 0,
+    this.intro,
+  });
+
+  final String title;
+  final String author;
+  final String kind;
+  final String? coverUrl;
+  final String? sourceName;
+  final String? bookUrl;
+  final int chapterCount;
+  final String? intro;
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'author': author,
+    'kind': kind,
+    if (coverUrl != null) 'coverUrl': coverUrl,
+    if (sourceName != null) 'sourceName': sourceName,
+    if (bookUrl != null) 'bookUrl': bookUrl,
+    'chapterCount': chapterCount,
+    if (intro != null) 'intro': intro,
+  };
+
+  factory AiBookSnapshot.fromJson(Map json) => AiBookSnapshot(
+    title: json['title']?.toString() ?? '',
+    author: json['author']?.toString() ?? '',
+    kind: json['kind']?.toString() == 'comic' ? 'comic' : 'novel',
+    coverUrl: json['coverUrl']?.toString(),
+    sourceName: json['sourceName']?.toString(),
+    bookUrl: json['bookUrl']?.toString(),
+    chapterCount: (json['chapterCount'] as num?)?.toInt() ?? 0,
+    intro: json['intro']?.toString(),
+  );
+}
+
+/// 一轮 AI 对话记录（支持持久化 + 内存中附带实时可入架的 [catalog]）。
+class AiChatTurn {
+  AiChatTurn({
+    required this.id,
+    required this.question,
+    required this.raw,
+    required this.reply,
+    this.catalog,
+    this.notice,
+    this.activities = const [],
+    this.durationMs = 0,
+    this.bookSnapshot,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  final String id;
+  final String question;
+  final String raw;
+  final ChatReply reply;
+
+  /// 运行期核对完成的完整目录与正文缓存（供用户点击「加入书架」立即落库）。
+  final ChatCatalog? catalog;
+  final String? notice;
+  final List<AgentActivity> activities;
+  final int durationMs;
+  final AiBookSnapshot? bookSnapshot;
+  final DateTime createdAt;
+
+  AiChatTurn copyWith({
+    ChatCatalog? catalog,
+    String? notice,
+    List<AgentActivity>? activities,
+    AiBookSnapshot? bookSnapshot,
+  }) => AiChatTurn(
+    id: id,
+    question: question,
+    raw: raw,
+    reply: reply,
+    catalog: catalog ?? this.catalog,
+    notice: notice ?? this.notice,
+    activities: activities ?? this.activities,
+    durationMs: durationMs,
+    bookSnapshot: bookSnapshot ?? this.bookSnapshot,
+    createdAt: createdAt,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'question': question,
+    'raw': raw,
+    if (notice != null) 'notice': notice,
+    'activities': [for (final a in activities) a.toJson()],
+    'durationMs': durationMs,
+    if (bookSnapshot != null) 'bookSnapshot': bookSnapshot!.toJson(),
+    'createdAt': createdAt.millisecondsSinceEpoch,
+  };
+
+  factory AiChatTurn.fromJson(Map json) {
+    final raw = json['raw']?.toString() ?? '';
+    ChatReply reply;
+    try {
+      reply = ChatReply.parse(raw);
+    } catch (_) {
+      reply = ChatReply(raw, const []);
+    }
+    final rawActivities = json['activities'];
+    final activities = rawActivities is List
+        ? [
+            for (final item in rawActivities)
+              if (item is Map) AgentActivity.fromJson(item),
+          ]
+        : const <AgentActivity>[];
+    final snap = json['bookSnapshot'];
+    return AiChatTurn(
+      id: json['id']?.toString() ?? const Uuid().v4(),
+      question: json['question']?.toString() ?? '',
+      raw: raw,
+      reply: reply,
+      notice: json['notice']?.toString(),
+      activities: activities,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      bookSnapshot: snap is Map ? AiBookSnapshot.fromJson(snap) : null,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (json['createdAt'] as num?)?.toInt() ?? 0,
+      ),
+    );
+  }
+}
+
+/// 单个 AI 会话（参考 Kelivo Conversation：支持置顶、重命名、更新时间排序）。
+class AiChatSession {
+  AiChatSession({
+    required this.id,
+    required this.title,
+    this.isPinned = false,
+    this.turns = const [],
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) : createdAt = createdAt ?? DateTime.now(),
+       updatedAt = updatedAt ?? DateTime.now();
+
+  final String id;
+  final String title;
+  final bool isPinned;
+  final List<AiChatTurn> turns;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  AiChatSession copyWith({
+    String? title,
+    bool? isPinned,
+    List<AiChatTurn>? turns,
+    DateTime? updatedAt,
+  }) => AiChatSession(
+    id: id,
+    title: title ?? this.title,
+    isPinned: isPinned ?? this.isPinned,
+    turns: turns ?? this.turns,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'isPinned': isPinned,
+    'turns': [for (final t in turns) t.toJson()],
+    'createdAt': createdAt.millisecondsSinceEpoch,
+    'updatedAt': updatedAt.millisecondsSinceEpoch,
+  };
+
+  factory AiChatSession.fromJson(Map json) {
+    final rawTurns = json['turns'];
+    return AiChatSession(
+      id: json['id']?.toString() ?? const Uuid().v4(),
+      title: json['title']?.toString() ?? '新对话',
+      isPinned: json['isPinned'] == true,
+      turns: rawTurns is List
+          ? [
+              for (final item in rawTurns)
+                if (item is Map) AiChatTurn.fromJson(item),
+            ]
+          : const [],
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (json['createdAt'] as num?)?.toInt() ?? 0,
+      ),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(
+        (json['updatedAt'] as num?)?.toInt() ?? 0,
+      ),
+    );
+  }
+}
+
+/// 本地多会话持久化仓库（按更新时间倒序，置顶会话优先）。
+class ChatSessionStore {
+  ChatSessionStore({SharedPreferences? prefs}) : _prefs = prefs;
+
+  static const _sessionsKey = 'reader_agent.sessions.v1';
+  static const _activeKey = 'reader_agent.active_session.v1';
+  static const _maxSessions = 40;
+  static const _uuid = Uuid();
+
+  SharedPreferences? _prefs;
+
+  Future<SharedPreferences> _ensure() async =>
+      _prefs ??= await SharedPreferences.getInstance();
+
+  Future<List<AiChatSession>> loadAll() async {
+    final prefs = await _ensure();
+    final raw = prefs.getString(_sessionsKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      final sessions = [
+        for (final item in list)
+          if (item is Map) AiChatSession.fromJson(item),
+      ];
+      _sort(sessions);
+      return sessions;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<String?> getActiveSessionId() async =>
+      (await _ensure()).getString(_activeKey);
+
+  Future<void> setActiveSessionId(String? id) async {
+    final prefs = await _ensure();
+    if (id == null || id.isEmpty) {
+      await prefs.remove(_activeKey);
+    } else {
+      await prefs.setString(_activeKey, id);
+    }
+  }
+
+  AiChatSession newSession({String title = '新对话'}) =>
+      AiChatSession(id: _uuid.v4(), title: title);
+
+  Future<List<AiChatSession>> saveSession(AiChatSession session) async {
+    final sessions = await loadAll();
+    final idx = sessions.indexWhere((s) => s.id == session.id);
+    if (idx >= 0) {
+      sessions[idx] = session;
+    } else {
+      sessions.insert(0, session);
+    }
+    _sort(sessions);
+    if (sessions.length > _maxSessions) {
+      // 保留所有置顶会话与最近的非置顶会话。
+      final pinned = sessions.where((s) => s.isPinned).toList();
+      final unpinned = sessions.where((s) => !s.isPinned).toList();
+      final keepUnpinned = (_maxSessions - pinned.length).clamp(0, _maxSessions);
+      sessions
+        ..clear()
+        ..addAll(pinned)
+        ..addAll(unpinned.take(keepUnpinned));
+    }
+    await _persist(sessions);
+    return sessions;
+  }
+
+  Future<List<AiChatSession>> deleteSession(String id) async {
+    final sessions = await loadAll();
+    sessions.removeWhere((s) => s.id == id);
+    await _persist(sessions);
+    return sessions;
+  }
+
+  Future<List<AiChatSession>> clearUnpinned() async {
+    final sessions = await loadAll();
+    sessions.removeWhere((s) => !s.isPinned);
+    await _persist(sessions);
+    return sessions;
+  }
+
+  Future<void> _persist(List<AiChatSession> sessions) async {
+    final prefs = await _ensure();
+    await prefs.setString(
+      _sessionsKey,
+      jsonEncode([for (final s in sessions) s.toJson()]),
+    );
+  }
+
+  static void _sort(List<AiChatSession> sessions) {
+    sessions.sort((a, b) {
+      if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+  }
+
+  static String deriveTitle(String firstQuestion) {
+    final clean = firstQuestion.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return '新对话';
+    final runes = clean.runes.toList();
+    if (runes.length <= 22) return clean;
+    return '${String.fromCharCodes(runes.take(22))}…';
+  }
+}

@@ -174,6 +174,16 @@ class AiShelf {
         book.variable = info.variable;
         book.tocUrl = info.tocUrl;
         book.originName = info.originName;
+        if (info.coverUrl != null &&
+            info.coverUrl!.trim().isNotEmpty &&
+            (book.coverUrl == null || book.coverUrl!.trim().isEmpty)) {
+          book.coverUrl = info.coverUrl;
+        }
+        if (info.intro != null &&
+            info.intro!.trim().isNotEmpty &&
+            (book.intro == null || book.intro!.trim().isEmpty)) {
+          book.intro = info.intro;
+        }
       }
       if (!book.isInBookshelf) {
         book.isInBookshelf = true;

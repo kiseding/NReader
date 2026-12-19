@@ -16,6 +16,94 @@ class AgentFailure implements Exception {
 /// Kelivo search service option names. Credentials never go into catalog calls.
 enum SearchEngine { disabled, bing, searxng, tavily }
 
+/// 思考等级（参考 Kelivo ReasoningLevel）。
+enum ReasoningEffort {
+  auto,
+  off,
+  low,
+  medium,
+  high;
+
+  String get label => switch (this) {
+    ReasoningEffort.auto => '自动',
+    ReasoningEffort.off => '关闭',
+    ReasoningEffort.low => '低',
+    ReasoningEffort.medium => '中',
+    ReasoningEffort.high => '高',
+  };
+
+  String get description => switch (this) {
+    ReasoningEffort.auto => '跟随模型默认思考策略',
+    ReasoningEffort.off => '关闭深度思考，响应更快',
+    ReasoningEffort.low => '轻量思考，适合简单查询',
+    ReasoningEffort.medium => '均衡思考，适合找书与目录整理',
+    ReasoningEffort.high => '深度思考，适合复杂站点解析',
+  };
+}
+
+/// AI 执行过程中的单条可见活动（思考、搜索、查网页、整理目录、校验正文等）。
+enum AgentActivityKind {
+  thinking,
+  reasoning,
+  searching,
+  inspecting,
+  arranging,
+  verifying,
+  error,
+}
+
+class AgentActivity {
+  AgentActivity({
+    required this.kind,
+    required this.title,
+    this.detail,
+    this.done = false,
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
+
+  final AgentActivityKind kind;
+  final String title;
+  final String? detail;
+  final bool done;
+  final DateTime timestamp;
+
+  AgentActivity copyWith({String? title, String? detail, bool? done}) =>
+      AgentActivity(
+        kind: kind,
+        title: title ?? this.title,
+        detail: detail ?? this.detail,
+        done: done ?? this.done,
+        timestamp: timestamp,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'kind': kind.name,
+    'title': title,
+    if (detail != null) 'detail': detail,
+    'done': done,
+    'ts': timestamp.millisecondsSinceEpoch,
+  };
+
+  factory AgentActivity.fromJson(Map json) {
+    final rawKind = json['kind']?.toString() ?? '';
+    final kind = AgentActivityKind.values.firstWhere(
+      (k) => k.name == rawKind,
+      orElse: () => AgentActivityKind.thinking,
+    );
+    return AgentActivity(
+      kind: kind,
+      title: json['title']?.toString() ?? '',
+      detail: json['detail']?.toString(),
+      done: json['done'] == true,
+      timestamp: DateTime.fromMillisecondsSinceEpoch(
+        (json['ts'] as num?)?.toInt() ?? 0,
+      ),
+    );
+  }
+}
+
+typedef AgentActivityCallback = void Function(AgentActivity activity);
+
 class AgentConfig {
   const AgentConfig({
     this.baseUrl = '',
@@ -24,13 +112,47 @@ class AgentConfig {
     this.engine = SearchEngine.disabled,
     this.searchUrl = '',
     this.searchKey = '',
+    this.reasoningEffort = ReasoningEffort.auto,
+    this.contextLength = defaultContextLength,
   });
+
+  /// 默认上下文保留消息条数（12 条 = 最近 6 轮对话；0 表示不限）。
+  static const int defaultContextLength = 12;
+
   final String baseUrl, model, key, searchUrl, searchKey;
   final SearchEngine engine;
+  final ReasoningEffort reasoningEffort;
+
+  /// 上下文消息条数（0 表示不限制，全部携带）。
+  final int contextLength;
+
   static const preference = 'reader_agent.config';
   static const _storage = FlutterSecureStorage();
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
   String get identity => jsonEncode([baseUrl, model, engine.name, searchUrl]);
+
+  AgentConfig copyWith({
+    String? baseUrl,
+    String? model,
+    String? key,
+    SearchEngine? engine,
+    String? searchUrl,
+    String? searchKey,
+    ReasoningEffort? reasoningEffort,
+    int? contextLength,
+  }) => AgentConfig(
+    baseUrl: baseUrl ?? this.baseUrl,
+    model: model ?? this.model,
+    key: key ?? this.key,
+    engine: engine ?? this.engine,
+    searchUrl: searchUrl ?? this.searchUrl,
+    searchKey: searchKey ?? this.searchKey,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    contextLength: contextLength ?? this.contextLength,
+  );
+
+  static String contextLengthLabel(int count) =>
+      count <= 0 ? '不限' : '$count 条（${(count / 2).ceil()} 轮）';
 
   static Uri endpoint(String input) {
     final uri = Uri.tryParse(input.trim());
@@ -40,7 +162,7 @@ class AgentConfig {
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
         uri.hasFragment) {
-      throw const AgentFailure('請填寫完整的 HTTPS 服務網址，不含帳密、查詢參數或片段。');
+      throw const AgentFailure('请填写完整的 HTTPS 服务地址，不含账密、查询参数或片段。');
     }
     return uri;
   }
@@ -59,14 +181,32 @@ class AgentConfig {
     final value = await _storage.read(key: preference);
     if (value == null) return const AgentConfig();
     final data = jsonDecode(value) as Map;
-    final search = data['search'] as Map;
+    final search = (data['search'] as Map?) ?? const {};
+    final rawEngine = search['type']?.toString() ?? SearchEngine.disabled.name;
+    final engine = SearchEngine.values.firstWhere(
+      (e) => e.name == rawEngine,
+      orElse: () => SearchEngine.disabled,
+    );
+    final rawEffort = data['reasoningEffort']?.toString() ?? '';
+    final effort = ReasoningEffort.values.firstWhere(
+      (e) => e.name == rawEffort,
+      orElse: () => ReasoningEffort.auto,
+    );
+    final rawContext = data['contextLength'];
+    final contextLength = switch (rawContext) {
+      int v when v >= 0 && v <= 200 => v,
+      num v when v >= 0 && v <= 200 => v.toInt(),
+      _ => defaultContextLength,
+    };
     return AgentConfig(
-      baseUrl: data['baseUrl'],
-      model: data['model'],
-      key: data['key'],
-      engine: SearchEngine.values.byName(search['type']),
-      searchUrl: search['url'],
-      searchKey: search['apiKey'],
+      baseUrl: data['baseUrl']?.toString() ?? '',
+      model: data['model']?.toString() ?? '',
+      key: data['key']?.toString() ?? '',
+      engine: engine,
+      searchUrl: search['url']?.toString() ?? '',
+      searchKey: search['apiKey']?.toString() ?? '',
+      reasoningEffort: effort,
+      contextLength: contextLength,
     );
   }
 
@@ -74,7 +214,7 @@ class AgentConfig {
     if (baseUrl.isNotEmpty) endpoint(baseUrl);
     if (engine == SearchEngine.searxng) endpoint(searchUrl);
     if (engine == SearchEngine.tavily && searchKey.isEmpty) {
-      throw const AgentFailure('請填寫 Tavily 搜尋金鑰。');
+      throw const AgentFailure('请填写 Tavily 搜索密钥。');
     }
     await _storage.write(
       key: preference,
@@ -82,6 +222,8 @@ class AgentConfig {
         'baseUrl': baseUrl,
         'model': model,
         'key': key,
+        'reasoningEffort': reasoningEffort.name,
+        'contextLength': contextLength,
         'search': {'type': engine.name, 'url': searchUrl, 'apiKey': searchKey},
       }),
     );
@@ -90,7 +232,7 @@ class AgentConfig {
 
 /// One transport per operation. No shared cookies, authorization or log hooks.
 class AgentServices {
-  AgentServices(this.config, {Dio? client})
+  AgentServices(this.config, {Dio? client, this.onActivity})
     : _client =
           client ??
           Dio(
@@ -101,6 +243,7 @@ class AgentServices {
             ),
           );
   final AgentConfig config;
+  AgentActivityCallback? onActivity;
   final searchTitles = <Uri, String>{};
   final Dio _client;
   void close() => _client.close(force: true);
@@ -199,15 +342,30 @@ class AgentServices {
     throw AgentFailure('$service未回傳有效的${rss ? ' RSS' : ' JSON'} 資料。');
   }
 
+  Map<String, dynamic> _buildReasoningParams() {
+    final effort = config.reasoningEffort;
+    if (effort == ReasoningEffort.auto) return const {};
+    final lowerModel = config.model.toLowerCase();
+    final lowerUrl = config.baseUrl.toLowerCase();
+    if (effort == ReasoningEffort.off) {
+      if (lowerModel.contains('qwen') || lowerUrl.contains('dashscope')) {
+        return const {'enable_thinking': false};
+      }
+      return const {'reasoning_effort': 'none'};
+    }
+    return {'reasoning_effort': effort.name};
+  }
+
   Future<Map> complete(
     List<Map<String, dynamic>> messages,
     List<Map<String, dynamic>> tools,
     CancelToken token,
   ) async {
-    final data = await _request(
+    final reasoningParams = _buildReasoningParams();
+    Future<Map> send({required bool includeReasoning}) => _request(
       config.chat,
       token,
-      service: '模型服務',
+      service: '模型服务',
       key: config.key,
       // Non-streaming models may take over a minute to plan hundreds of links.
       receiveTimeout:
@@ -219,14 +377,58 @@ class AgentServices {
         'model': config.model,
         'messages': messages,
         'stream': false,
-        'tools': tools,
-        'tool_choice': 'auto',
+        if (tools.isNotEmpty) 'tools': tools,
+        if (tools.isNotEmpty) 'tool_choice': 'auto',
+        if (includeReasoning) ...reasoningParams,
       },
     );
+
+    Map data;
+    try {
+      data = await send(includeReasoning: reasoningParams.isNotEmpty);
+    } on AgentFailure catch (e) {
+      // 部分非推理模型不接受 reasoning_effort / enable_thinking，遇到 HTTP 400 自动回退重发一次。
+      if (reasoningParams.isNotEmpty &&
+          !token.isCancelled &&
+          e.message.contains('HTTP 400')) {
+        data = await send(includeReasoning: false);
+      } else {
+        rethrow;
+      }
+    }
     if (data['choices'] case [{'message': final Map message}, ...]) {
+      final reasoning =
+          (message['reasoning_content'] ?? message['reasoning'])?.toString().trim();
+      if (reasoning != null && reasoning.isNotEmpty) {
+        onActivity?.call(
+          AgentActivity(
+            kind: AgentActivityKind.reasoning,
+            title: '模型思考过程',
+            detail: reasoning,
+            done: true,
+          ),
+        );
+      }
       return message;
     }
-    throw const AgentFailure('模型未回傳有效的對話結果。');
+    throw const AgentFailure('模型未返回有效的对话结果。');
+  }
+
+  /// 测试当前配置的连通性与响应延迟。
+  Future<({Duration latency, String reply})> testConnection(
+    CancelToken token,
+  ) async {
+    final watch = Stopwatch()..start();
+    final message = await complete(
+      const [
+        {'role': 'user', 'content': '请只回复 OK'},
+      ],
+      const [],
+      token,
+    );
+    watch.stop();
+    final content = (message['content'] ?? '').toString().trim();
+    return (latency: watch.elapsed, reply: content.isEmpty ? 'OK' : content);
   }
 
   static final _cjk = RegExp(r'[\u3400-\u9fff]');

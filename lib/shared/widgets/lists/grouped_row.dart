@@ -117,7 +117,7 @@ class GroupedRow extends StatelessWidget
   static final TextStyle _subtitleStyle = AppTextStyles.bodySm.copyWith(
     height: 1.3,
   );
-  static const double _subtitleGap = 2;
+  static const double _subtitleGap = 3;
   static const double _chevronSize = 22;
 
   /// 右側數值最寬佔螢幕的四成，再長以「…」截斷、靠右對齊。
@@ -202,7 +202,7 @@ class GroupedRow extends StatelessWidget
     );
     final height = math.max(
       hasSubtitle ? AppGrouped.rowTallMinHeight : AppGrouped.rowMinHeight,
-      content + AppSpacing.md * 2,
+      content + 24,
     );
     final textTop = (height - text) / 2;
     return GroupedItemShape(
@@ -245,7 +245,7 @@ class GroupedRow extends StatelessWidget
       child: Padding(
         padding: const EdgeInsets.symmetric(
           horizontal: AppGrouped.rowPadding,
-          vertical: AppSpacing.md,
+          vertical: 12,
         ),
         child: Row(
           children: [
@@ -347,7 +347,7 @@ const ColorFilter _greyscale = ColorFilter.matrix(<double>[
   0, 0, 0, 1, 0, //
 ]);
 
-/// 列首上色圓角圖示方塊（Telegram 設定頁的彩色圖示）。
+/// 列首上色圓角圖示徽章（柔和淺底配高辨識度圖示，適配手機視覺層次）。
 class GroupedIconTile extends StatelessWidget {
   const GroupedIconTile(this.icon, {super.key, this.tint = AppTint.cinnabar});
 
@@ -356,22 +356,25 @@ class GroupedIconTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseColor = tint.color;
     return Container(
       width: AppGrouped.iconTile,
       height: AppGrouped.iconTile,
       decoration: BoxDecoration(
-        color: tint.color,
+        color: baseColor.withValues(alpha: isDark ? 0.24 : 0.13),
         borderRadius: BorderRadius.circular(AppGrouped.iconTileRadius),
       ),
-      child: Icon(icon, size: 18, color: AppPalette.paper50),
+      child: Icon(
+        icon,
+        size: 20,
+        color: isDark ? Color.lerp(baseColor, Colors.white, 0.32)! : baseColor,
+      ),
     );
   }
 }
 
-/// 分組清單的開關：40×24 的膠囊軌道、20 的紙色滑塊，不畫陰影或外框。
-///
-/// 尺寸與 44 高的列、17 號字相稱：軌道高約是列高的一半、比 17 號字的行高
-/// 略高，寬高比沿用 iOS 開關（51×31）的 5:3。
+/// 分組清單的開關：46×28 的膠囊軌道、24 的滑塊，更適合手機拇指觸控。
 class GroupedSwitch extends StatelessWidget {
   const GroupedSwitch({
     super.key,
@@ -380,8 +383,8 @@ class GroupedSwitch extends StatelessWidget {
     this.semanticLabel,
   });
 
-  static const double trackWidth = 40;
-  static const double trackHeight = 24;
+  static const double trackWidth = 46;
+  static const double trackHeight = 28;
   static const double _thumbInset = 2;
   static const double _thumbSize = trackHeight - _thumbInset * 2;
 

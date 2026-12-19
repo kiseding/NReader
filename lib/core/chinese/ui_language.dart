@@ -63,25 +63,25 @@ class _UiLanguageInherited extends InheritedWidget {
 }
 
 /// 偏好設定存的介面語言（`system`、`zh_TW`、`zh_CN`）現在是不是簡體；
-/// 開 App 建第一幀之前、還沒有 [UiLanguageScope] 時用。
+/// 開 App 建第一幀之前、還沒有 [UiLanguageScope] 時用。預設簡體中文。
 bool languagePrefIsSimplified(String? pref) => switch (pref) {
-  'zh_CN' => true,
+  'zh_CN' || null => true,
   'zh_TW' => false,
   _ => prefersSimplified(WidgetsBinding.instance.platformDispatcher.locale),
 };
 
 bool prefersSimplified(Locale locale) {
-  if (locale.languageCode.toLowerCase() != 'zh') return false;
+  if (locale.languageCode.toLowerCase() != 'zh') return true;
   final script = locale.scriptCode?.toLowerCase();
   if (script == 'hans') return true;
   if (script == 'hant') return false;
   switch (locale.countryCode?.toUpperCase()) {
-    case 'CN':
-    case 'SG':
-    case 'MY':
-      return true;
-    default:
+    case 'TW':
+    case 'HK':
+    case 'MO':
       return false;
+    default:
+      return true;
   }
 }
 

@@ -10,6 +10,8 @@ import 'package:night_reader/core/engine/web_book/cover_fetcher.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/source/book_source_service.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/public_pages.dart';
 
 /// 網路封面的位元組，照書的書源抓（Legado 的封面帶著 `sourceOrigin`，
 /// `OkHttpStreamFetcher` 照書源組請求）：書源有標頭、要登入、要解密或網址
@@ -60,6 +62,30 @@ abstract final class SourceCoverLoader {
   static Future<File> file(String url, String? origin, {Book? book}) async {
     final cache = CachedNetworkImageProvider.defaultCacheManager;
     if (origin == null || origin.isEmpty) return cache.getSingleFile(url);
+    if (PublicBook.isPublicOrigin(origin)) {
+      final key = sourceKey(origin, url);
+      final cached = await cache.getFileFromCache(key);
+      if (cached != null) return cached.file;
+      try {
+        final uri = Uri.parse(url);
+        final tocUrl = book?.tocUrl;
+        final docUri = (tocUrl != null && tocUrl.isNotEmpty)
+            ? Uri.tryParse(tocUrl)
+            : null;
+        final pages = PublicPages(null);
+        try {
+          final bytes = await pages.image(
+            uri,
+            document: docUri ?? uri.replace(path: '/'),
+          );
+          return await cache.putFile(key, bytes, key: key);
+        } finally {
+          pages.close();
+        }
+      } catch (_) {
+        return cache.getSingleFile(url);
+      }
+    }
     final source = await _sourceOf(origin);
     // 一般圖片的連線連不到區域網路（ADR 0089）：區域網路書源的封面照書源抓。
     if (source == null ||

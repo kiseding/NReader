@@ -20,12 +20,14 @@ class ReadingTools {
     this.query,
     this.token, {
     this.excludedHost,
+    this.onActivity,
   });
   final String? excludedHost;
   final AgentServices services;
   final PublicBook reader;
   final CatalogQuery query;
   final CancelToken token;
+  final AgentActivityCallback? onActivity;
   final _urls = <Uri>[];
   final _links = <int, List<({Uri? url, String label, String section})>>{};
   final _shown = <int, Set<int>>{};
@@ -604,9 +606,22 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
     final tools = [_inspect, _browse, _arrange, _deliver, _reject, _search];
     for (var step = 0; step < 20; step++) {
       if (token.isCancelled) throw token.cancelError!;
-      final message = await _retryTransient(
-        () => services.complete(messages, tools, token),
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.thinking,
+          title: 'AI 正在分析站点与目录（第 ${step + 1} 步）…',
+        ),
       );
+      final prevOnActivity = services.onActivity;
+      if (onActivity != null) services.onActivity = onActivity;
+      final Map message;
+      try {
+        message = await _retryTransient(
+          () => services.complete(messages, tools, token),
+        );
+      } finally {
+        services.onActivity = prevOnActivity;
+      }
       if (token.isCancelled) throw token.cancelError!;
       final calls = message['tool_calls'];
       if (calls is! List || calls.isEmpty || calls.length > 4) break;
@@ -648,22 +663,81 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
               } else if (!searches.add(queryText)) {
                 result = 'search already used; inspect its results or try another alias';
               } else {
-                result = _register(
-                  await _retryTransient(
-                    () => services.search(queryText, token),
+                onActivity?.call(
+                  AgentActivity(
+                    kind: AgentActivityKind.searching,
+                    title: '跨站搜索：$queryText',
+                  ),
+                );
+                final found = await _retryTransient(
+                  () => services.search(queryText, token),
+                );
+                result = _register(found);
+                onActivity?.call(
+                  AgentActivity(
+                    kind: AgentActivityKind.searching,
+                    title: '找到 ${found.length} 个候选网页',
+                    detail: found.take(5).map((u) => u.host).join(' · '),
+                    done: true,
                   ),
                 );
               }
             }
           case 'inspect_pages':
             if (args['ids'] case final List ids) {
-              result = await _inspectIds(ids.whereType<int>());
+              final idList = ids.whereType<int>().toList();
+              final hosts = [
+                for (final id in idList)
+                  if (id >= 0 && id < _urls.length) _urls[id].host,
+              ];
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.inspecting,
+                  title: hosts.isEmpty
+                      ? '正在查看候选网页…'
+                      : '查看网页：${hosts.toSet().join('、')}',
+                ),
+              );
+              result = await _inspectIds(idList);
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.inspecting,
+                  title: '已读取 ${hosts.length} 个网页结构',
+                  detail: hosts.toSet().join(' · '),
+                  done: true,
+                ),
+              );
             }
           case 'browse_links':
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.inspecting,
+                title: '浏览更多目录链接…',
+              ),
+            );
             result = await _browseLinks(args);
           case 'arrange_chapters':
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.arranging,
+                title: '整理《${query.book.title}》目录结构…',
+              ),
+            );
             result = await _plan(args);
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.arranging,
+                title: '目录编排完成，准备核对正文',
+                done: true,
+              ),
+            );
           case 'send_to_reader':
+            onActivity?.call(
+              AgentActivity(
+                kind: AgentActivityKind.verifying,
+                title: comic ? '核对漫画图片与页序…' : '核对免费正文与封面…',
+              ),
+            );
             if (args['choices'] case final List choices) {
               final order = args['page_order'];
               if (order != null &&

@@ -1,36 +1,42 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:night_reader/core/reader_agent/agent_services.dart';
-
-import 'reader_agent.dart';
-
 import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/models/search/search_book.dart';
+import 'package:night_reader/core/models/source/book_source.dart';
+import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
+import 'package:night_reader/features/about/external_url_launcher.dart';
+import 'package:night_reader/features/book_detail/book_detail_page.dart';
 import 'package:night_reader/features/bookshelf/ai_shelf.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'package:night_reader/features/reader/session/reader_open_target.dart';
-import 'package:night_reader/shared/navigation/book_open_route.dart';
-import 'package:provider/provider.dart';
-import 'package:night_reader/core/models/search/search_book.dart';
-import 'package:night_reader/core/models/source/book_source.dart';
-import 'package:night_reader/features/about/external_url_launcher.dart';
-import 'package:night_reader/features/book_detail/book_detail_page.dart';
 import 'package:night_reader/features/search/search_page.dart';
 import 'package:night_reader/features/settings/agent_settings_page.dart';
 import 'package:night_reader/shared/layout/readable_width.dart';
+import 'package:night_reader/shared/navigation/book_open_route.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
+import 'package:night_reader/shared/theme/app_tokens.dart';
+import 'package:night_reader/shared/widgets/book/book_cover_widget.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
+import 'package:night_reader/shared/widgets/loading_spinner.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 import 'package:night_reader/shared/widgets/popups/app_notice.dart';
+import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
 
 import 'chat_catalog.dart';
 import 'chat_reply.dart';
+import 'chat_session_store.dart';
 import 'explore_page.dart';
-import 'personal_library.dart';
 import 'mobile_catalog.dart';
+import 'personal_library.dart';
+import 'reader_agent.dart';
 
 enum _Action { library, sources, settings }
 
@@ -43,50 +49,192 @@ class DiscoveryChat extends StatefulWidget {
     this.launcher,
     this.shelfMode = false,
   });
+
   final bool shelfMode;
   final String initialQuery;
   final Future<String> Function(List<AgentMessage>, CancelToken)? ask;
   final CatalogLookup? lookup;
   final Future<bool> Function(Uri)? launcher;
+
   @override
   State<DiscoveryChat> createState() => _DiscoveryChatState();
 }
 
 class _DiscoveryChatState extends State<DiscoveryChat> {
+  static const _uuid = Uuid();
+  static const _contextPresets = [6, 12, 20, 40, 0];
+
   final _draft = TextEditingController();
   final _scroll = ScrollController();
-  final _turns =
-      <
-        ({
-          String question,
-          String raw,
-          ChatReply reply,
-          ChatCatalog? catalog,
-          String? notice,
-        })
-      >[];
   final _library = PersonalLibrary();
+  final _sessionStore = ChatSessionStore();
+
+  List<AiChatSession> _sessions = [];
+  late AiChatSession _activeSession = _sessionStore.newSession();
+  final List<AiChatTurn> _turns = [];
+
+  /// 内存缓存已核对的 catalog（按 turnId），用于「加入书架」立即保存。
+  final Map<String, ChatCatalog> _liveCatalogs = {};
+
+  /// 正在展开「思考与执行过程」的 turnId 集合。
+  final Set<String> _expandedProcessTurns = {};
+
+  /// 正在加入书架的 turnId 集合。
+  final Set<String> _addingTurnIds = {};
+
+  AgentConfig _config = const AgentConfig();
   CancelToken? _token;
-  String? _pending, _error;
+  String? _pending;
+  String? _error;
   String? _endpoint;
-  String? _checking;
   String? _reading;
   List<Book> _books = const [];
+
+  /// 当前正在执行的实时活动时间线。
+  final List<AgentActivity> _liveActivities = [];
+  Stopwatch? _activeWatch;
+  Timer? _elapsedTicker;
+  int _elapsedMs = 0;
+
+  bool get _persistEnabled => widget.ask == null && widget.lookup == null;
 
   @override
   void initState() {
     super.initState();
     _draft.text = widget.initialQuery;
-    if (widget.shelfMode) _reloadShelf();
+    unawaited(_initData());
+  }
+
+  Future<void> _initData() async {
+    await Future.wait([
+      _reloadConfig(),
+      _reloadShelf(),
+      if (_persistEnabled) _loadSessions(),
+    ]);
+  }
+
+  Future<void> _reloadConfig() async {
+    try {
+      final loaded = await AgentConfig.load();
+      if (mounted) setState(() => _config = loaded);
+    } catch (_) {}
+  }
+
+  Future<void> _loadSessions() async {
+    try {
+      final list = await _sessionStore.loadAll();
+      final activeId = await _sessionStore.getActiveSessionId();
+      if (!mounted) return;
+      setState(() {
+        _sessions = list;
+        if (list.isNotEmpty) {
+          final target = activeId == null
+              ? list.first
+              : list.where((s) => s.id == activeId).firstOrNull ?? list.first;
+          _activeSession = target;
+          _turns
+            ..clear()
+            ..addAll(target.turns);
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _persistActiveSession() async {
+    if (!_persistEnabled || _turns.isEmpty) return;
+    final title = _activeSession.title == '新对话'
+        ? ChatSessionStore.deriveTitle(_turns.first.question)
+        : _activeSession.title;
+    final updated = _activeSession.copyWith(
+      title: title,
+      turns: List.of(_turns),
+      updatedAt: DateTime.now(),
+    );
+    _activeSession = updated;
+    final list = await _sessionStore.saveSession(updated);
+    await _sessionStore.setActiveSessionId(updated.id);
+    if (mounted) setState(() => _sessions = list);
   }
 
   Future<void> _reloadShelf() async {
     try {
-      final books = await AiShelf(context.read<BookshelfProvider>()).books();
-      if (mounted) setState(() => _books = books);
+      final provider = context.read<BookshelfProvider>();
+      final aiBooks = await AiShelf(provider).books();
+      final allBooks = provider.books;
+      final merged = <String, Book>{
+        for (final b in allBooks) b.bookUrl: b,
+        for (final b in aiBooks) b.bookUrl: b,
+      };
+      if (mounted) setState(() => _books = merged.values.toList());
     } catch (_) {
-      if (mounted) setState(() => _error = '無法讀取 AI 書架');
+      if (mounted && widget.shelfMode) {
+        setState(() => _error = '无法读取 AI 书架');
+      }
     }
+  }
+
+  Book? _findInShelf({String? bookUrl, String? title, String? kind}) {
+    if (bookUrl != null && bookUrl.isNotEmpty) {
+      final direct = _books.where((b) => b.bookUrl == bookUrl).firstOrNull;
+      if (direct != null) return direct;
+    }
+    if (title != null && title.isNotEmpty) {
+      final key = publicKey(title);
+      return _books
+          .where(
+            (b) =>
+                publicKey(b.name) == key &&
+                (kind == null ||
+                    (kind == 'comic') == (b.bookKind == BookSourceKind.comic)),
+          )
+          .firstOrNull;
+    }
+    return null;
+  }
+
+  void _recordActivity(AgentActivity activity) {
+    if (!mounted) return;
+    setState(() {
+      if (activity.done && _liveActivities.isNotEmpty) {
+        // 将同类型的上一条进行中步骤标记为完成或替换，保持列表简洁清晰。
+        final idx = _liveActivities.lastIndexWhere(
+          (a) => !a.done && a.kind == activity.kind,
+        );
+        if (idx >= 0) {
+          _liveActivities[idx] = activity;
+          return;
+        }
+      }
+      // 将之前的普通思考中步骤自动收敛为完成态。
+      for (var i = 0; i < _liveActivities.length; i++) {
+        if (!_liveActivities[i].done &&
+            _liveActivities[i].kind == AgentActivityKind.thinking &&
+            activity.kind != AgentActivityKind.thinking) {
+          _liveActivities[i] = _liveActivities[i].copyWith(done: true);
+        }
+      }
+      _liveActivities.add(activity);
+    });
+    _bottom();
+  }
+
+  void _startTicker() {
+    _activeWatch = Stopwatch()..start();
+    _elapsedMs = 0;
+    _elapsedTicker?.cancel();
+    _elapsedTicker = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (!mounted || _activeWatch == null) return;
+      setState(() => _elapsedMs = _activeWatch!.elapsedMilliseconds);
+    });
+  }
+
+  int _stopTicker() {
+    _elapsedTicker?.cancel();
+    _elapsedTicker = null;
+    final ms = _activeWatch?.elapsedMilliseconds ?? 0;
+    _activeWatch?.stop();
+    _activeWatch = null;
+    return ms;
   }
 
   Future<void> _resume(
@@ -103,28 +251,32 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     setState(() {
       _token = token;
       _error = null;
-      _reading = '正在讀取 AI 書架…';
+      _reading = '正在打开书籍…';
     });
     _bottom();
     try {
       final books = await shelf.books();
       if (!mounted || token.isCancelled) return;
-      _books = books;
+      final all = <String, Book>{
+        for (final b in provider.books) b.bookUrl: b,
+        for (final b in books) b.bookUrl: b,
+      };
+      _books = all.values.toList();
       final matches = url == null
           ? await AiShelf.matches(books, title)
-          : books.where((b) => b.bookUrl == url).toList();
+          : _books.where((b) => b.bookUrl == url).toList();
       if (!mounted || token.isCancelled) return;
       if (matches.isEmpty) {
         _error = books.isEmpty
-            ? 'AI 書架還沒有書。告訴我想看的作品，或在書架長按書籍加入。'
-            : 'AI 書架中找不到這本書。';
+            ? '书架中还没有相关书籍。找到书后点击「加入书架」即可开始阅读。'
+            : '书架中找不到这本书。';
         return;
       }
       Book? book = matches.first;
       if (matches.length > 1) {
         book = await showAppActionSheet<Book>(
           context: context,
-          title: switchSource == null ? '要繼續讀哪一本？' : '要選哪一本？',
+          title: switchSource == null ? '要继续读哪一本？' : '要选哪一本？',
           actions: [
             for (final choice in matches)
               AppSheetAction(
@@ -140,46 +292,48 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (switchSource != null) {
         final catalog = MobileCatalog(shelf, endpoint: _endpoint);
         if (selected.isLocal) {
-          _error = '本地書沒有線上書源。';
+          _error = '本地书没有在线书源。';
           return;
         }
         if (switchSource) {
-          setState(() => _reading = '正在找《${selected.name}》的其他來源…');
+          setState(() => _reading = '正在找《${selected.name}》的其他来源…');
           final saved = await catalog.switchSource(
             selected,
             token,
             chapter: chapter,
           );
           if (!mounted || token.isCancelled) return;
-          _error = '《${saved.name}》這一章已換至 ${saved.originName}，保留原閱讀位置。';
+          _error = '《${saved.name}》这一章已换至 ${saved.originName}，保留原阅读位置。';
         } else {
-          setState(() => _reading = '正在檢查《${selected.name}》的更新…');
+          setState(() => _reading = '正在检查《${selected.name}》的更新…');
           final result = PublicBook.owns(selected)
               ? await catalog.check(selected, token)
               : await provider.checkBookUpdate(selected);
           if (!mounted || token.isCancelled) return;
           _error = result.failed
-              ? '暫時無法確認更新。'
+              ? '暂时无法确认更新。'
               : result.hasUpdate
-              ? '《${selected.name}》目錄新增 ${result.newChapterCount} 章。'
-              : '《${selected.name}》目錄沒有新增章節。';
+              ? '《${selected.name}》目录新增 ${result.newChapterCount} 章。'
+              : '《${selected.name}》目录没有新增章节。';
         }
         await _reloadShelf();
         return;
       }
       setState(
-        () => _reading = book!.isLocal ? '正在開啟本地書…' : '正在用原書源檢查《${book.name}》…',
+        () => _reading = book!.isLocal
+            ? '正在打开本地书…'
+            : '正在检查《${book.name}》最新章节…',
       );
       final index = chapterUrl == null
           ? null
           : await shelf.chapterIndex(selected, chapterUrl);
       if (chapterUrl != null && index == null) {
-        _error = '章節已變更或無法免費閱讀，請重新查詢。';
+        _error = '章节已变更或无法免费阅读，请重新查询。';
         return;
       }
       final checking = CancelToken();
       final result = index != null
-          ? (book: selected, notice: '開啟《${selected.name}》')
+          ? (book: selected, notice: '打开《${selected.name}》')
           : await shelf.resume(
               selected.bookUrl,
               token,
@@ -194,10 +348,10 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         return;
       }
       if (result == null) {
-        _error = '書籍或書源已變更，請重新選書。';
+        _error = '书籍或书源已变更，请重新选书。';
         return;
       }
-      _error = result.notice;
+      _error = null;
       AppNotice.of(context).show(result.notice);
       await Navigator.of(context).push(
         BookOpenRoute(
@@ -213,9 +367,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (mounted && !token.isCancelled) {
         _error = switch (switchSource) {
           true =>
-            error is CatalogFailure ? error.message : '暫時找不到可核對的其他來源，保留原書源和進度。',
-          false => '暫時無法確認更新，已保留原目錄。',
-          null => '無法開啟這本書，請檢查書架與下載內容。',
+            error is CatalogFailure ? error.message : '暂时找不到可核对的其他来源，保留原书源和进度。',
+          false => '暂时无法确认更新，已保留原目录。',
+          null => '无法打开这本书，请检查书架与下载内容。',
         };
       }
     } finally {
@@ -228,8 +382,68 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
   }
 
+  /// 用户手动点击「加入书架」才将 AI 找到的书写入书架数据库（不再自动入架）。
+  Future<Book?> _addToShelf(
+    AiChatTurn turn,
+    ChatCatalog catalog, {
+    bool openAfter = false,
+    String? chapterUrl,
+  }) async {
+    final copy = catalog.shelfCopy;
+    if (copy == null) {
+      AppNotice.of(context).show('此结果仅有外部链接，无法直接加入书架。');
+      return null;
+    }
+    if (_addingTurnIds.contains(turn.id)) return null;
+    setState(() => _addingTurnIds.add(turn.id));
+    final token = CancelToken();
+    try {
+      final provider = context.read<BookshelfProvider>();
+      final shelf = AiShelf(provider);
+      final existing = await MobileCatalog(shelf).existingCopy(catalog);
+      Book savedBook;
+      if (existing != null && existing.shelfCopy != null) {
+        savedBook = existing.shelfCopy!.info;
+        if (mounted) AppNotice.of(context).show('《${savedBook.name}》已在书架中');
+      } else {
+        savedBook = await shelf.save(
+          copy.info,
+          copy.toc,
+          token: token,
+          checkedAgainst: catalog.checkedAgainst,
+          verifiedText: catalog.verifiedText,
+        );
+        // 仅在用户主动确认入架后，才在后台尝试生成/维护该站书源。
+        if (_config.configured && _config.engine != SearchEngine.disabled) {
+          MobileCatalog(shelf, endpoint: _endpoint).generateSource(catalog);
+        }
+        if (mounted) {
+          AppNotice.of(context).show('已将《${savedBook.name}》加入书架');
+        }
+      }
+      await provider.loadBooks();
+      await _reloadShelf();
+      if (mounted && openAfter) {
+        await _resume('', url: savedBook.bookUrl, chapterUrl: chapterUrl);
+      }
+      return savedBook;
+    } on FormatException {
+      if (mounted) {
+        AppNotice.of(context).show('目录或图片已变更，请重试查询后再加入书架。');
+      }
+      return null;
+    } catch (_) {
+      if (mounted) {
+        AppNotice.of(context).show('无法加入书架，请确认书架分组未满。');
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _addingTurnIds.remove(turn.id));
+    }
+  }
+
   String _metadata(Book book) => [
-    context.ui(book.bookKind == BookSourceKind.comic ? '漫畫' : '小說'),
+    context.ui(book.bookKind == BookSourceKind.comic ? '漫画' : '小说'),
     if (book.author.isNotEmpty) book.author,
     if (book.originName.isNotEmpty) book.originName,
   ].join(' · ');
@@ -237,12 +451,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   String _progress(Book book) => [
     if (book.durChapterTime > 0)
       context.ui(
-        '讀至 ${book.durChapterTitle ?? '第 ${book.chapterIndex + 1} ${book.bookKind == BookSourceKind.comic ? '話' : '章'}'}',
+        '读至 ${book.durChapterTitle ?? '第 ${book.chapterIndex + 1} ${book.bookKind == BookSourceKind.comic ? '话' : '章'}'}',
       )
     else
-      context.ui('未讀'),
+      context.ui('未读'),
     if (book.latestChapterTitle case final latest? when latest.isNotEmpty)
-      context.ui(PublicBook.owns(book) ? '來源目錄至 $latest' : '更新至 $latest'),
+      context.ui(PublicBook.owns(book) ? '来源目录至 $latest' : '更新至 $latest'),
   ].join(' · ');
 
   String _summary(Book book) => '${_metadata(book)}\n${_progress(book)}';
@@ -250,24 +464,211 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   @override
   void dispose() {
     _token?.cancel();
+    _elapsedTicker?.cancel();
     _draft.dispose();
     _scroll.dispose();
     _library.close();
     super.dispose();
   }
 
-  void _reset() {
+  void _newSession() {
     _token?.cancel();
+    _stopTicker();
     _draft.clear();
     setState(() {
+      _activeSession = _sessionStore.newSession();
       _turns.clear();
+      _liveCatalogs.clear();
+      _liveActivities.clear();
+      _expandedProcessTurns.clear();
       _token = null;
-      _pending = _error = _endpoint = _checking = _reading = null;
+      _pending = _error = _endpoint = _reading = null;
     });
+    if (_persistEnabled) {
+      unawaited(_sessionStore.setActiveSessionId(null));
+    }
   }
 
-  Future<void> _page(Widget page) =>
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  void _switchToSession(AiChatSession session) {
+    _token?.cancel();
+    _stopTicker();
+    setState(() {
+      _activeSession = session;
+      _turns
+        ..clear()
+        ..addAll(session.turns);
+      _liveActivities.clear();
+      _token = null;
+      _pending = _error = _reading = null;
+    });
+    if (_persistEnabled) {
+      unawaited(_sessionStore.setActiveSessionId(session.id));
+    }
+    _bottom();
+  }
+
+  Future<void> _page(Widget page) async {
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => page));
+    if (mounted) await _reloadConfig();
+  }
+
+  Future<void> _quickPickReasoning() async {
+    final selected = await showAppActionSheet<ReasoningEffort>(
+      context: context,
+      title: '思考等级',
+      message: '控制当前模型推理深度',
+      actions: [
+        for (final level in ReasoningEffort.values)
+          AppSheetAction(
+            value: level,
+            label: level.label,
+            subtitle: level.description,
+            selected: level == _config.reasoningEffort,
+          ),
+      ],
+    );
+    if (!mounted || selected == null || selected == _config.reasoningEffort) {
+      return;
+    }
+    final next = _config.copyWith(reasoningEffort: selected);
+    setState(() => _config = next);
+    try {
+      await next.save();
+    } catch (_) {}
+  }
+
+  Future<void> _quickPickContextLength() async {
+    final selected = await showAppActionSheet<int>(
+      context: context,
+      title: '上下文长度',
+      message: '每次请求携带的最近消息条数',
+      actions: [
+        for (final count in _contextPresets)
+          AppSheetAction(
+            value: count,
+            label: AgentConfig.contextLengthLabel(count),
+            selected: count == _config.contextLength,
+          ),
+      ],
+    );
+    if (!mounted || selected == null || selected == _config.contextLength) {
+      return;
+    }
+    final next = _config.copyWith(contextLength: selected);
+    setState(() => _config = next);
+    try {
+      await next.save();
+    } catch (_) {}
+  }
+
+  Future<void> _openSessionsSheet() async {
+    if (_persistEnabled) {
+      final list = await _sessionStore.loadAll();
+      if (mounted) setState(() => _sessions = list);
+    }
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(borderRadius: AppRadius.topSheetXl),
+      builder: (sheetContext) => _SessionsManagerSheet(
+        sessions: _sessions,
+        activeId: _activeSession.id,
+        onSelect: (session) {
+          Navigator.of(sheetContext).pop();
+          _switchToSession(session);
+        },
+        onNew: () {
+          Navigator.of(sheetContext).pop();
+          _newSession();
+        },
+        onTogglePin: (session) async {
+          final updated = session.copyWith(isPinned: !session.isPinned);
+          final list = await _sessionStore.saveSession(updated);
+          if (mounted) {
+            setState(() {
+              _sessions = list;
+              if (_activeSession.id == updated.id) _activeSession = updated;
+            });
+          }
+          return list;
+        },
+        onRename: (session) async {
+          final ctrl = TextEditingController(text: session.title);
+          final confirmed = await showAppAlert<bool>(
+            context: sheetContext,
+            title: '重命名会话',
+            content: Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.sm),
+              child: TextField(
+                controller: ctrl,
+                autofocus: true,
+                maxLength: 40,
+                decoration: const InputDecoration(
+                  hintText: '输入新的会话标题',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            actions: const [
+              AppAlertAction(label: '取消', value: false),
+              AppAlertAction(label: '保存', value: true),
+            ],
+          );
+          final nextTitle = ctrl.text.trim();
+          ctrl.dispose();
+          if (confirmed != true || nextTitle.isEmpty) return null;
+          final updated = session.copyWith(title: nextTitle);
+          final list = await _sessionStore.saveSession(updated);
+          if (mounted) {
+            setState(() {
+              _sessions = list;
+              if (_activeSession.id == updated.id) _activeSession = updated;
+            });
+          }
+          return list;
+        },
+        onDelete: (session) async {
+          final list = await _sessionStore.deleteSession(session.id);
+          if (mounted) {
+            setState(() {
+              _sessions = list;
+              if (_activeSession.id == session.id) {
+                _activeSession = _sessionStore.newSession();
+                _turns.clear();
+              }
+            });
+          }
+          return list;
+        },
+        onClearUnpinned: () async {
+          final confirmed = await showAppConfirm(
+            context: sheetContext,
+            title: '清空非置顶会话？',
+            message: '已置顶的会话将会保留。',
+            confirmLabel: '清空',
+          );
+          if (!confirmed) return null;
+          final list = await _sessionStore.clearUnpinned();
+          if (mounted) {
+            setState(() {
+              _sessions = list;
+              if (!_activeSession.isPinned) {
+                _activeSession = _sessionStore.newSession();
+                _turns.clear();
+              }
+            });
+          }
+          return list;
+        },
+      ),
+    );
+  }
 
   Future<void> _send([String? choice, ChatReply? explicit]) async {
     final text = choice ?? _draft.text.trim();
@@ -307,21 +708,29 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       _token = token;
       _pending = text;
       _error = null;
+      _liveActivities.clear();
     });
+    _startTicker();
     if (choice == null) _draft.clear();
     FocusScope.of(context).unfocus();
     _bottom();
     AgentServices? services;
     ReaderAgent? agent;
     try {
+      // 按用户配置的上下文长度截取最近对话轮次（0 表示携带全部历史）。
+      final maxTurns = _config.contextLength <= 0
+          ? _turns.length
+          : (_config.contextLength / 2).ceil();
+      final contextTurns = _turns.length > maxTurns
+          ? _turns.skip(_turns.length - maxTurns)
+          : _turns;
+
       final messages = <AgentMessage>[
         (
           role: 'system',
-          content: '''你是小說和漫畫閱讀助手。沿用最近對話的作品和類型，用讀者的語言回答。只給書名也表示想讀，直接呼叫 find_chapters，每次一部。辨識分冊、副標題、別名與系列歸屬，book.title 保留指定書名，知道作者就填 author。分冊或別名務必把最常見的系列名或正式書名另填在 searchTitle，供搜尋合集使用。沒有指定章號時從第一章或第一話開始，chapter=1，count=1。明確要求最新章或最近幾話才省略 chapter，使用 count。選擇來源和整理直連在下一階段完成。推薦作品呼叫 recommend_books。一般聊天或需要澄清時直接用文字。禁止自行提供網址、報更新數字、保證免費或宣稱已入架。書架與進度留在手機，不要求密碼或金鑰。''',
+          content: '''你是小说和漫画阅读助手。沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''',
         ),
-        for (final turn in _turns.skip(
-          _turns.length > 6 ? _turns.length - 6 : 0,
-        )) ...[
+        for (final turn in contextTurns) ...[
           (role: 'user', content: discoveryText(turn.question)),
           (role: 'assistant', content: discoveryText(turn.raw)),
         ],
@@ -331,22 +740,30 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (explicit != null && widget.lookup != null) {
         raw = explicit.catalogHistory();
       } else if (widget.ask case final ask?) {
+        _recordActivity(
+          AgentActivity(kind: AgentActivityKind.thinking, title: '正在请求模型回复…'),
+        );
         raw = await ask(messages, token);
       } else {
         final config = await AgentConfig.load();
         if (!mounted || token.isCancelled) return;
+        setState(() => _config = config);
         if (!config.configured) {
-          _error = '請先設定 AI 服務，再送出訊息。';
+          _error = '请先配置 AI 服务，再发送消息。';
           await _page(const AgentSettingsPage());
           return;
         }
         if (_endpoint != null && _endpoint != config.identity) {
-          throw const AgentFailure('服務已變更，請開新對話。');
+          // 配置变更时自动平滑更新当前会话 endpoint，不强行中断用户。
+          _endpoint = config.identity;
+        } else {
+          _endpoint = config.identity;
         }
-        _endpoint = config.identity;
         services = AgentServices(config);
         agent = ReaderAgent(services);
-        raw = explicit?.catalogHistory() ?? await agent.ask(messages, token);
+        raw =
+            explicit?.catalogHistory() ??
+            await agent.ask(messages, token, onActivity: _recordActivity);
       }
       if (!mounted || token.isCancelled) return;
       final previous = _turns.reversed
@@ -385,7 +802,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       String? status;
       if (reply.catalog) {
         final book = reply.books.single;
-        setState(() => _checking = book.title);
+        _recordActivity(
+          AgentActivity(
+            kind: AgentActivityKind.searching,
+            title: '正在查找《${book.title}》的免费章节与封面…',
+          ),
+        );
         try {
           catalog = await lookupCatalog(
             reply,
@@ -400,6 +822,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         endpoint: _endpoint,
                         candidates: agent.candidates.toList(),
                         services: agent.services,
+                        onActivity: _recordActivity,
                       ).lookup,
                     if (!widget.shelfMode && _library.connected)
                       _library.catalog,
@@ -409,58 +832,40 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           if (catalog == null) {
             status = reply.chapter == null ? 'missing' : 'chapter_missing';
             notice = widget.shelfMode
-                ? '沒有找到可核對的免費章節。請檢查獨立搜尋服務或已啟用的書源。'
+                ? '没有找到可核对的免费章节。请检查跨站搜索服务或已启用的书源。'
                 : _library.connected
-                ? '暫時找不到這些章節的免費來源。'
-                : '目前找不到這些章節的免費來源，可檢查已啟用的書源或稍後重試。';
+                ? '暂时找不到这些章节的免费来源。'
+                : '目前找不到这些章节的免费来源，可检查已启用的书源或稍后重试。';
           } else {
             status = 'found';
             final count = catalog.entries.length;
-            if ((widget.shelfMode ||
-                    catalog.shelfCopy != null &&
-                        PublicBook.owns(catalog.shelfCopy!.info)) &&
-                mounted &&
-                !token.isCancelled) {
-              final copy = catalog.shelfCopy;
-              if (copy != null) {
-                try {
-                  final shelf = AiShelf(context.read<BookshelfProvider>());
-                  final existing = await MobileCatalog(shelf)
-                      .existingCopy(catalog);
-                  if (!mounted || token.isCancelled) return;
-                  if (existing == null) {
-                    await shelf.save(
-                      copy.info,
-                      copy.toc,
-                      token: token,
-                      checkedAgainst: catalog.checkedAgainst,
-                      verifiedText: catalog.verifiedText,
-                    );
-                    notice = '已加入 AI 書架，點書名即可閱讀。';
-                  } else {
-                    catalog = existing;
-                    notice = '這本書已在 AI 書架，點書名即可繼續閱讀。';
-                  }
-                  if (agent != null && !token.isCancelled) {
-                    MobileCatalog(
-                      shelf,
-                      endpoint: _endpoint,
-                    ).generateSource(catalog);
-                  }
-                  if (mounted) await _reloadShelf();
-                } on FormatException {
-                  status = 'error';
-                  catalog = null;
-                  notice = '目錄或圖片已變更，已保留原書架和進度。請重試查詢。';
-                } catch (_) {
-                  notice = '找到章節，但無法加入 AI 書架。請確認分組是否已滿。';
-                }
+            final copy = catalog.shelfCopy;
+            // 不再自动写入 AI 书架！仅检查是否已在书架，并提示用户手动决定是否加入书架。
+            if (copy != null && mounted && !token.isCancelled) {
+              final shelf = AiShelf(context.read<BookshelfProvider>());
+              final existing = await MobileCatalog(shelf).existingCopy(catalog);
+              if (!mounted || token.isCancelled) return;
+              if (existing != null) {
+                catalog = existing;
+                notice = '已核对免费章节，这本书已在书架中，点击即可继续阅读。';
+              } else if (_findInShelf(bookUrl: copy.info.bookUrl) != null) {
+                notice = '已核对免费章节，这本书已在书架中。';
               } else {
-                notice = '只找到外部章節連結，尚未加入 AI 書架。';
+                notice = '已核对免费章节，点击下方「加入书架」即可收藏阅读。';
               }
+              _recordActivity(
+                AgentActivity(
+                  kind: AgentActivityKind.verifying,
+                  title:
+                      '核对完成：${copy.info.originName.isNotEmpty ? copy.info.originName : catalog.source}（共 ${copy.toc.length} 章）',
+                  done: true,
+                ),
+              );
+            } else {
+              notice = '只找到外部章节链接，暂不支持直接加入书架。';
             }
             if (reply.chapter == null && count < reply.count) {
-              notice = '${notice ?? ''}目前只找到 $count 個可免費閱讀的章節。';
+              notice = '$notice 目前只找到 $count 个可免费阅读的章节。';
             }
           }
         } on CatalogFailure catch (error) {
@@ -469,36 +874,82 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         } on Exception {
           status = 'error';
           notice = widget.shelfMode
-              ? '暫時無法核對免費章節。請檢查網路和搜尋服務。'
-              : '暫時無法確認免費來源。請檢查連線或稍後重試。';
+              ? '暂时无法核对免费章节。请检查网络和搜索服务。'
+              : '暂时无法确认免费来源。请检查连接或稍后重试。';
         }
       }
       if (!mounted || token.isCancelled) return;
+      final durationMs = _stopTicker();
+      final finalizedActivities = [
+        for (final a in _liveActivities) a.copyWith(done: true),
+      ];
       final history = reply.catalog
           ? reply.catalogHistory(status: status)
           : identical(parsed, reply)
           ? raw
           : reply.text;
-      _turns.add((
-        question: text,
-        raw: history,
-        reply: reply,
-        catalog: catalog,
-        notice: notice,
-      ));
+      final turnId = _uuid.v4();
+      final copyInfo = catalog?.shelfCopy?.info;
+      final snapshot = copyInfo != null
+          ? AiBookSnapshot(
+              title: copyInfo.name,
+              author: copyInfo.author,
+              kind: copyInfo.bookKind == BookSourceKind.comic
+                  ? 'comic'
+                  : 'novel',
+              coverUrl: copyInfo.coverUrl,
+              sourceName: copyInfo.originName.isNotEmpty
+                  ? copyInfo.originName
+                  : catalog?.source,
+              bookUrl: copyInfo.bookUrl,
+              chapterCount: catalog?.shelfCopy?.toc.length ?? 0,
+              intro: copyInfo.intro,
+            )
+          : catalog?.local != null
+          ? AiBookSnapshot(
+              title: catalog!.local!.name,
+              author: catalog.local!.author ?? '',
+              kind: catalog.local!.bookKind == BookSourceKind.comic
+                  ? 'comic'
+                  : 'novel',
+              coverUrl: catalog.local!.coverUrl,
+              sourceName: catalog.source,
+              bookUrl: catalog.local!.bookUrl,
+              intro: catalog.local!.intro,
+            )
+          : null;
+      if (catalog != null) _liveCatalogs[turnId] = catalog;
+      _turns.add(
+        AiChatTurn(
+          id: turnId,
+          question: text,
+          raw: history,
+          reply: reply,
+          catalog: catalog,
+          notice: notice,
+          activities: finalizedActivities,
+          durationMs: durationMs,
+          bookSnapshot: snapshot,
+        ),
+      );
+      unawaited(_persistActiveSession());
     } on AgentFailure catch (e) {
       if (mounted && !token.isCancelled) _error = e.message;
     } catch (_) {
-      if (mounted && !token.isCancelled) _error = '沒有收到完整回覆，請檢查 AI 服務或再試一次。';
+      if (mounted && !token.isCancelled) {
+        _error = '没有收到完整回复，请检查 AI 服务配置或再试一次。';
+      }
     } finally {
       services?.close();
+      _stopTicker();
       if (mounted && identical(_token, token)) {
         if ((_error != null || token.isCancelled) && _draft.text.isEmpty) {
           _draft.text = text;
         }
         setState(() {
-          _pending = _checking = null;
+          _pending = null;
           _token = null;
+          _liveActivities.clear();
         });
         _bottom();
       }
@@ -511,33 +962,32 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     });
   }
 
-  Future<void> _open(Suggestion book) async {
+  Future<void> _openSuggestion(Suggestion book) async {
     final action = await showAppActionSheet<String>(
       context: context,
       title: book.title,
-      actions: [
+      actions: const [
         AppSheetAction(
-          label: widget.shelfMode ? '找免費章節並加入 AI 書架' : '找免費章節',
+          label: '查找免费章节',
           value: 'catalog',
           icon: Icons.list_alt,
         ),
-        if (!widget.shelfMode)
-          const AppSheetAction(
-            label: '交給個人書庫找書並追更',
-            value: 'subscribe',
-            icon: Icons.cloud_outlined,
-          ),
-        const AppSheetAction(
-          label: '搜尋已有書源',
+        AppSheetAction(
+          label: '搜索已有书源',
           value: 'search',
           icon: Icons.search,
+        ),
+        AppSheetAction(
+          label: '交给个人书库追更',
+          value: 'subscribe',
+          icon: Icons.cloud_outlined,
         ),
       ],
     );
     if (!mounted || action == null) return;
     if (action == 'catalog') {
       await _send(
-        context.ui('找《${book.title}》最新免費章節'),
+        context.ui('找《${book.title}》免费章节'),
         ChatReply('', [book], catalog: true),
       );
     } else if (action == 'subscribe') {
@@ -560,25 +1010,36 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     final bg = AppChrome.of(context).groupedBackground;
     final busy = _token != null;
     final empty = _turns.isEmpty;
+    final headerTitle = _turns.isNotEmpty && _activeSession.title != '新对话'
+        ? _activeSession.title
+        : widget.shelfMode
+        ? 'AI 书架'
+        : 'AI 找书';
+
     return Scaffold(
       backgroundColor: bg,
       appBar: GlassNavHeader(
-        title: widget.shelfMode ? 'AI 書架' : 'AI 找書',
+        title: headerTitle,
         backgroundColor: bg,
         leading: widget.shelfMode
             ? null
             : GlassIconButton(
-                icon: Icons.add_rounded,
-                tooltip: '新對話',
-                onPressed: _reset,
+                icon: Icons.forum_outlined,
+                tooltip: '会话列表',
+                onPressed: _openSessionsSheet,
               ),
         actions: [
           if (widget.shelfMode)
             GlassIconButton(
-              icon: Icons.add_rounded,
-              tooltip: '新對話',
-              onPressed: _reset,
+              icon: Icons.forum_outlined,
+              tooltip: '会话列表',
+              onPressed: _openSessionsSheet,
             ),
+          GlassIconButton(
+            icon: Icons.add_rounded,
+            tooltip: '新对话',
+            onPressed: _newSession,
+          ),
           GlassMenuButton<_Action>(
             icon: Icons.more_horiz_rounded,
             tooltip: '更多',
@@ -586,17 +1047,17 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               if (!widget.shelfMode)
                 const GlassMenuItem(
                   value: _Action.library,
-                  label: '個人追更書庫',
+                  label: '个人追更书库',
                   icon: Icons.cloud_outlined,
                 ),
               const GlassMenuItem(
                 value: _Action.sources,
-                label: '瀏覽書源',
+                label: '浏览书源',
                 icon: Icons.explore_outlined,
               ),
               const GlassMenuItem(
                 value: _Action.settings,
-                label: 'AI 服務',
+                label: 'AI 服务',
                 icon: Icons.settings_outlined,
               ),
             ],
@@ -626,9 +1087,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         elevation: 0,
                         color: scheme.surface,
                         child: ListTile(
-                          leading: Icon(
-                            Icons.menu_book_outlined,
-                            color: scheme.primary,
+                          leading: BookCoverWidget(
+                            coverUrl: book.getDisplayCover(),
+                            bookName: book.name,
+                            bookUrl: book.bookUrl,
+                            origin: book.origin,
+                            kind: book.bookKind,
+                            width: 40,
+                            height: 56,
                           ),
                           title: Text(
                             book.name,
@@ -666,178 +1132,762 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   reverse: true,
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
                   itemCount: _turns.length + 1,
                   itemBuilder: (context, index) {
                     if (index == 0) {
                       if (_reading case final status?) {
-                        return _line(context.ui(status), false);
+                        return _buildLiveStatusCard(status);
                       }
                       if (_pending case final question?) {
                         return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             _line(question, true),
-                            _line(
-                              context.ui(
-                                _checking == null
-                                    ? '正在想適合你的書…'
-                                    : '正在找《$_checking》的免費章節…',
-                              ),
-                              false,
-                            ),
+                            _buildLiveActivityPanel(),
                           ],
                         );
                       }
                       if (_error case final error?) {
-                        return _line(context.ui(error), false);
+                        return _buildErrorBanner(context.ui(error));
                       }
                       if (empty) {
-                        return _line(
-                          context.ui(
-                            widget.shelfMode
-                                ? _books.isEmpty
-                                      ? '告訴我想看的作品，找到可讀書源就會加入這裡。也可以在書架長按一本書，選「加入 AI 書架」。'
-                                      : '說「繼續閱讀」，我會先用原書源檢查更新，再回到上次的位置。'
-                                : '今天想看什麼？說說喜歡的故事、想找的書，或不想踩的雷。',
-                          ),
-                          false,
-                        );
+                        return _buildEmptyHero(context);
                       }
                       return const SizedBox.shrink();
                     }
                     final turn = _turns[_turns.length - index];
-                    return Column(
-                      children: [
-                        _line(turn.question, true),
-                        if (turn.reply.text.isNotEmpty)
-                          _line(turn.reply.text, false),
-                        if (turn.notice case final notice?)
-                          _line(context.ui(notice), false),
-                        for (final book in turn.reply.books)
-                          Card(
-                            margin: const EdgeInsets.only(bottom: 14),
-                            elevation: 0,
-                            color: scheme.surface,
-                            clipBehavior: Clip.antiAlias,
-                            child: Column(
-                              children: [
-                                ListTile(
-                                  leading: Icon(
-                                    Icons.menu_book_outlined,
-                                    color: scheme.primary,
-                                  ),
-                                  title: Text(book.title),
-                                  subtitle: Text(
-                                    [
-                                      context.ui(
-                                        book.kind == 'comic' ? '漫畫' : '小說',
-                                      ),
-                                      if (book.author.isNotEmpty) book.author,
-                                    ].join(' · '),
-                                  ),
-                                  trailing: const Icon(
-                                    Icons.chevron_right_rounded,
-                                  ),
-                                  onTap: busy
-                                      ? null
-                                      : () {
-                                          final url = turn
-                                              .catalog
-                                              ?.shelfCopy
-                                              ?.info
-                                              .bookUrl;
-                                          if (url != null &&
-                                              _books.any(
-                                                (b) => b.bookUrl == url,
-                                              )) {
-                                            _resume('', url: url);
-                                          } else {
-                                            _open(book);
-                                          }
-                                        },
-                                ),
-                                if (turn.catalog case final catalog?)
-                                  ..._rows(catalog, turn.reply),
-                                if (turn.reply.catalog && turn.catalog == null)
-                                  TextButton.icon(
-                                    onPressed: busy
-                                        ? null
-                                        : () =>
-                                              _send(turn.question, turn.reply),
-                                    icon: const Icon(Icons.refresh),
-                                    label: Text(context.ui('重試查詢')),
-                                  ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    );
+                    return _buildTurn(turn, busy);
                   },
                 ),
               ),
               if (!busy && MediaQuery.sizeOf(context).height > 420)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      if (widget.shelfMode && _books.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ActionChip(
-                            label: Text(context.ui('繼續閱讀')),
-                            onPressed: () => _resume(''),
-                          ),
-                        ),
-                      for (final s
-                          in empty
-                              ? ['懸疑漫畫', '輕鬆的小說', '推薦一本完結作品']
-                              : ['換一本', '類似作品', '找小說'])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ActionChip(
-                            label: Text(context.ui(s)),
-                            onPressed: () => _send(context.ui(s)),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+                _buildSuggestionChips(empty),
+              _buildQuickControlBar(busy),
+              _buildComposerBar(busy),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyHero(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 20),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: AppRadius.cardXl,
+        border: Border.all(color: AppChrome.of(context).separator),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
               Container(
-                margin: const EdgeInsets.only(top: 8, bottom: 14),
-                padding: const EdgeInsets.fromLTRB(18, 4, 5, 4),
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
-                  color: scheme.surface,
-                  borderRadius: BorderRadius.circular(28),
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  borderRadius: AppRadius.cardMd,
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _draft,
-                        minLines: 1,
-                        maxLines: 3,
-                        maxLength: 1200,
-                        readOnly: busy,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _send(),
-                        decoration: InputDecoration.collapsed(
-                          hintText: context.ui('接著聊，或說說想看什麼…'),
-                        ).copyWith(counterText: ''),
-                      ),
-                    ),
-                    IconButton.filled(
-                      tooltip: context.ui(busy ? '停止' : '送出'),
-                      onPressed: busy ? () => _token?.cancel() : () => _send(),
-                      icon: Icon(
-                        busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-                      ),
-                    ),
-                  ],
+                child: Icon(
+                  Icons.auto_awesome_outlined,
+                  color: scheme.primary,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  context.ui(widget.shelfMode ? 'AI 阅读助手' : '今天想看什么？'),
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          Text(
+            context.ui(
+              '告诉我书名、类型或想看的故事方向。我会展示搜索、查站点和核对章节的每一步，找到后由你决定是否加入书架。',
+            ),
+            style: TextStyle(
+              fontSize: 14.5,
+              height: 1.55,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveStatusCard(String status) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: AppRadius.cardLg,
+        border: Border.all(color: AppChrome.of(context).separator),
+      ),
+      child: Row(
+        children: [
+          const LoadingSpinner(size: 16, strokeWidth: 2),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              context.ui(status),
+              style: TextStyle(fontSize: 14, color: scheme.onSurface),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 实时展示 AI 正在干什么（思考、搜索、抓网页、排目录、核对正文）
+  Widget _buildLiveActivityPanel() {
+    final scheme = Theme.of(context).colorScheme;
+    final elapsedSec = (_elapsedMs / 1000).toStringAsFixed(1);
+    final items = _liveActivities.isEmpty
+        ? [
+            AgentActivity(
+              kind: AgentActivityKind.thinking,
+              title: '正在连接模型并分析请求…',
+            ),
+          ]
+        : _liveActivities;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16, right: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: AppRadius.cardLg,
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const LoadingSpinner(size: 15, strokeWidth: 2),
+              const SizedBox(width: 8),
+              Text(
+                context.ui('AI 正在工作'),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.primary,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${elapsedSec}s',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (final step in items) _buildActivityRow(step),
+        ],
+      ),
+    );
+  }
+
+  /// 历史对话上的可折叠「思考与执行过程」卡片（参考 Kelivo Thinking Block）。
+  Widget _buildCompletedProcessCard(AiChatTurn turn) {
+    if (turn.activities.isEmpty) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    final expanded = _expandedProcessTurns.contains(turn.id);
+    final sec = (turn.durationMs / 1000).toStringAsFixed(1);
+    final hasReasoning = turn.activities.any(
+      (a) => a.kind == AgentActivityKind.reasoning,
+    );
+    final label = hasReasoning
+        ? '已思考并执行 ${turn.activities.length} 步 · ${sec}s'
+        : '执行过程（${turn.activities.length} 步 · ${sec}s）';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10, right: 20),
+      decoration: BoxDecoration(
+        color: scheme.surface.withValues(alpha: 0.72),
+        borderRadius: AppRadius.cardMd,
+        border: Border.all(color: AppChrome.of(context).separator),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: AppRadius.cardMd,
+            onTap: () => setState(() {
+              if (!_expandedProcessTurns.remove(turn.id)) {
+                _expandedProcessTurns.add(turn.id);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: [
+                  Icon(
+                    hasReasoning
+                        ? Icons.psychology_alt_outlined
+                        : Icons.route_rounded,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.ui(label),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            Divider(height: 1, color: AppChrome.of(context).separator),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final step in turn.activities) _buildActivityRow(step),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActivityRow(AgentActivity step) {
+    final scheme = Theme.of(context).colorScheme;
+    final iconData = switch (step.kind) {
+      AgentActivityKind.thinking => Icons.auto_awesome_outlined,
+      AgentActivityKind.reasoning => Icons.psychology_alt_outlined,
+      AgentActivityKind.searching => Icons.travel_explore_rounded,
+      AgentActivityKind.inspecting => Icons.language_rounded,
+      AgentActivityKind.arranging => Icons.format_list_numbered_rounded,
+      AgentActivityKind.verifying => Icons.verified_outlined,
+      AgentActivityKind.error => Icons.error_outline_rounded,
+    };
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: step.done
+                ? Icon(
+                    step.kind == AgentActivityKind.error
+                        ? Icons.error_outline_rounded
+                        : Icons.check_circle_outline_rounded,
+                    size: 15,
+                    color: step.kind == AgentActivityKind.error
+                        ? scheme.error
+                        : scheme.primary,
+                  )
+                : SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: Icon(iconData, size: 14, color: scheme.primary),
+                  ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.ui(step.title),
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                if (step.detail != null && step.detail!.trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      step.detail!.trim(),
+                      maxLines: step.kind == AgentActivityKind.reasoning
+                          ? 12
+                          : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.4,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildErrorBanner(String message) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14, right: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer.withValues(alpha: 0.55),
+        borderRadius: AppRadius.cardLg,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: scheme.error),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SelectableText(
+              message,
+              style: TextStyle(
+                fontSize: 14.5,
+                height: 1.45,
+                color: scheme.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTurn(AiChatTurn turn, bool busy) {
+    final liveCatalog = turn.catalog ?? _liveCatalogs[turn.id];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _line(turn.question, true),
+        _buildCompletedProcessCard(turn),
+        if (turn.reply.text.isNotEmpty) _line(turn.reply.text, false),
+        if (turn.notice case final notice?) _line(context.ui(notice), false),
+        for (final book in turn.reply.books)
+          _buildBookCard(turn, book, liveCatalog, busy),
+      ],
+    );
+  }
+
+  Widget _buildBookCard(
+    AiChatTurn turn,
+    Suggestion book,
+    ChatCatalog? catalog,
+    bool busy,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final copy = catalog?.shelfCopy;
+    final snapshot = turn.bookSnapshot;
+    final bookUrl = copy?.info.bookUrl ?? snapshot?.bookUrl;
+    final inShelfBook = _findInShelf(
+      bookUrl: bookUrl,
+      title: book.title,
+      kind: book.kind,
+    );
+    final inShelf = inShelfBook != null;
+    final coverUrl =
+        inShelfBook?.getDisplayCover() ??
+        copy?.info.coverUrl ??
+        snapshot?.coverUrl ??
+        catalog?.local?.coverUrl;
+    final origin = inShelfBook?.origin ?? copy?.info.origin;
+    final kind = book.kind == 'comic'
+        ? BookSourceKind.comic
+        : BookSourceKind.novel;
+    final sourceHost =
+        copy?.info.originName ?? snapshot?.sourceName ?? catalog?.source;
+    final chapterCount = copy?.toc.length ?? snapshot?.chapterCount ?? 0;
+    final intro = copy?.info.intro ?? snapshot?.intro;
+    final isAdding = _addingTurnIds.contains(turn.id);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      elevation: 0,
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadius.cardLg,
+        side: BorderSide(color: AppChrome.of(context).separator),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: busy
+                ? null
+                : () {
+                    if (inShelf) {
+                      _resume('', url: inShelfBook.bookUrl);
+                    } else if (catalog != null && copy != null) {
+                      unawaited(_addToShelf(turn, catalog, openAfter: true));
+                    } else {
+                      _openSuggestion(book);
+                    }
+                  },
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BookCoverWidget(
+                    coverUrl: coverUrl,
+                    bookName: book.title,
+                    bookUrl: bookUrl,
+                    origin: origin,
+                    kind: kind,
+                    author: book.author,
+                    width: 58,
+                    height: 80,
+                    borderRadius: AppRadius.cardSm,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                book.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primary.withValues(alpha: 0.12),
+                                borderRadius: AppRadius.pillShape,
+                              ),
+                              child: Text(
+                                context.ui(book.kind == 'comic' ? '漫画' : '小说'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          [
+                            if (book.author.isNotEmpty) book.author,
+                            if (sourceHost != null && sourceHost.isNotEmpty)
+                              sourceHost,
+                            if (chapterCount > 0) '共 $chapterCount 章',
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (intro != null && intro.trim().isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            intro.trim(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.4,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: Row(
+              children: [
+                if (inShelf) ...[
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => _resume('', url: inShelfBook.bookUrl),
+                      icon: const Icon(Icons.menu_book_rounded, size: 18),
+                      label: Text(context.ui('开始阅读')),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: null,
+                    icon: const Icon(Icons.check_rounded, size: 16),
+                    label: Text(context.ui('已在书架')),
+                  ),
+                ] else if (catalog != null && copy != null) ...[
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: busy || isAdding
+                          ? null
+                          : () => unawaited(_addToShelf(turn, catalog)),
+                      icon: isAdding
+                          ? const LoadingSpinner(size: 16, strokeWidth: 2)
+                          : const Icon(Icons.bookmark_add_outlined, size: 18),
+                      label: Text(context.ui(isAdding ? '正在加入…' : '加入书架')),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: busy || isAdding
+                        ? null
+                        : () => unawaited(
+                            _addToShelf(turn, catalog, openAfter: true),
+                          ),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: Text(context.ui('加入并阅读')),
+                  ),
+                ] else if (!turn.reply.catalog) ...[
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: busy
+                          ? null
+                          : () => _send(
+                              context.ui('找《${book.title}》免费章节'),
+                              ChatReply('', [book], catalog: true),
+                            ),
+                      icon: const Icon(Icons.travel_explore_rounded, size: 18),
+                      label: Text(context.ui('查找免费来源')),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => _page(
+                            SearchPage(
+                              initialQuery: book.title,
+                              initialKind: kind,
+                            ),
+                          ),
+                    icon: const Icon(Icons.search_rounded, size: 18),
+                    label: Text(context.ui('搜书源')),
+                  ),
+                ] else if (catalog == null) ...[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => _send(turn.question, turn.reply),
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: Text(context.ui('重试查询')),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (catalog != null) ..._rows(turn, catalog, turn.reply, inShelfBook),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSuggestionChips(bool empty) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            if (widget.shelfMode && _books.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ActionChip(
+                  label: Text(context.ui('继续阅读')),
+                  onPressed: () => _resume(''),
+                ),
+              ),
+            for (final s
+                in empty
+                    ? ['悬疑漫画', '轻松的小说', '推荐一本完结作品']
+                    : ['换一本', '类似作品', '找小说'])
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ActionChip(
+                  label: Text(context.ui(s)),
+                  onPressed: () => _send(context.ui(s)),
+                ),
+              ),
+          ],
         ),
+      ),
+    );
+  }
+
+  /// Kelivo 风格输入框上方快捷控制条：思考等级 / 上下文长度 / 模型状态。
+  Widget _buildQuickControlBar(bool busy) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget pill({
+      required IconData icon,
+      required String label,
+      required VoidCallback? onTap,
+      bool highlighted = false,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: AppRadius.pillShape,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: highlighted
+                  ? scheme.primary.withValues(alpha: 0.14)
+                  : scheme.surface,
+              borderRadius: AppRadius.pillShape,
+              border: Border.all(
+                color: highlighted
+                    ? scheme.primary.withValues(alpha: 0.35)
+                    : AppChrome.of(context).separator,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 14,
+                  color: highlighted ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  context.ui(label),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: highlighted
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final modelLabel = _config.model.trim().isNotEmpty
+        ? _config.model.trim()
+        : '配置模型';
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          pill(
+            icon: Icons.psychology_alt_outlined,
+            label: '思考: ${_config.reasoningEffort.label}',
+            highlighted: _config.reasoningEffort != ReasoningEffort.auto,
+            onTap: busy ? null : _quickPickReasoning,
+          ),
+          pill(
+            icon: Icons.forum_outlined,
+            label: _config.contextLength <= 0
+                ? '上下文: 不限'
+                : '上下文: ${_config.contextLength}条',
+            onTap: busy ? null : _quickPickContextLength,
+          ),
+          pill(
+            icon: Icons.smart_toy_outlined,
+            label: modelLabel.length > 18
+                ? '${modelLabel.substring(0, 18)}…'
+                : modelLabel,
+            highlighted: !_config.configured,
+            onTap: busy ? null : () => _page(const AgentSettingsPage()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposerBar(bool busy) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 8, bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 4, 5, 4),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: AppChrome.of(context).separator),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _draft,
+              minLines: 1,
+              maxLines: 4,
+              maxLength: 1200,
+              readOnly: busy,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _send(),
+              decoration: InputDecoration.collapsed(
+                hintText: context.ui('接着聊，或说说想看什么…'),
+              ).copyWith(counterText: ''),
+            ),
+          ),
+          IconButton.filled(
+            tooltip: context.ui(busy ? '停止' : '发送'),
+            onPressed: busy ? () => _token?.cancel() : () => _send(),
+            icon: Icon(busy ? Icons.stop_rounded : Icons.arrow_upward_rounded),
+          ),
+        ],
       ),
     );
   }
@@ -846,13 +1896,13 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     final selected = await showAppActionSheet<int>(
       context: context,
       title: row.title,
-      message: '${row.url!.host} · ${row.pages.length} 頁',
+      message: '${row.url!.host} · ${row.pages.length} 页',
       actions: [
-        const AppSheetAction(value: -1, label: '複製整話圖片連結', icon: Icons.copy),
+        const AppSheetAction(value: -1, label: '复制整话图片链接', icon: Icons.copy),
         for (final (i, page) in row.pages.indexed)
           AppSheetAction(
             value: i,
-            label: '第 ${i + 1} 頁',
+            label: '第 ${i + 1} 页',
             subtitle: page.host,
             icon: Icons.open_in_new_rounded,
           ),
@@ -863,10 +1913,10 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       try {
         await Clipboard.setData(ClipboardData(text: row.pages.join('\n')));
       } on PlatformException {
-        if (mounted) AppNotice.of(context).show('無法複製圖片連結');
+        if (mounted) AppNotice.of(context).show('无法复制图片链接');
         return;
       }
-      if (mounted) AppNotice.of(context).show('已依頁序複製圖片連結');
+      if (mounted) AppNotice.of(context).show('已按页序复制图片链接');
       return;
     }
     await launchExternalUrlWithFeedback(
@@ -876,10 +1926,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     );
   }
 
-  List<Widget> _rows(ChatCatalog catalog, ChatReply reply) {
+  List<Widget> _rows(
+    AiChatTurn turn,
+    ChatCatalog catalog,
+    ChatReply reply,
+    Book? inShelfBook,
+  ) {
     final local = catalog.local;
-    final url = catalog.shelfCopy?.info.bookUrl;
-    final saved = url != null && _books.any((b) => b.bookUrl == url);
+    final saved = inShelfBook != null;
     void openIndex() {
       if (local != null) {
         _page(
@@ -900,34 +1954,49 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
 
     return [
-      const Divider(height: 1),
+      Divider(height: 1, color: AppChrome.of(context).separator),
       for (final row in catalog.select(reply))
         ListTile(
           dense: true,
           title: Text(row.title),
           subtitle: Text(
             [
-              context.ui('免費'),
+              context.ui('免费'),
               if (row.date.isNotEmpty) row.date,
               if (row.pages.isNotEmpty)
-                context.ui('${row.pages.length} 頁 · 圖片連結'),
+                context.ui('${row.pages.length} 页 · 图片链接'),
             ].join(' · '),
           ),
           trailing: saved && row.pages.isNotEmpty
               ? IconButton(
-                  tooltip: context.ui('圖片連結'),
+                  tooltip: context.ui('图片链接'),
                   onPressed: () => _images(row),
                   icon: const Icon(Icons.collections_outlined, size: 18),
                 )
               : saved && row.chapterUrl != null
               ? const Icon(Icons.menu_book_outlined, size: 18)
+              : catalog.shelfCopy != null && row.chapterUrl != null
+              ? const Icon(Icons.bookmark_add_outlined, size: 18)
               : row.pages.isNotEmpty
               ? const Icon(Icons.collections_outlined, size: 18)
               : row.url == null
               ? null
               : const Icon(Icons.open_in_new_rounded, size: 18),
           onTap: saved && row.chapterUrl != null
-              ? () => _resume('', url: url, chapterUrl: row.chapterUrl)
+              ? () => _resume(
+                  '',
+                  url: inShelfBook.bookUrl,
+                  chapterUrl: row.chapterUrl,
+                )
+              : catalog.shelfCopy != null && row.chapterUrl != null
+              ? () => unawaited(
+                  _addToShelf(
+                    turn,
+                    catalog,
+                    openAfter: true,
+                    chapterUrl: row.chapterUrl,
+                  ),
+                )
               : row.pages.isNotEmpty
               ? () => _images(row)
               : row.url == null && local != null
@@ -944,7 +2013,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         ListTile(
           dense: true,
           leading: const Icon(Icons.list_alt),
-          title: Text(context.ui('打開完整目錄')),
+          title: Text(context.ui('打开完整目录')),
           subtitle: Text(catalog.source),
           onTap: openIndex,
         ),
@@ -957,23 +2026,264 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: EdgeInsets.only(
-          bottom: 16,
-          left: mine ? 24 : 0,
-          right: mine ? 0 : 24,
+          bottom: 14,
+          left: mine ? 28 : 0,
+          right: mine ? 0 : 28,
         ),
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
         decoration: BoxDecoration(
           color: mine ? scheme.primaryContainer : scheme.surface,
-          borderRadius: BorderRadius.circular(19),
+          borderRadius: BorderRadius.circular(18),
         ),
         child: SelectableText(
           text,
           style: TextStyle(
-            fontSize: 16,
+            fontSize: 15.5,
             height: 1.55,
             color: mine ? scheme.onPrimaryContainer : scheme.onSurface,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Kelivo 风格多会话管理面板（支持搜索、置顶、重命名、删除、新建与批量清空）。
+class _SessionsManagerSheet extends StatefulWidget {
+  const _SessionsManagerSheet({
+    required this.sessions,
+    required this.activeId,
+    required this.onSelect,
+    required this.onNew,
+    required this.onTogglePin,
+    required this.onRename,
+    required this.onDelete,
+    required this.onClearUnpinned,
+  });
+
+  final List<AiChatSession> sessions;
+  final String activeId;
+  final ValueChanged<AiChatSession> onSelect;
+  final VoidCallback onNew;
+  final Future<List<AiChatSession>> Function(AiChatSession) onTogglePin;
+  final Future<List<AiChatSession>?> Function(AiChatSession) onRename;
+  final Future<List<AiChatSession>> Function(AiChatSession) onDelete;
+  final Future<List<AiChatSession>?> Function() onClearUnpinned;
+
+  @override
+  State<_SessionsManagerSheet> createState() => _SessionsManagerSheetState();
+}
+
+class _SessionsManagerSheetState extends State<_SessionsManagerSheet> {
+  final _searchCtrl = TextEditingController();
+  late List<AiChatSession> _list = List.of(widget.sessions);
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  String _formatTime(DateTime dt) {
+    final diff = DateTime.now().difference(dt);
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inHours < 1) return '${diff.inMinutes} 分钟前';
+    if (diff.inDays < 1) return '${diff.inHours} 小时前';
+    if (diff.inDays < 7) return '${diff.inDays} 天前';
+    return '${dt.month}/${dt.day}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final query = _searchCtrl.text.trim().toLowerCase();
+    final filtered = query.isEmpty
+        ? _list
+        : _list
+              .where(
+                (s) =>
+                    s.title.toLowerCase().contains(query) ||
+                    s.turns.any(
+                      (t) => t.question.toLowerCase().contains(query),
+                    ),
+              )
+              .toList();
+    final pinned = filtered.where((s) => s.isPinned).toList();
+    final others = filtered.where((s) => !s.isPinned).toList();
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.72,
+      minChildSize: 0.45,
+      maxChildSize: 0.92,
+      expand: false,
+      builder: (context, scrollController) => Column(
+        children: [
+          const SizedBox(height: 10),
+          Container(
+            width: 38,
+            height: 4,
+            decoration: BoxDecoration(
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.3),
+              borderRadius: AppRadius.pillShape,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+            child: Row(
+              children: [
+                Text(
+                  context.ui('历史会话（${_list.length}）'),
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                if (_list.any((s) => !s.isPinned))
+                  IconButton(
+                    tooltip: context.ui('清空非置顶会话'),
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                    onPressed: () async {
+                      final next = await widget.onClearUnpinned();
+                      if (mounted && next != null) setState(() => _list = next);
+                    },
+                  ),
+                FilledButton.tonalIcon(
+                  onPressed: widget.onNew,
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: Text(context.ui('新对话')),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: context.ui('搜索会话标题或内容…'),
+                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                isDense: true,
+                filled: true,
+                fillColor: AppChrome.of(context).groupedBackground,
+                border: OutlineInputBorder(
+                  borderRadius: AppRadius.cardLg,
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: filtered.isEmpty
+                ? Center(
+                    child: Text(
+                      context.ui(_list.isEmpty ? '暂无历史会话' : '没有匹配的会话'),
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : ListView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 24),
+                    children: [
+                      if (pinned.isNotEmpty) ...[
+                        _sectionLabel(context, '置顶会话'),
+                        for (final s in pinned) _buildSessionTile(s),
+                        const SizedBox(height: 10),
+                      ],
+                      if (others.isNotEmpty) ...[
+                        if (pinned.isNotEmpty) _sectionLabel(context, '最近会话'),
+                        for (final s in others) _buildSessionTile(s),
+                      ],
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionLabel(BuildContext context, String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+    child: Text(
+      context.ui(title),
+      style: TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
+  Widget _buildSessionTile(AiChatSession session) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = session.id == widget.activeId;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: active
+            ? scheme.primary.withValues(alpha: 0.12)
+            : AppChrome.of(context).groupedBackground,
+        borderRadius: AppRadius.cardLg,
+        border: active
+            ? Border.all(color: scheme.primary.withValues(alpha: 0.45))
+            : null,
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+        leading: Icon(
+          session.isPinned ? Icons.push_pin_rounded : Icons.chat_bubble_outline,
+          size: 20,
+          color: active ? scheme.primary : scheme.onSurfaceVariant,
+        ),
+        title: Text(
+          session.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            color: scheme.onSurface,
+          ),
+        ),
+        subtitle: Text(
+          '${session.turns.length} 轮对话 · ${_formatTime(session.updatedAt)}',
+          style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+        ),
+        trailing: PopupMenuButton<String>(
+          icon: const Icon(Icons.more_vert_rounded, size: 20),
+          onSelected: (action) async {
+            if (action == 'pin') {
+              final next = await widget.onTogglePin(session);
+              if (mounted) setState(() => _list = next);
+            } else if (action == 'rename') {
+              final next = await widget.onRename(session);
+              if (mounted && next != null) setState(() => _list = next);
+            } else if (action == 'delete') {
+              final next = await widget.onDelete(session);
+              if (mounted) setState(() => _list = next);
+            }
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              value: 'pin',
+              child: Text(context.ui(session.isPinned ? '取消置顶' : '置顶会话')),
+            ),
+            PopupMenuItem(value: 'rename', child: Text(context.ui('重命名'))),
+            PopupMenuItem(
+              value: 'delete',
+              child: Text(
+                context.ui('删除'),
+                style: TextStyle(color: scheme.error),
+              ),
+            ),
+          ],
+        ),
+        onTap: () => widget.onSelect(session),
       ),
     );
   }

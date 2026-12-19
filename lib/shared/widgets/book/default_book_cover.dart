@@ -11,8 +11,8 @@ import 'package:night_reader/shared/shelf_look.dart';
 /// 不用書源的封面（搜尋與發現的結果照舊）。值存在書架設定，由
 /// `BookshelfProvider` 載入與變更時同步；書籍詳情從這裡讀。
 abstract final class UnifiedCovers {
-  /// 沒設定過時開著（維護者自己讀書用的設定，2026-11-06）。
-  static const bool defaultEnabled = true;
+  /// 預設顯示真實書籍與漫畫封面；想統一成預設書封時可在書架整理中開啟。
+  static const bool defaultEnabled = false;
 
   static final ValueNotifier<bool> enabled = ValueNotifier<bool>(
     defaultEnabled,

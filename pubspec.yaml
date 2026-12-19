@@ -171,7 +171,7 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/ui/app_icon.webp
+    - assets/ui/app_icon.png
     - assets/default_sources/
     - assets/opencc/
     - assets/fonts/OFL.txt

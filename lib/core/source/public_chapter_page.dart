@@ -99,6 +99,104 @@ class PublicChapterPage {
       .toList();
   late final heading =
       doc.querySelector('h1')?.text.trim() ?? headings.firstOrNull ?? '';
+
+  /// 從詳情頁或目錄頁提取封面圖網址（Open Graph / Twitter Card / 常見書封元素）。
+  late final Uri? coverUrl = _extractCoverUrl();
+
+  Uri? _extractCoverUrl() {
+    Uri? tryResolve(String? raw) {
+      if (raw == null) return null;
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty ||
+          trimmed.startsWith('data:') ||
+          trimmed.startsWith('javascript:')) {
+        return null;
+      }
+      final lower = trimmed.toLowerCase();
+      if (lower.contains('avatar') ||
+          lower.contains('logo') ||
+          lower.contains('favicon') ||
+          lower.contains('icon.') ||
+          lower.contains('placeholder') ||
+          lower.contains('loading') ||
+          lower.endsWith('.svg')) {
+        return null;
+      }
+      try {
+        return link(trimmed);
+      } on FormatException {
+        return null;
+      }
+    }
+
+    const metaSelectors = [
+      'meta[property="og:image"]',
+      'meta[property="og:novel:image"]',
+      'meta[name="og:image"]',
+      'meta[name="twitter:image"]',
+      'meta[property="twitter:image"]',
+      'meta[itemprop="image"]',
+    ];
+    for (final selector in metaSelectors) {
+      final candidate = tryResolve(
+        doc.querySelector(selector)?.attributes['content'],
+      );
+      if (candidate != null) return candidate;
+    }
+    final linkImg = tryResolve(
+      doc.querySelector('link[rel="image_src"]')?.attributes['href'],
+    );
+    if (linkImg != null) return linkImg;
+
+    const imgSelectors = [
+      '#fmimg img',
+      '.book-img img',
+      '.book-cover img',
+      '.comic-cover img',
+      '.detail-cover img',
+      '.cover img',
+      'img.cover',
+      'img[itemprop="image"]',
+      '[class*="cover"] img',
+      '[id*="cover"] img',
+      '[class*="poster"] img',
+      '[class*="thumb"] img',
+    ];
+    const srcAttrs = [
+      'data-original',
+      'data-original-src',
+      'data-actualsrc',
+      'data-lazy-src',
+      'data-src',
+      'src',
+    ];
+    for (final selector in imgSelectors) {
+      for (final img in doc.querySelectorAll(selector)) {
+        for (final attr in srcAttrs) {
+          final candidate = tryResolve(img.attributes[attr]);
+          if (candidate != null) return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// 從頁面 meta 提取作品簡介。
+  late final String? intro = _extractIntro();
+
+  String? _extractIntro() {
+    for (final selector in const [
+      'meta[property="og:description"]',
+      'meta[name="description"]',
+      'meta[property="og:novel:description"]',
+    ]) {
+      final text = doc.querySelector(selector)?.attributes['content']?.trim();
+      if (text != null && text.length >= 8) {
+        return text.length > 600 ? text.substring(0, 600) : text;
+      }
+    }
+    return null;
+  }
   late final forum =
       RegExp(
         r'/(threads?|forums?|bbs|viewtopic)([./-]|$)',

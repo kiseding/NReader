@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:night_reader/core/backup/bookmark_highlight_export.dart';
+import 'package:night_reader/core/constant/prefer_key.dart';
+import 'package:night_reader/core/di/injection.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:night_reader/shared/widgets/popups/popup_routes.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:night_reader/core/models/reading/bookmark.dart';
@@ -130,12 +134,86 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
   /// 對得到的（[tocTitleMatches]），不照卷收起。每次打開清掉。
   String _query = '';
 
-  List<int> _rowsFor() => _query.isEmpty
-      ? _volumes.rows(_collapsed)
-      : [
-          for (var i = 0; i < widget.chapters.length; i++)
-            if (tocTitleMatches(widget.chapters[i].title, _query)) i,
-        ];
+  /// 目錄顯示順序：false 為正序，true 為倒序；寫入偏好設定長期記住。
+  bool _descending = false;
+
+  static bool _loadSavedOrder() {
+    if (!getIt.isRegistered<SharedPreferences>()) return false;
+    return getIt<SharedPreferences>().getBool(PreferKey.readerTocDescending) ??
+        false;
+  }
+
+  Future<void> _saveOrder(bool value) async {
+    if (getIt.isRegistered<SharedPreferences>()) {
+      await getIt<SharedPreferences>().setBool(
+        PreferKey.readerTocDescending,
+        value,
+      );
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(PreferKey.readerTocDescending, value);
+    } catch (_) {}
+  }
+
+  void _toggleSortOrder() {
+    final next = !_descending;
+    setState(() {
+      _descending = next;
+      _rows = _rowsFor();
+    });
+    unawaited(_saveOrder(next));
+    _lastScrolledChapterIndex = -1;
+    _scheduleScrollToCurrentChapter();
+  }
+
+  void _locateCurrentChapter() {
+    _revealCurrentChapter();
+    setState(() {});
+    _lastScrolledChapterIndex = -1;
+    _scheduleScrollToCurrentChapter();
+  }
+
+  List<int> _orderRows(List<int> raw) {
+    if (!_descending || raw.length <= 1) return raw;
+    // 若含分卷標題，反轉分卷順序並反轉各卷內章節，同時保持分卷標題位於各卷頂部。
+    final hasVolume = raw.any((idx) => widget.chapters[idx].isVolume);
+    if (!hasVolume) return raw.reversed.toList();
+    final blocks = <({int? header, List<int> items})>[];
+    int? currentHeader;
+    var currentItems = <int>[];
+    for (final idx in raw) {
+      if (widget.chapters[idx].isVolume) {
+        if (currentHeader != null || currentItems.isNotEmpty) {
+          blocks.add((header: currentHeader, items: currentItems));
+        }
+        currentHeader = idx;
+        currentItems = <int>[];
+      } else {
+        currentItems.add(idx);
+      }
+    }
+    if (currentHeader != null || currentItems.isNotEmpty) {
+      blocks.add((header: currentHeader, items: currentItems));
+    }
+    return [
+      for (final block in blocks.reversed) ...[
+        if (block.header != null) block.header!,
+        ...block.items.reversed,
+      ],
+    ];
+  }
+
+  List<int> _rowsFor() {
+    final base = _query.isEmpty
+        ? _volumes.rows(_collapsed)
+        : [
+            for (var i = 0; i < widget.chapters.length; i++)
+              if (tocTitleMatches(widget.chapters[i].title, _query)) i,
+          ];
+    return _orderRows(base);
+  }
 
   /// 換了搜尋字：照新的結果排列、捲回頂端；清掉搜尋時捲回目前這章。
   void _setQuery(String query) {
@@ -158,6 +236,7 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
   @override
   void initState() {
     super.initState();
+    _descending = _loadSavedOrder();
     _resetVolumes();
     widget.listenable?.addListener(_handleChanged);
     widget.currentChapter.addListener(_handleCurrentChapterChanged);
@@ -768,29 +847,128 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
   }
 
   Widget _buildChapterList(BuildContext context) {
-    if (_query.isNotEmpty && _rows.isEmpty) {
-      return AppStateView(
-        icon: Icons.search_off,
-        title: '找不到相符章節',
-        primaryAction: AppStateAction(
-          label: '清除搜尋',
-          onPressed: () => _setQuery(''),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final chrome = AppChrome.of(context);
+
+    Widget sortBar() {
+      return Container(
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: AppGrouped.margin),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: chrome.separator, width: AppGlass.hairline),
+          ),
+        ),
+        child: Row(
+          children: [
+            InkWell(
+              key: const Key('toc_sort_toggle'),
+              borderRadius: AppRadius.pillShape,
+              onTap: _toggleSortOrder,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _descending
+                          ? Icons.arrow_upward_rounded
+                          : Icons.arrow_downward_rounded,
+                      size: 16,
+                      color: _descending
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    UiText(
+                      _descending ? '倒序' : '正序',
+                      style: AppTextStyles.uiSm.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: _descending
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Spacer(),
+            if (_query.isEmpty && widget.chapters.isNotEmpty)
+              InkWell(
+                borderRadius: AppRadius.pillShape,
+                onTap: _locateCurrentChapter,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.my_location_rounded,
+                        size: 15,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      UiText(
+                        '定位当前',
+                        style: AppTextStyles.uiSm.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ),
       );
     }
-    return ChapterScrollbar(
-      itemCount: _rows.length,
-      position: _scrollPosition,
-      onJumpTo: _jumpToChapterRow,
-      labelFor: (row) => widget.titleFor(_rows[row]),
-      padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
-      child: ListView.builder(
-        controller: _scrollController,
-        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
-        itemCount: _rows.length,
-        itemExtent: _tileExtent,
-        itemBuilder: _buildChapterTile,
-      ),
+
+    if (_query.isNotEmpty && _rows.isEmpty) {
+      return Column(
+        children: [
+          sortBar(),
+          Expanded(
+            child: AppStateView(
+              icon: Icons.search_off,
+              title: '找不到相符章節',
+              primaryAction: AppStateAction(
+                label: '清除搜尋',
+                onPressed: () => _setQuery(''),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        sortBar(),
+        Expanded(
+          child: ChapterScrollbar(
+            itemCount: _rows.length,
+            position: _scrollPosition,
+            onJumpTo: _jumpToChapterRow,
+            labelFor: (row) => widget.titleFor(_rows[row]),
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.paddingOf(context).bottom,
+            ),
+            child: ListView.builder(
+              controller: _scrollController,
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.paddingOf(context).bottom,
+              ),
+              itemCount: _rows.length,
+              itemExtent: _tileExtent,
+              itemBuilder: _buildChapterTile,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

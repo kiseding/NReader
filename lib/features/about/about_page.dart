@@ -561,7 +561,7 @@ class _AppLogo extends StatelessWidget implements GroupedSkeletonItem {
         ClipRRect(
           borderRadius: AppRadius.cardXl,
           child: Image.asset(
-            'assets/ui/app_icon.webp',
+            'assets/ui/app_icon.png',
             width: _iconSize,
             height: _iconSize,
             fit: BoxFit.cover,

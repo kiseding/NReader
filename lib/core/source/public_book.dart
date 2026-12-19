@@ -461,6 +461,8 @@ class PublicBook {
     }
 
     final pending = <Future<PublicChapterPage?>>[];
+    Uri? discoveredCover;
+    String? discoveredIntro;
     for (final (i, url) in urls.indexed) {
       if (pages.token?.isCancelled == true) throw const FormatException();
       try {
@@ -474,6 +476,8 @@ class PublicBook {
             (mapped(book) || !doc.matches(book.name, book.author))) {
           continue;
         }
+        discoveredCover ??= doc.coverUrl;
+        discoveredIntro ??= doc.intro;
         if (chosen == null && doc.split) {
           final part = doc.part;
           final number = publicNumber(doc.heading);
@@ -655,6 +659,25 @@ class PublicBook {
     book.putVariable(_indexes, _encode(all.take(10)));
     book.tocUrl = all.first.toString();
     book.originName = all.first.host;
+    if (book.coverUrl == null || book.coverUrl!.trim().isEmpty) {
+      Uri? cover = discoveredCover;
+      if (cover == null && comic) {
+        for (final row in verified.values) {
+          final imgs = images(row);
+          if (imgs.isNotEmpty) {
+            cover = imgs.first;
+            break;
+          }
+        }
+      }
+      if (cover != null) {
+        book.coverUrl = cover.toString();
+      }
+    }
+    if ((book.intro == null || book.intro!.trim().isEmpty) &&
+        discoveredIntro != null) {
+      book.intro = discoveredIntro;
+    }
     return [
       for (final (i, row) in ordered.indexed)
         row.copyWith(bookUrl: book.bookUrl, index: i),

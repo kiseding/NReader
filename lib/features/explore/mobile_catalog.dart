@@ -26,6 +26,7 @@ class MobileCatalog {
     this.openPages,
     this.services,
     this.candidates = const [],
+    this.onActivity,
   });
   final List<Uri> candidates;
   final AgentServices? services;
@@ -33,6 +34,7 @@ class MobileCatalog {
   final String? endpoint;
   final Future<List<Uri>> Function(String, CancelToken)? search;
   final PublicPages Function(CancelToken)? openPages;
+  final AgentActivityCallback? onActivity;
 
   void generateSource(ChatCatalog found) {
     final sample = sourceSample(found);
@@ -272,6 +274,7 @@ class MobileCatalog {
           query,
           token,
           excludedHost: excludedHost,
+          onActivity: onActivity,
         );
         final initial = bingBookQuery(book.name, comic: comic);
         final hint = query.reply.searchTitle;

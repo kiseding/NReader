@@ -118,7 +118,7 @@ class AppRadius {
   );
 }
 
-/// 分組清單幾何（Telegram iOS inset-grouped 清單的紙墨版本）。
+/// 分組清單幾何（針對手機觸控優化的寬裕卡片清單）。
 class AppGrouped {
   AppGrouped._();
 
@@ -126,13 +126,13 @@ class AppGrouped {
   static const double margin = 16.0;
 
   /// 列內左右內距。
-  static const double rowPadding = 16.0;
+  static const double rowPadding = 18.0;
 
-  /// 單行列最小高度（iOS 觸控目標）。
-  static const double rowMinHeight = 44.0;
+  /// 單行列最小高度（舒適的手機觸控熱區）。
+  static const double rowMinHeight = 54.0;
 
   /// 帶副標的列最小高度。
-  static const double rowTallMinHeight = 60.0;
+  static const double rowTallMinHeight = 68.0;
 
   /// 分組之間的垂直間距，也是捲到底時最後一組到底部的距離；和頁首的
   /// [AppGlass.headerGap] 同一段，一頁只有一種間距（docs/design/appearance.md
@@ -140,12 +140,14 @@ class AppGrouped {
   static const double sectionGap = AppGlass.headerGap;
 
   /// 分組卡片圓角。
-  static const double radius = AppRadius.lg;
-  static const BorderRadius cardRadius = AppRadius.cardLg;
+  static const double radius = 18.0;
+  static const BorderRadius cardRadius = BorderRadius.all(
+    Radius.circular(radius),
+  );
 
-  /// 列首上色圖示方塊。
-  static const double iconTile = 29.0;
-  static const double iconTileRadius = 7.0;
+  /// 列首上色圖示方塊（寬裕現代的 36×36 圓角徽章）。
+  static const double iconTile = 36.0;
+  static const double iconTileRadius = 10.0;
   static const double iconGap = 14.0;
 
   /// 有列首圖示時分隔線從文字起點開始。

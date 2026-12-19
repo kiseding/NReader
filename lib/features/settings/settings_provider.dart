@@ -109,7 +109,7 @@ class SettingsProvider extends SettingsProviderBase {
   void _loadFromPrefs(SharedPreferences prefs) {
     // --- 核心設定 ---
     themeMode = parseThemeMode(prefs.get(PreferKey.themeMode));
-    locale = parseLocale(prefs.getString(PreferKey.language) ?? 'system');
+    locale = parseLocale(prefs.getString(PreferKey.language) ?? 'zh_CN');
     userAgent = prefs.getString(PreferKey.userAgent) ?? '';
     recordLog = prefs.getBool(PreferKey.recordLog) ?? false;
     appCrash = prefs.getBool(PreferKey.appCrash) ?? false;

@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:night_reader/core/engine/app_event_bus.dart';
 import 'package:night_reader/core/models/book/book.dart';
+import 'package:night_reader/core/models/source/book_source.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
+import 'package:night_reader/core/source/public_pages.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/storage/book_storage_service.dart';
 import 'package:night_reader/core/sync/settings_sync.dart';
@@ -144,6 +148,68 @@ class BookshelfProvider extends BookshelfProviderBase
       isLoading = false;
       publishBooks();
       if (notify && listChanged) notifyListeners();
+      unawaited(_backfillMissingPublicCovers(List.of(books)));
+    }
+  }
+
+  final Set<String> _coverBackfillTried = {};
+
+  /// 替早期透過 AI 找書入架、尚未存入封面的公開書／漫畫在背景自動補齊封面。
+  Future<void> _backfillMissingPublicCovers(List<Book> snapshot) async {
+    final targets = [
+      for (final b in snapshot)
+        if (PublicBook.owns(b) &&
+            (b.coverUrl == null || b.coverUrl!.trim().isEmpty) &&
+            _coverBackfillTried.add(b.bookUrl))
+          b,
+    ];
+    if (targets.isEmpty) return;
+    var updated = false;
+    for (final book in targets) {
+      try {
+        Uri? cover;
+        // 1. 先嘗試從來源目錄頁提取 og:image / 書封元素
+        final tocUri = Uri.tryParse(book.tocUrl);
+        if (tocUri != null && PublicPages.valid(tocUri)) {
+          final pages = PublicPages(null);
+          try {
+            final htmlText = await pages.read(tocUri);
+            cover = PublicChapterPage(tocUri, htmlText).coverUrl;
+          } catch (_) {
+          } finally {
+            pages.close();
+          }
+        }
+        // 2. 漫畫若詳情頁沒有封面，退回已核對章節的第一張圖片
+        if (cover == null && book.bookKind == BookSourceKind.comic) {
+          final chapters = await chapterDao.getByBook(book.bookUrl);
+          for (final ch in chapters) {
+            final imgs = PublicBook.images(ch);
+            if (imgs.isNotEmpty) {
+              cover = imgs.first;
+              break;
+            }
+          }
+        }
+        if (cover != null) {
+          final fresh = await bookDao.getByUrl(book.bookUrl);
+          if (fresh != null &&
+              (fresh.coverUrl == null || fresh.coverUrl!.trim().isEmpty)) {
+            fresh.coverUrl = cover.toString();
+            await bookDao.upsert(fresh);
+            for (var i = 0; i < books.length; i++) {
+              if (books[i].bookUrl == fresh.bookUrl) {
+                books[i] = fresh;
+                updated = true;
+                break;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    if (updated && !isLoading) {
+      publishBooks();
     }
   }
 

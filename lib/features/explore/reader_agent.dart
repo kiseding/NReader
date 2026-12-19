@@ -79,13 +79,23 @@ class ReaderAgent {
     ['query'],
   );
 
-  Future<String> ask(List<AgentMessage> history, CancelToken token) async {
+  Future<String> ask(
+    List<AgentMessage> history,
+    CancelToken token, {
+    AgentActivityCallback? onActivity,
+  }) async {
     final messages = [
       for (final m in history)
         <String, dynamic>{'role': m.role, 'content': m.content},
     ];
     final searches = <String>{};
     for (var round = 0; round < 3; round++) {
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.thinking,
+          title: round == 0 ? '正在理解你的需求…' : '正在综合搜索结果…',
+        ),
+      );
       final tools = [
         _catalog,
         _recommend,
@@ -93,7 +103,14 @@ class ReaderAgent {
             searches.length < 2)
           _search,
       ];
-      final message = await services.complete(messages, tools, token);
+      final prevOnActivity = services.onActivity;
+      if (onActivity != null) services.onActivity = onActivity;
+      final Map message;
+      try {
+        message = await services.complete(messages, tools, token);
+      } finally {
+        services.onActivity = prevOnActivity;
+      }
       if (token.isCancelled) throw token.cancelError!;
       final calls = message['tool_calls'];
       if (calls == null || calls is List && calls.isEmpty) {
@@ -175,10 +192,28 @@ class ReaderAgent {
       var ran = false;
       for (final MapEntry(key: id, value: query) in pending.entries) {
         final allowed = searches.length < 2 && searches.add(query);
+        if (allowed) {
+          onActivity?.call(
+            AgentActivity(
+              kind: AgentActivityKind.searching,
+              title: '联网搜索：$query',
+            ),
+          );
+        }
         final urls = allowed
             ? await services.search(query, token)
             : const <Uri>[];
         if (token.isCancelled) throw token.cancelError!;
+        if (allowed) {
+          onActivity?.call(
+            AgentActivity(
+              kind: AgentActivityKind.searching,
+              title: '搜索「$query」返回 ${urls.length} 个候选站点',
+              detail: urls.take(5).map((u) => u.host).join(' · '),
+              done: true,
+            ),
+          );
+        }
         ran = ran || allowed;
         candidates.addAll(urls);
         messages.add({

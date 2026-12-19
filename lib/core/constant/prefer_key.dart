@@ -3,6 +3,7 @@ class PreferKey {
   PreferKey._();
 
   static const String language = 'language';
+  static const String readerTocDescending = 'reader_toc_descending';
   static const String fontScale = 'fontScale';
   static const String themeMode = 'themeMode';
 

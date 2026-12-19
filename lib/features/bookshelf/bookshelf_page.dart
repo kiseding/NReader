@@ -465,11 +465,6 @@ class _BookshelfPageState extends State<BookshelfPage>
         ),
       ),
       actions: [
-        GlassIconButton(
-          icon: Icons.auto_awesome_outlined,
-          tooltip: 'AI 書架',
-          onPressed: () => _openAiShelf(provider),
-        ),
         GlassMenuButton<Object>(
           icon: Icons.add_rounded,
           tooltip: '加入書籍',

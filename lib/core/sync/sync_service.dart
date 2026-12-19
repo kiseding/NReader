@@ -12,6 +12,7 @@ import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:synchronized/synchronized.dart';
 
 import 'bookmark_sync.dart';
+import 'cloud_sync_store.dart';
 import 'highlight_sync.dart';
 import 'bookshelf_sync.dart';
 import 'google_drive_auth.dart';
@@ -347,7 +348,7 @@ class SyncService {
         auth: googleAuth,
         account: googleAccount,
       ),
-      SyncSpace.webdav || SyncSpace.googleDrive => null,
+      SyncSpace.webdav || SyncSpace.googleDrive || SyncSpace.cloudServer => null,
     };
   }
 
@@ -426,9 +427,24 @@ class SyncService {
     final space = await _settings.space();
     final webDav = await _settings.webDavAccount();
     final googleAccount = await _settings.googleAccount();
-    final identity = _identityOf(space, webDav, googleAccount);
+    final cloudAccount = space == SyncSpace.cloudServer
+        ? await _settings.cloudServerAccount()
+        : null;
+    final identity = _identityOf(
+      space,
+      webDav,
+      googleAccount,
+      cloudAccount: cloudAccount,
+    );
     if (_cachedStoreIdentity == identity) return _cachedStore;
-    final store = _storeFactory(space, webDav, googleAccount);
+    final store = space == SyncSpace.cloudServer
+        ? (cloudAccount == null
+              ? null
+              : CloudSyncStore(
+                  baseUrl: cloudAccount.url,
+                  token: cloudAccount.token,
+                ))
+        : _storeFactory(space, webDav, googleAccount);
     _cachedStore = store;
     _cachedStoreIdentity = identity;
     return store;
@@ -439,13 +455,17 @@ class SyncService {
   static String _identityOf(
     SyncSpace space,
     WebDavAccount? webDav,
-    String? googleAccount,
-  ) => switch (space) {
+    String? googleAccount, {
+    CloudServerAccount? cloudAccount,
+  }) => switch (space) {
     SyncSpace.none => 'none',
     SyncSpace.webdav =>
       'webdav\t${webDav?.url.trim() ?? ''}\t${webDav?.user ?? ''}'
           '\t${webDav?.password ?? ''}',
     SyncSpace.googleDrive => 'google_drive\t${googleAccount ?? ''}',
+    SyncSpace.cloudServer =>
+      'cloud_server\t${cloudAccount?.url ?? ''}\t${cloudAccount?.username ?? ''}'
+          '\t${cloudAccount?.token ?? ''}',
   };
 
   /// 上次同步的紀錄屬於哪個同步空間的檔名。
@@ -513,11 +533,30 @@ class SyncService {
     }
   }
 
+  /// 改用 Koyze 風格自建雲端同步伺服器：驗證 Token 後啟用。
+  Future<void> useCloudServer(CloudServerAccount account) async {
+    final store = CloudSyncStore(
+      baseUrl: account.url,
+      token: account.token,
+    );
+    await store.check();
+    final changed = await _lock.synchronized(() async {
+      await _settings.useCloudServer(account);
+      return _claimBases();
+    });
+    await _showSpace(SyncSpace.cloudServer, changed: changed);
+  }
+
   Future<void> disable() async {
-    final wasGoogle = await _settings.space() == SyncSpace.googleDrive;
+    final prevSpace = await _settings.space();
+    final wasGoogle = prevSpace == SyncSpace.googleDrive;
+    final wasCloud = prevSpace == SyncSpace.cloudServer;
     await _lock.synchronized(() async {
       _generation++;
       _settled.clear();
+      if (wasCloud) {
+        await _settings.clearCloudServerSession();
+      }
       await _settings.disable();
       await _bases.clear();
       _cachedStore = null;
