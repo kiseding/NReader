@@ -18,6 +18,8 @@ class PublicBook {
   PublicBook(this.pages);
   final PublicPages pages;
   static const _prefix = 'https://nreader.invalid/public/v1/';
+  static bool isPublicOrigin(Object? origin) =>
+      origin == '${_prefix}novel' || origin == '${_prefix}comic';
   static const _indexes = 'public.indexes';
   static const _images = 'public.images';
   static const _parts = 'public.parts';
@@ -193,7 +195,8 @@ class PublicBook {
     final cache = <String, PublicChapterPage>{};
     final groups = <(String, String, int, int), List<PublicChapterPage>>{};
     hasCurrentDirectory = false;
-    final urls = candidates.toSet().take(10).toList();
+    // Up to ten saved indexes, two tool searches and one fallback search.
+    final urls = candidates.toSet().take(40).toList();
     // Start a bounded number of checks together. Still merge in preference
     // order, regardless of which site responded first.
     final budget = Stopwatch()..start();

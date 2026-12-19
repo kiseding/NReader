@@ -339,6 +339,23 @@ void main() {
       await mobile.switchSource(book, CancelToken());
       expect(await pages(), ['$b/1', '$b/2', '$b/3']);
     });
+    test('第二次工具搜尋的候選能核對，成功後不另送搜尋請求', () async {
+      final hit = Uri.parse('https://second.example/book');
+      final catalog = MobileCatalog(
+        shelf,
+        candidates: [
+          for (var i = 0; i < 19; i++) Uri.parse('https://$i.example/miss'),
+          hit,
+        ],
+        openPages: (t) => _Pages(t, html, calls),
+        search: (_, _) async => fail('已經找到目標章節'),
+      );
+      html['$hit'] = '<h1>星河</h1><main><a href="/3">第三回</a></main>';
+      html['https://second.example/3'] =
+          '<h1>第三回</h1><article>${'正文' * 60}</article>';
+      final found = await catalog.lookup(query('novel'), CancelToken());
+      expect(found!.entries.single.url!.host, 'second.example');
+    });
     test('較新的目錄有收費章，第二次搜尋不能用較舊章節冒充最新', () async {
       final fromTool = Uri.parse('https://tool.example/book');
       final fromSearch = Uri.parse('https://search.example/book');

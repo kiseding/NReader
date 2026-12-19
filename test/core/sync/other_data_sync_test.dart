@@ -131,6 +131,43 @@ void main() {
     expect(records[PreferKey.lightStyle]!.deleted, isTrue);
   });
 
+  test('升級後不把停用的 AI 設定當成刪除，也不套用舊版的設定', () async {
+    final prefs = await prefsOf({PreferKey.readerFontSize: 18.0});
+    final service = phone('a', [SettingsSync(prefs: prefs)]);
+    await service.syncAll();
+    final storage = SyncBaseStorage(
+      directory: () async => Directory('${temp.path}/a'),
+    );
+    final base = await storage.read('settings');
+    final remote = SyncDocument.decode(store.files['settings.json']!).records;
+    const old = SyncRecord(time: 123, data: {'t': 'string', 'v': 'legacy'});
+    const retired = [
+      'ai_repair.service',
+      'ai_find.avoid',
+      'ai_repair.concurrency',
+    ];
+    for (final key in retired) {
+      remote[key] = old;
+      base[key] = SyncBaseEntry(
+        local: old.fingerprint,
+        remote: old.fingerprint,
+        time: old.time,
+      );
+    }
+    store.files['settings.json'] = SyncDocument(remote).encode();
+    await storage.write('settings', base);
+    await prefs.setDouble(PreferKey.readerFontSize, 25.0);
+    await service.syncAll();
+    final records = SyncDocument.decode(store.files['settings.json']!).records;
+    expect(records[PreferKey.readerFontSize]!.data['v'], 25.0);
+    final after = await storage.read('settings');
+    for (final key in retired) {
+      expect(records[key]!.toJson(), old.toJson());
+      expect(prefs.containsKey(key), isFalse);
+      expect(after.containsKey(key), isFalse);
+    }
+  });
+
   group('reading stats', () {
     final start = DateTime(2026, 11, 2, 10);
     const today = '2026-11-02';

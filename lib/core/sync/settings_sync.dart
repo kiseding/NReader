@@ -98,6 +98,20 @@ class SettingsSync extends SyncKind {
   String get name => 'settings';
 
   @override
+  Future<Map<String, SyncRecord>> reconcile(
+    Map<String, SyncRecord> local,
+    Map<String, SyncRecord> remote,
+    Map<String, SyncBaseEntry> base,
+  ) async {
+    // 停止同步的設定不等於使用者刪了它，不能把刪除紀錄送給舊版。
+    base.removeWhere((key, _) => !keys.contains(key));
+    return local;
+  }
+
+  @override
+  bool canApply(String key, SyncRecord? local) => keys.contains(key);
+
+  @override
   Future<Map<String, SyncRecord>> local() async {
     final records = <String, SyncRecord>{};
     for (final key in keys) {
