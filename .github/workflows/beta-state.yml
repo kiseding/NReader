@@ -8,10 +8,10 @@ name: Beta state
 # beta 的是 PR 的合併提交時，也帶那個 PR 的 head 分支名再查一次（含用 --admin 繞過的合併）。
 on:
   pull_request:
-    branches: [beta]
+    branches: [main]
     types: [opened, edited, synchronize, reopened]
   push:
-    branches: [beta]
+    branches: [main]
 
 permissions:
   contents: read

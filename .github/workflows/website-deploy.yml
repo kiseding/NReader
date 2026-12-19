@@ -2,7 +2,7 @@ name: Deploy website to Pages
 
 on:
   push:
-    branches: ["beta"]
+    branches: ["main"]
     paths: ["website/**", ".github/workflows/website-deploy.yml"]
   workflow_dispatch:
 

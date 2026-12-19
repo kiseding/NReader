@@ -138,10 +138,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$CHANNEL" == "beta" ]]; then
             manual_beta=true
           fi
-          # 測試版只從 beta 發。先擋掉，免得在 main、internal-test 分支或 tag 上被下面的條件
+          # 測試版只從 main 發。先擋掉，免得在 internal-test 分支或 tag 上被下面的條件
           # 接走（變成只建測試 APK，或走正式版發布）。
-          if [[ "$manual_beta" == "true" && "$GITHUB_REF" != "refs/heads/beta" ]]; then
-            echo "::error::測試版只從 beta 發布，請在 beta 上執行（目前是 $GITHUB_REF）。"
+          if [[ "$manual_beta" == "true" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::測試版只從 main 發布，請在 main 上執行（目前是 $GITHUB_REF）。"
             exit 1
           fi
 
@@ -167,13 +167,35 @@ jobs:
             should_build=true
             publish=true
             target_sha="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
-          elif [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
-            # main 只快轉到 beta 上測過的提交（ADR 0049）。main 自己多出提交的話，兩條分支的
-            # 提交數岔開，versionCode 就不再是測試版與正式版共用、只增不減的同一條序列。
-            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/beta; then
-              echo "::error::main 只能快轉到 beta 上的提交（ADR 0049），$GITHUB_SHA 不在 beta 上。"
-              exit 1
+          elif [[ "$GITHUB_REF" == "refs/heads/main" && "$manual_beta" == "true" ]]; then
+            # main 上手動發測試版：正式版已發出過，且上一個發布後有改到 App 內容才發。
+            if ! release_exists "$stable_tag"; then
+              nothing_to_publish "pubspec 的 $stable_tag 還沒發布：先發正式版，正式版發出後才能發測試版。"
+            else
+              commits="$(git rev-list --count "${stable_tag}..${GITHUB_SHA}")"
+              IFS=. read -r major minor patch <<< "$app_version"
+              beta_name="${major}.${minor}.$((patch + 1))-beta.${commits}"
+              beta_tag="v${beta_name}"
+              if release_exists "$beta_tag"; then
+                nothing_to_publish "測試版 $beta_tag 已經發布過，main 之後沒有新的提交。"
+              elif git show-ref --verify --quiet "refs/tags/$beta_tag"; then
+                mode=recover-beta
+                target_sha="$(git rev-list -n 1 "$beta_tag")"
+              elif [[ "$commits" == 0 ]] || ! has_unreleased_app_changes; then
+                nothing_to_publish "上一個發布之後 main 沒有改到 App 內容，沒有新的測試版可發。"
+              else
+                mode=beta
+              fi
+              if [[ "$mode" == beta || "$mode" == recover-beta ]]; then
+                build_name="$beta_name"
+                tag_name="$beta_tag"
+                artifact_label="$beta_tag"
+                prerelease=true
+                should_build=true
+                publish=true
+              fi
             fi
+          elif [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
             if release_exists "$stable_tag"; then
               echo "Release $stable_tag already exists; main 只在版號升到還沒發布的版本時發正式版。"
               mode=no-release
@@ -198,39 +220,9 @@ jobs:
               should_build=true
               publish=true
             fi
-          elif [[ "$GITHUB_REF" != "refs/heads/beta" ]]; then
+          else
             echo "::error::Unsupported release ref: $GITHUB_REF"
             exit 1
-          elif ! release_exists "$stable_tag"; then
-            # 升版號的提交先進 beta，main 快轉過去後由 main 發正式版。測試版的編號從已發布的
-            # 正式版往後算，所以正式版發出之前 beta 不發測試版。
-            nothing_to_publish "pubspec 的 $stable_tag 還沒發布：把 main 快轉到這個升版號的提交就會發正式版，正式版發出後才能發測試版。"
-          else
-            # 測試版 v<下一個修訂號>-beta.<正式版之後的提交數>。
-            commits="$(git rev-list --count "${stable_tag}..${GITHUB_SHA}")"
-            IFS=. read -r major minor patch <<< "$app_version"
-            beta_name="${major}.${minor}.$((patch + 1))-beta.${commits}"
-            beta_tag="v${beta_name}"
-            if release_exists "$beta_tag"; then
-              nothing_to_publish "測試版 $beta_tag 已經發布過，beta 之後沒有新的提交。"
-            elif git show-ref --verify --quiet "refs/tags/$beta_tag"; then
-              # 上次推了 tag 但建立 Release 失敗：照那個 tag 補發。這個 tag 本身會被當成
-              # 「上一個發布」，所以不再做下面的改動判斷。
-              mode=recover-beta
-              target_sha="$(git rev-list -n 1 "$beta_tag")"
-            elif [[ "$commits" == 0 ]] || ! has_unreleased_app_changes; then
-              nothing_to_publish "上一個發布之後 beta 沒有改到 App 內容，沒有新的測試版可發。"
-            else
-              mode=beta
-            fi
-            if [[ "$mode" == beta || "$mode" == recover-beta ]]; then
-              build_name="$beta_name"
-              tag_name="$beta_tag"
-              artifact_label="$beta_tag"
-              prerelease=true
-              should_build=true
-              publish=true
-            fi
           fi
 
           # Release 說明（ADR 0049）：正式版取 CHANGELOG.md 的「X.Y.Z」整段；測試版取上一個
@@ -277,11 +269,11 @@ jobs:
           # 發布多幾個只改文件、還沒發的提交。取最近發布的數字，測試 APK 和目前的測試版一樣大（Android
           # 允許同版本號覆蓋安裝），裝完測試 APK 還裝得回目前的測試版，之後的測試版、正式版都比它大。
           if [[ "$mode" == manual-test ]]; then
-            find_published_tag origin/beta
+            find_published_tag origin/main
             if [[ -n "$published_tag" ]]; then
               build_number="$(git rev-list --count "$published_tag")"
             else
-              build_number="$(git rev-list --count origin/beta)"
+              build_number="$(git rev-list --count origin/main)"
             fi
           else
             build_number="$(git rev-list --count "$target_sha")"
