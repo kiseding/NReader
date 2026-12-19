@@ -702,6 +702,9 @@ Disallow: /users/*/private''';
       expect(corrected.skip(1).map((r) => r.url), previous.map((r) => r.url));
       expect(PublicBook.sameVerifiedImages(previous[1], corrected[2]), isTrue);
       expect(PublicBook.images(corrected[3]).first.path, '/18-a');
+      // A different chapter finishes preloading during the model call.
+      final preloaded = previous.last.copyWith();
+      await PublicBook.content(saved, preloaded, null, client: page);
       final updated = await shelf.save(
         book,
         corrected,
@@ -715,6 +718,13 @@ Disallow: /users/*/private''';
         contains('/old-a'),
       );
       final stored = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+      expect(PublicBook.sameVerifiedImages(preloaded, stored.last), isTrue);
+      expect(PublicBook.number(stored.last), 20);
+      expect(PublicBook.images(corrected.last), isEmpty);
+      await expectLater(
+        shelf.save(updated, previous, checkedAgainst: previous),
+        throwsFormatException,
+      );
       // A later refresh owns a new session, with no earlier query's latest
       // number or manually selected directory.
       final refreshed = await PublicBook(page)
@@ -722,15 +732,15 @@ Disallow: /users/*/private''';
       expect(refreshed.map(PublicBook.number), [16, 17, null, 18, null, 20]);
       expect(refreshed.map((r) => r.url), stored.map((r) => r.url));
       await shelf.save(updated, refreshed, checkedAgainst: stored);
+      final conflicting = refreshed.last.copyWith()
+        ..putVariable('public.hashes', '["changed"]');
+      await shelf.provider.chapterDao.updateFetchedChapter(conflicting);
       await expectLater(
         shelf.save(updated, stored, checkedAgainst: stored),
         throwsFormatException,
       );
       final latest = await shelf.provider.chapterDao.getByBook(book.bookUrl);
-      expect(
-        PublicBook.sameVerifiedImages(refreshed.last, latest.last),
-        isTrue,
-      );
+      expect(PublicBook.sameVerifiedImages(conflicting, latest.last), isTrue);
     });
     test('換源後按目前網址重編章號，原網址仍用於圖片快取和進度', () async {
       const base = 'https://new.example';

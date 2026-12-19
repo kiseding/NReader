@@ -187,21 +187,30 @@ class AiShelf {
       }
       final previous = await provider.chapterDao.getByBook(book.bookUrl);
       if (web && checkedAgainst != null) {
-        // A concurrent lookup can correct numbers or cache new images without
-        // changing the primary URL. Never overwrite that newer directory.
         final snapshot = {for (final r in checkedAgainst) r.url: r};
-        if (previous.length != snapshot.length ||
-            previous.any((r) {
-              final before = snapshot[r.url];
-              return before == null ||
-                  before.variable != r.variable ||
-                  before.baseUrl != r.baseUrl ||
-                  before.title != r.title ||
-                  before.isVip != r.isVip ||
-                  before.isPay != r.isPay;
-            })) {
+        if (previous.length != snapshot.length) {
           throw const FormatException();
         }
+        final merged = toc.toList();
+        final positions = {for (final (i, r) in merged.indexed) r.url: i};
+        for (final row in previous) {
+          final before = snapshot[row.url];
+          final index = positions[row.url];
+          if (before == null ||
+              index == null ||
+              before.baseUrl != row.baseUrl ||
+              before.title != row.title ||
+              before.isVip != row.isVip ||
+              before.isPay != row.isPay) {
+            throw const FormatException();
+          }
+          if (before.variable == row.variable) continue;
+          if (book.bookKind != BookSourceKind.comic) {
+            throw const FormatException();
+          }
+          merged[index] = PublicBook.mergePreload(before, row, merged[index]);
+        }
+        toc = merged;
       }
       final urls = toc.map((c) => c.url).toSet();
       if (web && previous.any((c) => !urls.contains(c.url))) {

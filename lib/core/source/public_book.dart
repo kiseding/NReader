@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:night_reader/core/database/dao/chapter_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/book/book.dart';
@@ -27,6 +28,37 @@ class PublicBook {
   static bool sameVerifiedImages(BookChapter saved, BookChapter verified) {
     final hashes = saved.getVariable(_hashes);
     return hashes.isNotEmpty && hashes == verified.getVariable(_hashes);
+  }
+
+  /// While the model was reading the directory, the reader may have filled
+  /// the image cache or refreshed expiring links. Carry only those two fields
+  /// forward, never another lookup's reordering, source or content selection.
+  static BookChapter mergePreload(
+    BookChapter before,
+    BookChapter current,
+    BookChapter incoming,
+  ) {
+    Map<String, String> metadata(BookChapter row) => row.variableMap
+      ..remove(_images)
+      ..remove(_hashes);
+    if (!mapEquals(metadata(before), metadata(current)) ||
+        current.isVip ||
+        incoming.isVip ||
+        primary(current) != primary(incoming) ||
+        current.getVariable(_selection) != incoming.getVariable(_selection) ||
+        current.getVariable(_pageOrder) != incoming.getVariable(_pageOrder) ||
+        current.getVariable(_hashes).isEmpty ||
+        images(current).isEmpty ||
+        [before, incoming].any(
+          (r) =>
+              r.getVariable(_hashes).isNotEmpty &&
+              !sameVerifiedImages(r, current),
+        )) {
+      throw const FormatException('目錄或圖片已更新');
+    }
+    return incoming.copyWith()
+      ..putVariable(_images, current.getVariable(_images))
+      ..putVariable(_hashes, current.getVariable(_hashes));
   }
 
   static List<Uri> parts(BookChapter row) => _links(row.getVariable(_parts));

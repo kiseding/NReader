@@ -442,6 +442,10 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                     notice = '這本書已在 AI 書架，點書名即可繼續閱讀。';
                   }
                   if (mounted) await _reloadShelf();
+                } on FormatException {
+                  status = 'error';
+                  catalog = null;
+                  notice = '目錄或圖片已變更，已保留原書架和進度。請重試查詢。';
                 } catch (_) {
                   notice = '找到章節，但無法加入 AI 書架。請確認分組是否已滿。';
                 }
