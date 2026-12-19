@@ -9,19 +9,18 @@ import 'package:night_reader/features/explore/chat_reply.dart';
 import 'package:night_reader/features/explore/discovery_chat.dart';
 
 const book = (title: '星河', author: '', kind: 'comic');
-const search = '''<a title="星河番外" href="/Comic/comicInfo/id/42"></a>
-<a title="星河" href="/Comic/comicInfo/id/2"></a>''';
-const page = '''<h1>星河</h1><a class="works-ft-new" href="/ComicView/index/id/2/cid/71"></a>
-<span class="works-chapter-item"><a href="/ComicView/index/id/2/cid/50">9 啟程</a><i class="ui-icon-free"></i></span>
-<span class="works-chapter-item"><a href="/ComicView/index/id/42/cid/4">別本書</a></span>
-<span class="works-chapter-item"><a href="/ComicView/index/id/2/cid/71" title="更新時間 2026-10-03">10 重逢</a><i class="ui-icon-pay"></i></span>''';
-final index = comicIndex(search, book.title)!;
-final catalog = comicDirectory(page, book.title, index)!;
-final freeCatalog = comicDirectory(
-  page.replaceAll('ui-icon-pay', 'ui-icon-free'),
-  book.title,
-  index,
-)!;
+final index = Uri.parse('https://books.example/story');
+ChatCatalog directory(bool locked) => ChatCatalog(index.host, [
+  CatalogEntry(
+    '10 重逢',
+    url: index.resolve('/10'),
+    date: '2026-10-03',
+    locked: locked,
+  ),
+  CatalogEntry('9 啟程', url: index.resolve('/9')),
+], index: index);
+final catalog = directory(true);
+final freeCatalog = directory(false);
 const query = ChatReply('', [book], catalog: true, count: 1);
 
 void main() {
@@ -151,23 +150,6 @@ void main() {
     expect(wrong.resolve('小说《一人之下》最新一章', [comic]).books.single.kind, 'novel');
     expect(wrong.resolve('漫画《星河》最近几话', [comic]).books.single, book);
   });
-  test('漫畫目錄遵守公開查詢範圍並核對指定作者', () {
-    expect(
-      allowsComicLookup('User-agent: *\nDisallow: /Comic/', index),
-      isFalse,
-    );
-    expect(
-      allowsComicLookup('User-agent: Nreader\nDisallow: /', index),
-      isFalse,
-    );
-    expect(
-      allowsComicLookup('User-agent: *\nDisallow: /Login/', index),
-      isTrue,
-    );
-    const signed = '<a class="works-author-name">甲</a>$page';
-    expect(comicDirectory(signed, '星河', index, author: '乙'), isNull);
-    expect(comicDirectory(signed, '星河', index, author: '甲'), isNotNull);
-  });
   test('推薦只保留指定類別的書卡和說明，追問沿用顯示的作品', () {
     const novel = (title: '夜航', author: '某人', kind: 'novel');
     const mixed = ChatReply('漫畫星河，小說夜航', [book, novel]);
@@ -194,13 +176,7 @@ void main() {
     expect(query.books.single, book);
     expect(query.text, isEmpty);
   });
-  test('比對正傳、站內作品編號、最新話、日期和付費標記', () {
-    expect(index.path, '/Comic/comicInfo/id/2');
-    expect(comicDirectory(page, '其他作品', index), isNull);
-    expect(
-      comicDirectory(page.replaceFirst('cid/71', 'cid/3'), '星河', index),
-      isNull,
-    );
+  test('章節順序、日期和付費標記', () {
     expect(catalog.entries.map((e) => e.title), ['10 重逢', '9 啟程']);
     expect(catalog.entries.first.date, '2026-10-03');
     expect(catalog.entries.first.locked, isTrue);
@@ -363,7 +339,7 @@ void main() {
     expect(find.text('9 啟程'), findsNothing);
     await t.tap(find.text('10 重逢'));
     await t.pumpAndSettle();
-    expect(opened.toString(), 'https://ac.qq.com/ComicView/index/id/2/cid/71');
+    expect(opened.toString(), 'https://books.example/10');
     await send('換個題材');
     final history = prompts.last.reversed.elementAt(1);
     expect(jsonDecode(history)['result']['status'], 'found');

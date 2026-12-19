@@ -317,7 +317,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       final messages = <AgentMessage>[
         (
           role: 'system',
-          content: '''你是小說和漫畫閱讀助手。沿用最近對話的作品和類型，用讀者的語言回答。找書、要看某部、查目錄、最新章或指定話數時直接呼叫 find_chapters，每次一部，指定話數用 chapter，最近幾話用 count，只有一話就用 1。手機會先查書源，再依需要跨站搜尋並驗證公開免費章節。需要補充關鍵字時可先用 search_web，再用 find_chapters。只將結果視為線索。推薦作品呼叫 recommend_books。一般聊天或需要澄清時直接用文字。禁止自行提供網址、報更新數字、保證免費或宣稱已入架。書架與進度留在手機，不要求密碼或金鑰。''',
+          content: '''你是小說和漫畫閱讀助手。沿用最近對話的作品和類型，用讀者的語言回答。只給書名也表示想讀，直接呼叫 find_chapters，每次一部。沒有指定章號時從第一章或第一話開始，chapter=1，count=1。明確要求最新章或最近幾話才省略 chapter，使用 count。選擇來源和整理直連在下一階段完成。推薦作品呼叫 recommend_books。一般聊天或需要澄清時直接用文字。禁止自行提供網址、報更新數字、保證免費或宣稱已入架。書架與進度留在手機，不要求密碼或金鑰。''',
         ),
         for (final turn in _turns.skip(
           _turns.length > 6 ? _turns.length - 6 : 0,
@@ -328,7 +328,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         (role: 'user', content: discoveryText(text)),
       ];
       final String raw;
-      if (explicit != null) {
+      if (explicit != null && widget.lookup != null) {
         raw = explicit.catalogHistory();
       } else if (widget.ask case final ask?) {
         raw = await ask(messages, token);
@@ -346,7 +346,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         _endpoint = config.identity;
         services = AgentServices(config);
         agent = ReaderAgent(services);
-        raw = await agent.ask(messages, token);
+        raw = explicit?.catalogHistory() ?? await agent.ask(messages, token);
       }
       if (!mounted || token.isCancelled) return;
       final previous = _turns.reversed
@@ -355,13 +355,24 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           .where((reply) => reply.books.isNotEmpty)
           .firstOrNull;
       final parsed = ChatReply.parse(raw);
-      final reply =
+      var reply =
           explicit ??
           parsed.resolve(
             text,
             previous?.books ?? const [],
             lastQuery: previous?.catalog == true ? previous : null,
           );
+      if (agent != null &&
+          agent.services.config.engine != SearchEngine.disabled &&
+          explicit == null &&
+          reply.catalog &&
+          reply.chapter == null &&
+          !RegExp(
+            r'最新|最近|最後|最后|更新|更到|近.{0,3}[話话章回]|latest|last',
+            caseSensitive: false,
+          ).hasMatch(text)) {
+        reply = ChatReply('', reply.books, catalog: true, chapter: 1, count: 1);
+      }
       ChatCatalog? catalog;
       String? notice;
       String? status;
@@ -375,19 +386,17 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             widget.lookup != null
                 ? [widget.lookup!]
                 : [
-                    if (widget.shelfMode) ...[
-                      if (reply.chapter == null) comicProgress,
-                      sourceCatalog,
-                    ] else ...[
-                      if (reply.chapter == null) comicProgress,
-                      if (_library.connected) _library.catalog,
-                      sourceCatalog,
-                    ],
-                    MobileCatalog(
-                      AiShelf(context.read<BookshelfProvider>()),
-                      endpoint: _endpoint,
-                      candidates: agent?.candidates.toList() ?? const [],
-                    ).lookup,
+                    if (agent != null &&
+                        agent.services.config.engine != SearchEngine.disabled)
+                      MobileCatalog(
+                        AiShelf(context.read<BookshelfProvider>()),
+                        endpoint: _endpoint,
+                        candidates: agent.candidates.toList(),
+                        services: agent.services,
+                      ).lookup,
+                    if (!widget.shelfMode && _library.connected)
+                      _library.catalog,
+                    sourceCatalog,
                   ],
           );
           if (catalog == null) {
@@ -400,7 +409,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           } else {
             status = 'found';
             final count = catalog.entries.length;
-            if (widget.shelfMode && mounted && !token.isCancelled) {
+            if ((widget.shelfMode ||
+                    catalog.shelfCopy != null &&
+                        PublicBook.owns(catalog.shelfCopy!.info)) &&
+                mounted &&
+                !token.isCancelled) {
               final copy = catalog.shelfCopy;
               if (copy != null) {
                 try {
@@ -409,7 +422,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                       .existingCopy(catalog);
                   if (!mounted || token.isCancelled) return;
                   if (existing == null) {
-                    await shelf.save(copy.info, copy.toc, token: token);
+                    await shelf.save(
+                      copy.info,
+                      copy.toc,
+                      token: token,
+                      verifiedText: catalog.verifiedText,
+                    );
                     notice = '已加入 AI 書架，點書名即可閱讀。';
                   } else {
                     catalog = existing;
@@ -710,8 +728,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                                               ?.shelfCopy
                                               ?.info
                                               .bookUrl;
-                                          if (widget.shelfMode &&
-                                              url != null &&
+                                          if (url != null &&
                                               _books.any(
                                                 (b) => b.bookUrl == url,
                                               )) {
@@ -844,8 +861,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   List<Widget> _rows(ChatCatalog catalog, ChatReply reply) {
     final local = catalog.local;
     final url = catalog.shelfCopy?.info.bookUrl;
-    final saved =
-        widget.shelfMode && url != null && _books.any((b) => b.bookUrl == url);
+    final saved = url != null && _books.any((b) => b.bookUrl == url);
     void openIndex() {
       if (local != null) {
         _page(

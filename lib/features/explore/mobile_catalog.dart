@@ -11,6 +11,7 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 
 import 'chat_catalog.dart';
 import 'chat_reply.dart';
+import 'reading_tools.dart';
 
 /// Only independent search results and previously checked sources enter the reader.
 class MobileCatalog {
@@ -19,9 +20,11 @@ class MobileCatalog {
     this.endpoint,
     this.search,
     this.openPages,
+    this.services,
     this.candidates = const [],
   });
   final List<Uri> candidates;
+  final AgentServices? services;
   final AiShelf shelf;
   final String? endpoint;
   final Future<List<Uri>> Function(String, CancelToken)? search;
@@ -39,11 +42,6 @@ class MobileCatalog {
     if (token.isCancelled) return [];
     if (endpoint != null && endpoint != config.identity) {
       throw const CatalogFailure('服務已變更，請開新對話。');
-    }
-    if (config.engine != SearchEngine.disabled &&
-        comic &&
-        title.toLowerCase() == 'xkcd') {
-      return [Uri.https('xkcd.com', '/archive/')];
     }
     final client = AgentServices(config);
     try {
@@ -196,6 +194,7 @@ class MobileCatalog {
         return ChatCatalog(
           book.originName,
           entries,
+          verifiedText: Map.unmodifiable(reader.verifiedText),
           shelfCopy: (info: book, toc: toc),
         );
       } finally {
@@ -210,6 +209,17 @@ class MobileCatalog {
     }
 
     try {
+      final agent = services;
+      if (agent != null && !updating && excludedHost == null) {
+        await ChineseUtils.initialize();
+        final tools = ReadingTools(agent, reader, query, token);
+        final initial = bingBookQuery(book.name, comic: comic);
+        return await tools.run(
+          initial,
+          candidates,
+          (index) => read([index], allowPartial: true),
+        );
+      }
       if (known.isNotEmpty) {
         try {
           final cached = await read(known);
@@ -265,6 +275,8 @@ class MobileCatalog {
           '搜尋傳回 ${{...results, ...candidates}.length} 個網頁來源，手機未能核對目標章節可免費閱讀。可指定其他章號再試。',
         );
       }
+    } on AgentFailure catch (e) {
+      throw CatalogFailure(e.message);
     } finally {
       web.close();
     }

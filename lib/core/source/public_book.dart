@@ -46,6 +46,11 @@ class PublicBook {
     row.getVariable(_primary).isEmpty ? row.url : row.getVariable(_primary),
   );
   final verified = <int, BookChapter>{};
+  final verifiedText = <String, String>{};
+  final inspected = <Uri, PublicChapterPage>{};
+  final chosenDirectories = <Uri, List<BookChapter>>{};
+  final selections = <Uri, int>{};
+  static const _selection = 'public.block';
   int? newestSeen;
   bool hasCurrentDirectory = false;
 
@@ -120,7 +125,7 @@ class PublicBook {
       _links(chapter.getVariable(_images));
 
   Future<PublicChapterPage> page(Uri url) async =>
-      PublicChapterPage(url, await pages.read(url));
+      inspected[url] ?? PublicChapterPage(url, await pages.read(url));
 
   Future<List<Uri>> _orderedImages(
     Book book,
@@ -128,7 +133,11 @@ class PublicBook {
     PublicChapterPage first,
     Map<String, PublicChapterPage> cache,
   ) async {
-    if (!first.split) return first.images();
+    if (!first.split) {
+      return first.images(
+        group: int.tryParse(row.getVariable(_selection)) ?? 0,
+      );
+    }
     final group = parts(row);
     final start = first.part;
     if (start == null ||
@@ -159,7 +168,7 @@ class PublicBook {
     final hashes = <String>{};
     final unique = <Uri>[];
     for (final url in urls) {
-      final bytes = await pages.image(url);
+      final bytes = await pages.image(url, document: primary(row));
       if (hashes.add(sha256.convert(bytes).toString())) {
         unique.add(url);
       } else if (explicitPageCount) {
@@ -194,6 +203,7 @@ class PublicBook {
     final byNumber = <int, List<BookChapter>>{};
     final indexesFound = <Uri>{};
     verified.clear();
+    verifiedText.clear();
     final old = <int, BookChapter>{
       for (final row in previous)
         publicNumber(row.title) ?? (throw const FormatException()): row
@@ -251,7 +261,7 @@ class PublicBook {
           }
           continue;
         }
-        final rows = doc.directory(comic: comic);
+        final rows = chosenDirectories[url] ?? doc.directory(comic: comic);
         if (rows.isEmpty) continue;
         if (rows.length == 1 && rows.single.url == url.toString()) {
           cache[url.toString()] = doc;
@@ -307,7 +317,9 @@ class PublicBook {
         if (pages.token?.isCancelled == true) throw const FormatException();
         try {
           final doc = cache[row.url] ?? await page(Uri.parse(row.url));
-          if (!doc.isChapter(book.name, book.author, n)) continue;
+          if (!doc.confirms(book.name, book.author, row)) continue;
+          final choice = selections[doc.uri] ?? 0;
+          if (choice != 0) row.putVariable(_selection, '$choice');
           if (comic) {
             final urls = await _orderedImages(book, row, doc, cache);
             if (updating &&
@@ -327,7 +339,8 @@ class PublicBook {
             }
           } else {
             if (doc.split) continue;
-            final text = doc.text();
+            final text = doc.text(block: choice);
+            verifiedText[old[n]?.url ?? row.url] = text;
             if (chapter != null) onVerifiedText?.call(text);
           }
           good.add(Uri.parse(row.baseUrl));
@@ -433,13 +446,14 @@ class PublicBook {
         try {
           final doc = await reader.page(url);
           final number = publicNumber(row.title);
-          if (number == null ||
-              !doc.isChapter(book.name, book.author, number)) {
+          if (number == null || !doc.confirms(book.name, book.author, row)) {
             continue;
           }
           if (!comic) {
             if (doc.split) continue;
-            return doc.text();
+            return doc.text(
+              block: int.tryParse(row.getVariable(_selection)) ?? 0,
+            );
           }
           final urls = await reader._orderedImages(book, row, doc, {});
           if (force && _encode(urls) == _encode(saved)) continue;
@@ -466,10 +480,14 @@ class PublicBook {
     }
   }
 
-  static Future<Uint8List> image(String url, CancelToken? token) async {
+  static Future<Uint8List> image(
+    String url,
+    CancelToken? token, {
+    Uri? document,
+  }) async {
     final web = PublicPages(token);
     try {
-      return await web.image(Uri.parse(url));
+      return await web.image(Uri.parse(url), document: document);
     } finally {
       web.close();
     }

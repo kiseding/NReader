@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -11,6 +12,7 @@ import 'package:night_reader/core/database/dao/book_group_dao.dart';
 import 'package:night_reader/core/database/dao/chapter_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/engine/web_book/complete_content_fetcher.dart';
+import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/source/public_pages.dart';
@@ -24,6 +26,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../test_helper.dart';
 
+class _Model extends AgentServices {
+  _Model(this.candidates, this.script)
+    : super(const AgentConfig(engine: SearchEngine.bing));
+  final List<Uri> candidates;
+  final List<(String, Map)> script;
+  final messagesSeen = <String>[];
+  @override
+  Future<List<Uri>> search(String query, CancelToken token) async => candidates;
+  @override
+  Future<Map> complete(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools,
+    CancelToken token,
+  ) async {
+    messagesSeen.add(jsonEncode(messages));
+    final (name, args) = script.removeAt(0);
+    return {
+      'tool_calls': [
+        {
+          'id': 'c${script.length}',
+          'function': {'name': name, 'arguments': jsonEncode(args)},
+        },
+      ],
+    };
+  }
+}
+
 class _Pages extends PublicPages {
   _Pages(super.token, this.html, this.calls);
   final Map<String, String> html;
@@ -35,7 +64,7 @@ class _Pages extends PublicPages {
   }
 
   @override
-  Future<Uint8List> image(Uri uri) async {
+  Future<Uint8List> image(Uri uri, {Uri? document}) async {
     calls.add('$uri');
     return Uint8List.fromList(uri.path.replaceAll('copy', '1').codeUnits);
   }
@@ -43,11 +72,11 @@ class _Pages extends PublicPages {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final thread = Uri.parse('https://tieba.baidu.com/p/123');
+  final thread = Uri.parse('https://forum.example/thread/123');
   const post = '''<h1>《星河》第3話</h1>
   <div data-floor="3" data-user-id="73"><div class="post-body"><img data-page="1" src="/3"><img src="/copy"></div></div>
   <div data-floor="2" data-user-id="5"><div class="post-body"><img src="/bad"></div></div>
-  <div class="l_post" data-field='{"content":{"post_no":1},"author":{"user_id":73}}'><div class="d_post_content"><img data-original="/1?token=a%2Bb&amp;p=1" src="/thumb"><blockquote><img src="/bad"></blockquote><span class="lzl_panel"><img src="/bad"></span><img src="/2"></div></div>''';
+  <div data-floor="1" data-user-id="73"><div class="post-body"><img data-original="/1?token=a%2Bb&amp;p=1" src="/thumb"><blockquote><img src="/bad"></blockquote><span class="reply"><img src="/bad"></span><img src="/2"></div></div>''';
   test('只取可確認的一樓作者，樓層正序、樓內原序，無法確認時不回退', () {
     expect(PublicChapterPage(thread, post).images().map((u) => u.path), [
       '/1',
@@ -56,9 +85,12 @@ void main() {
       '/copy',
     ]);
     for (final page in [
-      post.replaceFirst('"user_id":73', '"user_id":0'),
-      post.replaceFirst('"post_no":1', '"post_no":4'),
-      post.replaceFirst('class="l_post"', 'class="l_post" data-user-id="2"'),
+      post.replaceFirst(
+        'data-floor="1" data-user-id="73"',
+        'data-floor="1" data-user-id="0"',
+      ),
+      post.replaceFirst('data-floor="1"', 'data-floor="4"'),
+      post.replaceFirst('data-floor="1"', 'data-floor="1" data-author-id="2"'),
       '<article><img src="/bad"></article>',
     ]) {
       expect(
@@ -96,6 +128,35 @@ void main() {
       isFalse,
     );
     expect(PublicPages.allowed('User-agent: *\nDisallow: /paid', uri), isTrue);
+    const rules = r'''User-agent: *
+Disallow: /*.php$
+Disallow: /users/*/private''';
+    expect(PublicPages.allowed(rules, uri), isTrue);
+    expect(PublicPages.allowed(rules, uri.resolve('/show.php')), isFalse);
+    expect(
+      PublicPages.allowed(rules, uri.resolve('/users/75/private/1')),
+      isFalse,
+    );
+    expect(
+      PublicPages.allowed(rules, uri.resolve('/users/75/public/1')),
+      isTrue,
+    );
+  });
+  test('圖注和子容器不拆散同一組漫畫，頁碼排序後仍檢查總數', () {
+    final uri = Uri.https('gallery.example', '/chapter');
+    const figures =
+        '<main><section><figure><img alt="第2頁" src="/b"><figcaption>後</figcaption></figure><figure><img alt="第1頁" src="/a"><figcaption>前</figcaption></figure></section><span>1 / 2</span></main>';
+    expect(PublicChapterPage(uri, figures).images().map((u) => u.path), [
+      '/a',
+      '/b',
+    ]);
+    expect(
+      () => PublicChapterPage(
+        uri,
+        figures.replaceFirst('1 / 2', '1 / 3'),
+      ).images(),
+      throwsFormatException,
+    );
   });
   group('手機書架', () {
     late AiShelf shelf;
@@ -145,6 +206,118 @@ void main() {
         count: 1,
       ),
     );
+    test('工具追蹤目錄、選擇第二個段落組，驗證後存入閱讀器，模型看不到參數和正文', () async {
+      const base = 'https://unfamiliar.example';
+      final model = _Model(
+        [Uri.parse('$base/start?session=hidden')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'inspect_pages',
+            {
+              'ids': [1],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [1],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      final body = '整段小說內容' * 40;
+      html = {
+        '$base/start?session=hidden': '<h1>星河</h1><a href="/library">作品目錄</a>',
+        '$base/library': '<h1>星河</h1><a href="/story?token=hidden">第三章 遠方</a><a href="/prior">第二章</a>',
+        '$base/story?token=hidden':
+            '<h1>星河 第三章</h1><section><p>${'摘要' * 200}</p></section><section><p>開始</p><p>$body</p></section>',
+      };
+      final agent = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      final found = (await agent.lookup(query('novel'), CancelToken()))!;
+      expect(model.messagesSeen.last, contains('paragraphs'));
+      expect(model.messagesSeen.join(), isNot(contains('hidden')));
+      expect(model.messagesSeen.join(), isNot(contains('整段小說內容')));
+      final copy = found.shelfCopy!;
+      expect(copy.toc.map((c) => c.title), ['第二章', '第三章 遠方']);
+      await shelf.save(copy.info, copy.toc, verifiedText: found.verifiedText);
+      final dao = shelf.provider.chapterDao;
+      final saved = (await shelf.books()).single;
+      final row = (await dao.getByBook(saved.bookUrl)).last;
+      final store = ReaderChapterContentStore(
+        chapterDao: dao,
+        contentDao: dao.attachedDatabase.readerChapterContentDao,
+      );
+      expect(
+        (await store.getContentEntry(book: saved, chapter: row))!.content,
+        '開始\n$body',
+      );
+      expect(calls.where((s) => s.contains('/story')), hasLength(1));
+    });
+    test('模型虛構的網址無效，驗證出圖片重複時再查另一來源，閱讀器取出頁序不變', () async {
+      const base = 'https://art.example';
+      final model = _Model(
+        [Uri.parse('$base/a'), Uri.parse('$base/b')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0, 999, 'https://fake.example/'],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [999, 0],
+            },
+          ),
+          (
+            'inspect_pages',
+            {
+              'ids': [1],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [1],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      html = {
+        for (final id in ['a', 'b'])
+          '$base/$id':
+              '<h1>星河第三話</h1><article><img data-page="2" src="/${id == 'a' ? 'copy' : '2'}"><img data-page="1" data-src="/1"></article>',
+      };
+      final agent = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      final found = (await agent.lookup(query('comic'), CancelToken()))!;
+      expect(model.messagesSeen.last, contains('unreadable'));
+      expect(calls.join(), isNot(contains('fake.example')));
+      final copy = found.shelfCopy!;
+      final book = await shelf.save(copy.info, copy.toc);
+      final row = (await shelf.provider.chapterDao.getByBook(book.bookUrl))
+          .single;
+      expect(
+        await PublicBook.content(book, row, CancelToken()),
+        '$base/1\n$base/2',
+      );
+    });
     for (final first in ['', '小雨']) {
       test('作者從「$first」變成有填或留空，同站同章沿用書架的書與進度', () async {
         const index = 'https://a.example/book';
@@ -192,7 +365,7 @@ void main() {
       expect((await shelf.books()).single.bookUrl, saved.bookUrl);
     });
     test('逐頁編號的漫畫若兩個網址回傳相同內容，拒絕整話以免頁碼錯位', () async {
-      const site = 'https://kkwebtoon.com';
+      const site = 'https://media.example';
       const index = '$site/comic/30';
       const chapter = '$site/chapter/30/1';
       results = [Uri.parse(index)];
@@ -305,7 +478,7 @@ void main() {
       expect(source!.enabled, isFalse);
       expect(
         await CompleteContentFetcher.fetch(source, saved, row),
-        'https://tieba.baidu.com/1?token=a%2Bb&p=1\nhttps://tieba.baidu.com/2\nhttps://tieba.baidu.com/3',
+        'https://forum.example/1?token=a%2Bb&p=1\nhttps://forum.example/2\nhttps://forum.example/3',
       );
     });
     test('換源指令不使用舊站，成功時更新快取，沒找到時保留原進度與正文', () async {

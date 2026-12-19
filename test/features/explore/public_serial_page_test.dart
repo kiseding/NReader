@@ -7,8 +7,33 @@ void main() {
     expect(MobileCatalog.bingBookQuery(' 道诡异仙 ', comic: false), '道诡异仙小说');
     expect(MobileCatalog.bingBookQuery('一人之下', comic: true), '一人之下漫画');
   });
-  final novel = Uri.https('www.hongxiu.com', '/book/30');
-  final comic = Uri.https('kkwebtoon.com', '/comic/30');
+  final novel = Uri.https('stories.example', '/book/30');
+  final comic = Uri.https('pictures.example', '/comic/30');
+  test('分卷重編從一開始，跨卷核對卷號，斷卷不猜偏移', () {
+    const markup =
+        '<h2>第一卷</h2><a href="/p">第一章</a><a href="/q">第二章</a><h2>第二卷</h2><a href="/r">第一章</a>';
+    final rows = PublicChapterPage(novel, markup).directory(comic: false);
+    expect(rows.map((r) => publicNumber(r.title)), [1, 2, 3]);
+    final missing = PublicChapterPage(
+      novel,
+      markup.replaceFirst('/q', 'javascript:void(0)'),
+    ).directory(comic: false);
+    expect(missing.map((r) => publicNumber(r.title)), [1, 3]);
+    for (final v in [1, 2]) {
+      final page = PublicChapterPage(
+        Uri.parse(rows.last.url),
+        '<title>夜航 第$v卷 第一章</title><h1>第一章</h1>',
+      );
+      expect(page.confirms('夜航', '', rows.last), v == 2);
+    }
+    expect(
+      PublicChapterPage(
+        novel,
+        markup.replaceFirst('第二卷', '第三卷'),
+      ).directory(comic: false),
+      hasLength(2),
+    );
+  });
   test('只用公開卷，排除重號，拒絕跨作品連結', () {
     const html = '''<div class="volume-wrap"><div class="volume">
       <h3><span class="free">免费</span></h3><ul>
@@ -46,11 +71,11 @@ void main() {
       expect(marked.directory(comic: false).first.isVip, isTrue);
     }
     expect(
-      () => PublicChapterPage(
+      PublicChapterPage(
         novel,
-        html.replaceFirst('30/91', '31/91'),
-      ).directory(comic: false),
-      throwsFormatException,
+        html.replaceFirst('/chapter/30/91', 'https://other.example/31/91'),
+      ).directory(comic: false).map((r) => r.title),
+      ['第三章'],
     );
     expect(
       PublicChapterPage(
@@ -64,7 +89,7 @@ void main() {
     final uri = novel.resolve('/chapter/30/91');
     final html =
         '''<h1>夜航</h1><div class="main-text-wrap"><h1 class="j_chapterName">第一章 開端</h1>
-    <div class="info"><a href="/book/30">夜航</a><a href="/writer/5">甲</a></div>
+    <div class="info"><a href="/book/30">夜航</a><a rel="author" href="/writer/5">甲</a></div>
     <div class="read-content j_readContent"><p>開頭</p><p>${'正文' * 60}</p></div></div>''';
     final page = PublicChapterPage(uri, html);
     expect(page.isChapter('夜航', '甲', 1), isTrue);

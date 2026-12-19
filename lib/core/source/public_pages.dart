@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:night_reader/core/network/local_network.dart';
+import 'package:night_reader/core/utils/encoding_detect.dart';
 import 'package:night_reader/core/utils/illustration_markers.dart';
 
 /// Public HTML and comic pages have a separate client. No source rules,
@@ -49,16 +50,14 @@ class PublicPages {
       uri.port == 443 &&
       uri.userInfo.isEmpty &&
       uri.host.contains('.') &&
-      (uri.path.length > 1 ||
-          // Some publishers give each work a dedicated subdomain.
-          uri.path == '/' &&
-              RegExp(r'^[a-z0-9-]+\.5000yan\.com$').hasMatch(uri.host)) &&
+      uri.path.startsWith('/') &&
       !uri.hasFragment &&
       uri.toString().length <= 4096 &&
       !isLocalNetworkSourceUrl(uri.toString());
 
   Future<Uint8List> _get(
     Uri uri, {
+    Uri? document,
     bool robots = false,
     bool image = false,
   }) async {
@@ -76,6 +75,11 @@ class PublicPages {
       uri,
       cancelToken: token,
       options: Options(
+        // Same information a browser sends for a cross-origin image. Never
+        // disclose the document path, query, user info or fragment.
+        headers: image && document != null && valid(document)
+            ? {'Referer': '${document.origin}/'}
+            : null,
         responseType: ResponseType.stream,
         followRedirects: false,
         validateStatus: (s) => s == 200 || robots && s == 404,
@@ -96,10 +100,11 @@ class PublicPages {
     return response.statusCode == 404 ? Uint8List(0) : bytes.takeBytes();
   }
 
-  Future<String> read(Uri uri) async => utf8.decode(await _get(uri));
+  Future<String> read(Uri uri) async =>
+      EncodingDetect.decodeResponse(await _get(uri), null);
 
-  Future<Uint8List> image(Uri uri) async {
-    final bytes = await _get(uri, image: true);
+  Future<Uint8List> image(Uri uri, {Uri? document}) async {
+    final bytes = await _get(uri, image: true, document: document);
     final size = ImageSize.ofBytes(bytes);
     if (size == null ||
         size.width < 100 ||
@@ -111,6 +116,26 @@ class PublicPages {
   }
 
   void close() => _client.close(force: true);
+
+  // Match robots path globs literally between wildcards. Do not treat a
+  // suffix restriction such as /*.ext$ as a ban on the entire origin.
+  static bool _matchesPath(String pattern, String path) {
+    final exact = pattern.endsWith(r'$');
+    final parts = (exact ? pattern.substring(0, pattern.length - 1) : pattern)
+        .split('*');
+    if (!path.startsWith(parts.first)) return false;
+    var offset = parts.first.length;
+    for (var i = 1; i < parts.length; i++) {
+      final literal = parts[i];
+      if (exact && i == parts.length - 1) {
+        return offset + literal.length <= path.length && path.endsWith(literal);
+      }
+      final pos = path.indexOf(literal, offset);
+      if (pos < 0) return false;
+      offset = pos + literal.length;
+    }
+    return !exact || offset == path.length;
+  }
 
   static bool allowed(String rules, Uri uri) {
     var applies = false;
@@ -131,10 +156,7 @@ class PublicPages {
       grouped = false;
       if (!applies || value.isEmpty) continue;
       if (key == 'crawl-delay' || key == 'request-rate') return false;
-      if (key == 'disallow' &&
-          path.startsWith(
-            value.split('*').first.replaceFirst(RegExp(r'\$$'), ''),
-          )) {
+      if (key == 'disallow' && _matchesPath(value, path)) {
         return false;
       }
     }

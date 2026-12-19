@@ -177,7 +177,12 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
               GroupedHelpRow(
                 title: '會送出什麼',
                 sections: [
-                  (heading: '模型', items: ['目前問題與最近六輪對話。模型使用搜尋工具時，回傳候選網站的主機名。']),
+                  (
+                    heading: '模型',
+                    items: [
+                      '目前問題與最近六輪對話。找書時模型可多次查看公開網站的主機名、標題、章名、導覽標籤、文字長度、段落數、圖片張數與排序方式。搜尋與模型呼叫可能另計費。',
+                    ],
+                  ),
                   (
                     heading: '跨站搜尋',
                     items: ['將搜尋關鍵字送給指定搜尋服務。手機會直接連線檢查公開章節，不把正文或圖片送給模型。'],
