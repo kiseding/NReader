@@ -3,14 +3,25 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/source/source_site.dart';
+import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_pages.dart';
 import 'package:night_reader/core/source/static_source.dart';
 
 import 'agent_services.dart';
 import 'source_inference.dart';
+
+enum GeneratedSourceStatus { created, enabledExisting, alreadyEnabled }
+
+class GeneratedSourceResult {
+  const GeneratedSourceResult({required this.source, required this.status});
+
+  final BookSource source;
+  final GeneratedSourceStatus status;
+}
 
 /// Generation outlives the chat request. Never borrow its HTTP clients or
 /// hold a database transaction open while consulting the model or website.
@@ -96,6 +107,134 @@ class GeneratedSources {
     } catch (_) {
       // Includes disposal, cancellation, unsupported sites and invalid replies.
       // Never log raw responses, request URLs or credentials.
+    } finally {
+      deadline.cancel();
+      web?.close();
+      agent?.close();
+      _busy.remove(key);
+    }
+  }
+
+  /// 用户在 AI 找书结果上主动点击「加入源」：让 AI 分析网站结构，生成并启用书源。
+  /// 如果同域名同类型书源已存在：已启用则直接提示，未启用则启用之（若是失效 AI 源则重新生成）。
+  Future<GeneratedSourceResult> generateAndEnable(
+    SourceSample sample, {
+    String? endpoint,
+    CancelToken? cancelToken,
+  }) async {
+    if (!PublicPages.valid(sample.detail) ||
+        !PublicPages.valid(sample.chapter) ||
+        sample.detail.origin != sample.chapter.origin ||
+        sample.detail == sample.chapter ||
+        sample.title.isEmpty ||
+        sample.title.length > 120 ||
+        ![BookSourceKind.novel, BookSourceKind.comic].contains(sample.kind)) {
+      throw const AgentFailure('当前结果的网页链接无效，无法生成书源。');
+    }
+
+    final key = StaticSource.id(sample.detail, sample.kind);
+    if (!_busy.add(key)) {
+      throw const AgentFailure('正在为该站点生成书源，请稍候…');
+    }
+
+    final token = cancelToken ?? CancelToken();
+    final deadline = Timer(const Duration(minutes: 4), token.cancel);
+    AgentServices? agent;
+    PublicPages? web;
+    try {
+      final matches = (await dao.getAllPart())
+          .where(
+            (s) =>
+                !PublicBook.isPublicOrigin(s.bookSourceUrl) &&
+                siteHost(s.bookSourceUrl) == sample.detail.host &&
+                s.sourceKind == sample.kind,
+          )
+          .toList();
+
+      if (matches.isNotEmpty) {
+        final enabledMatch = matches.where((s) => s.enabled).firstOrNull;
+        if (enabledMatch != null) {
+          final existing = await dao.getByUrl(enabledMatch.bookSourceUrl);
+          if (existing != null &&
+              (!StaticSource.handles(existing) ||
+                  existing.runtimeHealth == SourceRuntimeHealth.healthy)) {
+            return GeneratedSourceResult(
+              source: existing,
+              status: GeneratedSourceStatus.alreadyEnabled,
+            );
+          }
+        } else {
+          final existing = await dao.getByUrl(matches.first.bookSourceUrl);
+          if (existing != null &&
+              (!StaticSource.handles(existing) ||
+                  existing.runtimeHealth == SourceRuntimeHealth.healthy)) {
+            existing
+              ..enabled = true
+              ..lastUpdateTime = DateTime.now().millisecondsSinceEpoch;
+            await dao.upsert(existing);
+            applied.value++;
+            return GeneratedSourceResult(
+              source: existing,
+              status: GeneratedSourceStatus.enabledExisting,
+            );
+          }
+        }
+      }
+
+      final config = await AgentConfig.load();
+      if (!config.configured) {
+        throw const AgentFailure('请先在设置中配置 AI 服务后再生成书源。');
+      }
+      if (endpoint != null && config.identity != endpoint) {
+        throw const AgentFailure('AI 服务配置已变更，请重新打开对话后再试。');
+      }
+
+      agent = AgentServices(config);
+      web = PublicPages(token);
+      final inference = SourceInference(agent, web, token);
+      final fresh = await inference.generate(sample);
+      fresh.enabled = true;
+
+      final saved = await dao.transaction(() async {
+        if (token.isCancelled) throw const FormatException('已取消生成书源');
+        final current = await dao.getByUrl(fresh.bookSourceUrl);
+        final target = current ?? fresh;
+        target
+          ..bookSourceName = current == null
+              ? fresh.bookSourceName
+              : current.bookSourceName
+          ..searchUrl = fresh.searchUrl
+          ..ruleSearch = fresh.ruleSearch
+          ..ruleBookInfo = fresh.ruleBookInfo
+          ..ruleToc = fresh.ruleToc
+          ..ruleContent = fresh.ruleContent
+          ..enabled = true
+          ..removeInvalidGroups()
+          ..removeErrorComment()
+          ..lastUpdateTime = DateTime.now().millisecondsSinceEpoch;
+        await dao.upsert(target);
+        return target;
+      });
+
+      applied.value++;
+      return GeneratedSourceResult(
+        source: saved,
+        status: GeneratedSourceStatus.created,
+      );
+    } on AgentFailure {
+      rethrow;
+    } on FormatException catch (e) {
+      final msg = e.message.trim();
+      throw AgentFailure(
+        msg.isEmpty
+            ? '该站点结构暂不支持自动生成静态书源（可能缺少公开站内搜索或需要动态渲染）。'
+            : '生成书源失败：${UiLanguageText.toSimplified(msg)}',
+      );
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        throw const AgentFailure('生成书源已取消或超时，请稍后重试。');
+      }
+      throw const AgentFailure('访问目标网站或 AI 服务失败，请检查网络后重试。');
     } finally {
       deadline.cancel();
       web?.close();

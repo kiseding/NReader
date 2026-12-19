@@ -7,7 +7,9 @@ import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
+import 'package:night_reader/core/models/source/source_site.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/features/about/external_url_launcher.dart';
@@ -82,6 +84,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// 正在加入书架的 turnId 集合。
   final Set<String> _addingTurnIds = {};
 
+  /// 正在生成并启用书源的站点键（host|kind）。
+  final Set<String> _addingSourceKeys = {};
+
+  /// 已在软件中启用的书源站点键（host|kind）。
+  Set<String> _enabledSourceKeys = {};
+
   AgentConfig _config = const AgentConfig();
   CancelToken? _token;
   String? _pending;
@@ -109,8 +117,26 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     await Future.wait([
       _reloadConfig(),
       _reloadShelf(),
+      _reloadEnabledSources(),
       if (_persistEnabled) _loadSessions(),
     ]);
+  }
+
+  String _sourceKey(String host, BookSourceKind kind) => '$host|${kind.name}';
+
+  Future<void> _reloadEnabledSources() async {
+    try {
+      final provider = context.read<BookshelfProvider>();
+      final parts = await provider.sourceDao.getAllPart();
+      final keys = <String>{
+        for (final s in parts)
+          if (s.enabled && !PublicBook.isPublicOrigin(s.bookSourceUrl))
+            if (siteHost(s.bookSourceUrl) case final host?
+                when host.isNotEmpty)
+              _sourceKey(host, s.sourceKind),
+      };
+      if (mounted) setState(() => _enabledSourceKeys = keys);
+    } catch (_) {}
   }
 
   Future<void> _reloadConfig() async {
@@ -382,13 +408,76 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
   }
 
-  /// 用户手动点击「加入书架」才将 AI 找到的书写入书架数据库（不再自动入架）。
-  Future<Book?> _addToShelf(
+  /// 直接打开阅读器预览/阅读，不自动将书加入书架。
+  Future<void> _readWithoutAdding(
     AiChatTurn turn,
     ChatCatalog catalog, {
-    bool openAfter = false,
     String? chapterUrl,
   }) async {
+    final copy = catalog.shelfCopy;
+    if (copy == null) {
+      final firstUri = catalog.entries.firstOrNull?.url ?? catalog.index;
+      if (firstUri != null) {
+        await launchExternalUrlWithFeedback(
+          context,
+          firstUri.toString(),
+          launcher: widget.launcher,
+        );
+      } else {
+        AppNotice.of(context).show('此结果暂不支持直接阅读。');
+      }
+      return;
+    }
+
+    // 若已在书架中，则按书架记录恢复阅读位置。
+    final existing = _findInShelf(
+      bookUrl: copy.info.bookUrl,
+      title: copy.info.name,
+      kind: copy.info.bookKind == BookSourceKind.comic ? 'comic' : 'novel',
+    );
+    if (existing != null) {
+      await _resume('', url: existing.bookUrl, chapterUrl: chapterUrl);
+      return;
+    }
+
+    try {
+      final provider = context.read<BookshelfProvider>();
+      if (PublicBook.owns(copy.info) &&
+          await provider.sourceDao.getByUrl(copy.info.origin) == null) {
+        await provider.sourceDao.upsert(PublicBook.source(copy.info));
+      }
+      if (!mounted) return;
+      final toc = copy.toc;
+      final targetUrl = chapterUrl ?? catalog.entries.firstOrNull?.chapterUrl;
+      var startIndex = targetUrl == null
+          ? 0
+          : toc.indexWhere((c) => c.url == targetUrl);
+      if (startIndex < 0) startIndex = 0;
+
+      final previewBook = copy.info.copyWith(
+        isInBookshelf: false,
+        group: 0,
+        totalChapterNum: toc.length,
+        latestChapterTitle: toc.isNotEmpty ? toc.last.title : null,
+      );
+      await Navigator.of(context).push(
+        BookOpenRoute(
+          book: previewBook,
+          openTarget: ReaderOpenTarget.chapterStart(startIndex),
+          initialChapters: toc,
+        ),
+      );
+      if (mounted) await provider.loadBooks();
+      if (mounted) await _reloadShelf();
+    } catch (_) {
+      if (mounted) {
+        AppNotice.of(context).show('无法打开阅读，请稍后重试。');
+      }
+    }
+  }
+
+  /// 用户手动点击「加入书架」才将 AI 找到的书写入书架数据库（不再自动入架）。
+  Future<Book?> _addToShelf(AiChatTurn turn, ChatCatalog catalog) async {
     final copy = catalog.shelfCopy;
     if (copy == null) {
       AppNotice.of(context).show('此结果仅有外部链接，无法直接加入书架。');
@@ -413,19 +502,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           checkedAgainst: catalog.checkedAgainst,
           verifiedText: catalog.verifiedText,
         );
-        // 仅在用户主动确认入架后，才在后台尝试生成/维护该站书源。
-        if (_config.configured && _config.engine != SearchEngine.disabled) {
-          MobileCatalog(shelf, endpoint: _endpoint).generateSource(catalog);
-        }
         if (mounted) {
           AppNotice.of(context).show('已将《${savedBook.name}》加入书架');
         }
       }
       await provider.loadBooks();
       await _reloadShelf();
-      if (mounted && openAfter) {
-        await _resume('', url: savedBook.bookUrl, chapterUrl: chapterUrl);
-      }
       return savedBook;
     } on FormatException {
       if (mounted) {
@@ -439,6 +521,48 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       return null;
     } finally {
       if (mounted) setState(() => _addingTurnIds.remove(turn.id));
+    }
+  }
+
+  /// 用户手动点击「加入源」：让 AI 分析当前网站并生成本软件支持的书源后启用。
+  Future<void> _addSourceFromCatalog(
+    AiChatTurn turn,
+    ChatCatalog catalog,
+  ) async {
+    final sample = MobileCatalog.sourceSample(catalog);
+    if (sample == null) {
+      AppNotice.of(context).show('当前结果不支持自动生成书源。');
+      return;
+    }
+    final key = _sourceKey(sample.detail.host, sample.kind);
+    if (_addingSourceKeys.contains(key)) return;
+    setState(() => _addingSourceKeys.add(key));
+    AppNotice.of(
+      context,
+    ).show('正在让 AI 分析 ${sample.detail.host} 并生成书源，请稍候…');
+    try {
+      final provider = context.read<BookshelfProvider>();
+      final result = await GeneratedSources(
+        provider.sourceDao,
+      ).generateAndEnable(sample, endpoint: _endpoint);
+      if (!mounted) return;
+      await _reloadEnabledSources();
+      if (!mounted) return;
+      final name = result.source.bookSourceName;
+      final msg = switch (result.status) {
+        GeneratedSourceStatus.created => '已生成并启用书源「$name」',
+        GeneratedSourceStatus.enabledExisting => '已启用书源「$name」',
+        GeneratedSourceStatus.alreadyEnabled => '书源「$name」已存在并启用',
+      };
+      AppNotice.of(context).show(msg);
+    } on AgentFailure catch (e) {
+      if (mounted) AppNotice.of(context).show(e.message);
+    } catch (_) {
+      if (mounted) {
+        AppNotice.of(context).show('生成书源失败，请确认 AI 服务可用且目标网站可公开访问。');
+      }
+    } finally {
+      if (mounted) setState(() => _addingSourceKeys.remove(key));
     }
   }
 
@@ -511,7 +635,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     await Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => page));
-    if (mounted) await _reloadConfig();
+    if (mounted) {
+      await Future.wait([_reloadConfig(), _reloadEnabledSources()]);
+    }
   }
 
   Future<void> _quickPickReasoning() async {
@@ -1549,6 +1675,23 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     final chapterCount = copy?.toc.length ?? snapshot?.chapterCount ?? 0;
     final intro = copy?.info.intro ?? snapshot?.intro;
     final isAdding = _addingTurnIds.contains(turn.id);
+    final sourceSample = catalog == null
+        ? null
+        : MobileCatalog.sourceSample(catalog);
+    final sourceKey = sourceSample == null
+        ? null
+        : _sourceKey(sourceSample.detail.host, sourceSample.kind);
+    final isAddingSource =
+        sourceKey != null && _addingSourceKeys.contains(sourceKey);
+    final sourceEnabled =
+        sourceKey != null && _enabledSourceKeys.contains(sourceKey);
+    const compactButtonStyle = ButtonStyle(
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      ),
+      minimumSize: WidgetStatePropertyAll(Size(0, 40)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
 
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
@@ -1569,7 +1712,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                     if (inShelf) {
                       _resume('', url: inShelfBook.bookUrl);
                     } else if (catalog != null && copy != null) {
-                      unawaited(_addToShelf(turn, catalog, openAfter: true));
+                      unawaited(_readWithoutAdding(turn, catalog));
                     } else {
                       _openSuggestion(book);
                     }
@@ -1670,42 +1813,128 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               children: [
                 if (inShelf) ...[
                   Expanded(
-                    child: FilledButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () => _resume('', url: inShelfBook.bookUrl),
-                      icon: const Icon(Icons.menu_book_rounded, size: 18),
-                      label: Text(context.ui('开始阅读')),
+                    child: OutlinedButton.icon(
+                      style: compactButtonStyle,
+                      onPressed: null,
+                      icon: const Icon(Icons.check_rounded, size: 16),
+                      label: Text(
+                        context.ui('已在书架'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: null,
-                    icon: const Icon(Icons.check_rounded, size: 16),
-                    label: Text(context.ui('已在书架')),
-                  ),
-                ] else if (catalog != null && copy != null) ...[
                   Expanded(
                     child: FilledButton.icon(
+                      style: compactButtonStyle,
+                      onPressed: busy
+                          ? null
+                          : () => _resume('', url: inShelfBook.bookUrl),
+                      icon: const Icon(Icons.menu_book_rounded, size: 17),
+                      label: Text(
+                        context.ui('阅读'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  if (catalog != null && sourceSample != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: compactButtonStyle,
+                        onPressed: busy || isAddingSource || sourceEnabled
+                            ? null
+                            : () => unawaited(
+                                _addSourceFromCatalog(turn, catalog),
+                              ),
+                        icon: isAddingSource
+                            ? const LoadingSpinner(size: 15, strokeWidth: 2)
+                            : Icon(
+                                sourceEnabled
+                                    ? Icons.check_circle_outline_rounded
+                                    : Icons.extension_outlined,
+                                size: 17,
+                              ),
+                        label: Text(
+                          context.ui(
+                            sourceEnabled
+                                ? '已加入源'
+                                : isAddingSource
+                                ? '生成中…'
+                                : '加入源',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ] else if (catalog != null && copy != null) ...[
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      style: compactButtonStyle,
                       onPressed: busy || isAdding
                           ? null
                           : () => unawaited(_addToShelf(turn, catalog)),
                       icon: isAdding
-                          ? const LoadingSpinner(size: 16, strokeWidth: 2)
-                          : const Icon(Icons.bookmark_add_outlined, size: 18),
-                      label: Text(context.ui(isAdding ? '正在加入…' : '加入书架')),
+                          ? const LoadingSpinner(size: 15, strokeWidth: 2)
+                          : const Icon(Icons.bookmark_add_outlined, size: 17),
+                      label: Text(
+                        context.ui(isAdding ? '加入中…' : '加入书架'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: busy || isAdding
-                        ? null
-                        : () => unawaited(
-                            _addToShelf(turn, catalog, openAfter: true),
-                          ),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                    label: Text(context.ui('加入并阅读')),
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: compactButtonStyle,
+                      onPressed: busy
+                          ? null
+                          : () => unawaited(_readWithoutAdding(turn, catalog)),
+                      icon: const Icon(Icons.menu_book_rounded, size: 17),
+                      label: Text(
+                        context.ui('阅读'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
+                  if (sourceSample != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: compactButtonStyle,
+                        onPressed: busy || isAddingSource || sourceEnabled
+                            ? null
+                            : () => unawaited(
+                                _addSourceFromCatalog(turn, catalog),
+                              ),
+                        icon: isAddingSource
+                            ? const LoadingSpinner(size: 15, strokeWidth: 2)
+                            : Icon(
+                                sourceEnabled
+                                    ? Icons.check_circle_outline_rounded
+                                    : Icons.extension_outlined,
+                                size: 17,
+                              ),
+                        label: Text(
+                          context.ui(
+                            sourceEnabled
+                                ? '已加入源'
+                                : isAddingSource
+                                ? '生成中…'
+                                : '加入源',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
                 ] else if (!turn.reply.catalog) ...[
                   Expanded(
                     child: FilledButton.tonalIcon(
@@ -1990,7 +2219,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               : saved && row.chapterUrl != null
               ? const Icon(Icons.menu_book_outlined, size: 18)
               : catalog.shelfCopy != null && row.chapterUrl != null
-              ? const Icon(Icons.bookmark_add_outlined, size: 18)
+              ? const Icon(Icons.menu_book_outlined, size: 18)
               : row.pages.isNotEmpty
               ? const Icon(Icons.collections_outlined, size: 18)
               : row.url == null
@@ -2004,12 +2233,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 )
               : catalog.shelfCopy != null && row.chapterUrl != null
               ? () => unawaited(
-                  _addToShelf(
-                    turn,
-                    catalog,
-                    openAfter: true,
-                    chapterUrl: row.chapterUrl,
-                  ),
+                  _readWithoutAdding(turn, catalog, chapterUrl: row.chapterUrl),
                 )
               : row.pages.isNotEmpty
               ? () => _images(row)
