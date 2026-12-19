@@ -58,6 +58,24 @@ class _Model extends AgentServices {
   }
 }
 
+class _FlakyModel extends _Model {
+  _FlakyModel(super.candidates, super.script, this.failures);
+  int failures;
+
+  @override
+  Future<Map> complete(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools,
+    CancelToken token,
+  ) {
+    if (failures > 0) {
+      failures--;
+      throw const AgentFailure('temporary model failure', transient: true);
+    }
+    return super.complete(messages, tools, token);
+  }
+}
+
 class _Pages extends PublicPages {
   _Pages(super.token, this.html, this.calls);
   final Map<String, String> html;
@@ -213,7 +231,7 @@ Disallow: /users/*/private''';
     );
     test('工具追蹤目錄、選擇第二個段落組，驗證後存入閱讀器，模型看不到參數和正文', () async {
       const base = 'https://unfamiliar.example';
-      final model = _Model(
+      final model = _FlakyModel(
         [Uri.parse('$base/start?session=hidden')],
         [
           (
@@ -239,6 +257,7 @@ Disallow: /users/*/private''';
             },
           ),
         ],
+        2,
       );
       addTearDown(model.close);
       final body = '整段小說內容' * 40;

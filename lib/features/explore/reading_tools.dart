@@ -36,6 +36,18 @@ class ReadingTools {
   final _attempted = <int>{};
   final _rejected = <int>{};
   bool get comic => query.book.kind == 'comic';
+
+  Future<T> _retryTransient<T>(Future<T> Function() operation) async {
+    for (var retry = 0; ; retry++) {
+      try {
+        return await operation();
+      } on AgentFailure catch (e) {
+        if (!e.transient || token.isCancelled || retry >= 2) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 250 * (retry + 1)));
+      }
+    }
+  }
+
   int _id(Uri url) {
     final old = _urls.indexOf(url);
     if (old >= 0) return old;
@@ -362,11 +374,13 @@ class ReadingTools {
     String? alternate,
   }) async {
     final searches = {initial};
-    final direct = await services.search(initial, token);
+    final direct = await _retryTransient(() => services.search(initial, token));
     final related = <Uri>[];
     if (alternate != null && !token.isCancelled && searches.add(alternate)) {
       try {
-        related.addAll(await services.search(alternate, token));
+        related.addAll(
+          await _retryTransient(() => services.search(alternate, token)),
+        );
       } on AgentFailure {
         if (token.isCancelled) rethrow;
       }
@@ -399,12 +413,9 @@ class ReadingTools {
         if (searches.length < 3) _search,
       ];
       Map message;
-      try {
-        message = await services.complete(messages, tools, token);
-      } on AgentFailure catch (e) {
-        if (!e.transient || token.isCancelled) rethrow;
-        message = await services.complete(messages, tools, token);
-      }
+      message = await _retryTransient(
+        () => services.complete(messages, tools, token),
+      );
       if (token.isCancelled) throw token.cancelError!;
       final calls = message['tool_calls'];
       if (calls is! List || calls.isEmpty || calls.length > 4) break;
@@ -435,7 +446,9 @@ class ReadingTools {
                 validSearchTitle(keyword) &&
                 searches.length < 3 &&
                 searches.add(keyword)) {
-              result = _register(await services.search(keyword, token));
+              result = _register(
+                await _retryTransient(() => services.search(keyword, token)),
+              );
             }
           case 'inspect_pages':
             if (args['ids'] case final List ids) {
