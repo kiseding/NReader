@@ -5,8 +5,6 @@ import 'package:flutter/scheduler.dart';
 
 import '../../../core/chinese/ui_language.dart';
 import '../../layout/readable_width.dart';
-import '../../navigation/app_page_transition.dart';
-import '../../navigation/transition_settled.dart';
 import '../../theme/app_chrome.dart';
 import '../../theme/app_tokens.dart';
 import '../glass/glass.dart';
@@ -217,18 +215,13 @@ class _GroupedEntranceState extends State<_GroupedEntrance> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_stage != null) return;
-    if (!widget.ready) _entranceShapes = const [];
-    final route = pageRouteOf(context);
-    final entering =
-        route != null &&
-        (route.offstage || !(route.animation?.isCompleted ?? true));
-    _stage = entering ? _EntranceStage.entering : _EntranceStage.direct;
-    if (!entering) return;
-    TransitionSettled.entered(context).then((_) async {
-      // 進場最後一格之後再開始建內容，不和換頁擠在同一格。
-      await SchedulerBinding.instance.endOfFrame;
-      if (mounted) setState(() => _stage = _EntranceStage.entered);
-    });
+    if (!widget.ready) {
+      _entranceShapes = const [];
+      _stage = _EntranceStage.entered;
+      return;
+    }
+    // 数据已就绪的分组列表页面直接渲染真实内容，不再强制等整段转场和骨架退场。
+    _stage = _EntranceStage.direct;
   }
 
   /// 上一次算好的樣子，以及算的時候的寬度、字級與項目。
@@ -329,7 +322,6 @@ class _GroupedEntranceState extends State<_GroupedEntrance> {
             child: SkeletonSwitcher(
               fit: widget.fit,
               loading: stage == _EntranceStage.entering || !widget.ready,
-              waitForCovers: CoverWait.brief,
               backdrop: background,
               // 不重建：換成內容的這一格已經畫好，骨架的樣子下次才用得到。
               // 畫面外的列等換場收掉骨架的那一格畫完、畫面靜止了才建：

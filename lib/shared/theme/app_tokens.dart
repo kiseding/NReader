@@ -255,7 +255,7 @@ class AppMotion {
 
   /// 骨架長出與骨架換場：由左而右，每個位置照 [fadeCurve]（ADR 0024、0025）。
   /// 開 App 的定格換場、閱讀器掀紙、一般頁面骨架換成內容都用這一格。
-  static const Duration skeletonReveal = Duration(milliseconds: 600);
+  static const Duration skeletonReveal = Duration(milliseconds: 180);
 
   /// 骨架長出與換成內容共用。右緣晚整段 [skeletonReveal] 的三成開始。
   static const double skeletonSweepLag = 0.3;
@@ -269,20 +269,18 @@ class AppMotion {
   static final Duration skeletonBreathCycle = skeletonPulse * 2;
 
   /// 開 App 的骨架呼吸由深到淺一次的時間；一口氣是它的兩倍（[launchBreathCycle]）。
-  /// 每個位置 0.3 秒變淺、右邊晚 0.3 秒（ADR 0025）。
-  static const Duration launchBreath = Duration(milliseconds: 300);
+  static const Duration launchBreath = Duration(milliseconds: 150);
 
   /// 開 App 的骨架呼吸一輪。
   static final Duration launchBreathCycle = launchBreath * 2;
 
-  /// 開始呼吸後多久開始收住：呼吸半輪，收住時每個位置再把這一口氣呼完，
-  /// 每個位置剛好呼一口（使用者 2026-10-23 選「固定停一口氣」）。
+  /// 開始呼吸後多久開始收住：呼吸半輪，收住時每個位置再把這一口氣呼完。
   static const Duration launchBreathPause = launchBreath;
 
   /// 會呼吸的紙（[VeilRhythm.breathes]，漫畫閱讀器）上的骨架長完先停在最深
   /// 多久：內容在這段內好就不呼吸、直接掀紙，超過才呼吸（ADR 0037 補充）。
   /// 比 [stillGap] 長，讓內容有時間好。
-  static const Duration readerVeilRest = Duration(milliseconds: 500);
+  static const Duration readerVeilRest = Duration(milliseconds: 150);
 
   // ─── 閱讀器開書與跳章（乙） ─────────────────────────────────────────
   // 書架開書與閱讀器裡跳章用同一套做法，全部在這一格（使用者 2026-12-09
@@ -307,7 +305,7 @@ class AppMotion {
   /// 換場前最多等封面解碼多久（`CoverWait.brief`：發現的書單等頁面）。等待時
   /// 骨架照常呼吸；再久就寧可讓還沒好的封面晚點各自淡入，不讓整頁卡在
   /// 骨架。開 App 的書架不設上限（ADR 0031）。
-  static const Duration revealCoverWait = Duration(milliseconds: 300);
+  static const Duration revealCoverWait = Duration(milliseconds: 80);
 
   /// 預留停頓：主執行緒的一段重工作在靜止的畫面上做完後，隔這麼久才播下一段
   /// 動畫，動畫的每一幀都不和工作擠在一起（ADR 0036 第 2 條、ADR 0037 策略一）。

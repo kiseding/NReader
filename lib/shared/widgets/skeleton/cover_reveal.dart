@@ -84,12 +84,15 @@ class CoverReveal {
     _allBuilt = null;
   }
 
-  /// 每一幀畫完放行一塊：一塊書卡在電腦的 debug 模式約 3ms，一幀一塊放得
-  /// 下；整頁一起建要 40ms 以上（`test/frame_budget/`）。
+  /// 每帧批量放行最多 8 块内容，避免首屏 10+ 项逐帧排队造成明显等待。
+  static const int _batchPerFrame = 8;
+
   void _grantNext() {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (_steps.isEmpty) return;
-      _steps.removeFirst()();
+      for (var i = 0; i < _batchPerFrame && _steps.isNotEmpty; i++) {
+        _steps.removeFirst()();
+      }
       if (_steps.isNotEmpty) _grantNext();
     });
     SchedulerBinding.instance.ensureVisualUpdate();

@@ -18,27 +18,25 @@ import 'package:night_reader/shared/navigation/transition_poses.dart';
 /// 時長收尾。
 enum AppPageTransition {
   /// 新頁從下方上浮 4% 並淡入，底下的頁面微暗 6%。
-  paper('上浮', Duration(milliseconds: 280)),
+  paper('上浮', Duration(milliseconds: 200)),
 
-  /// Telegram iOS：新頁從右滑入，底頁往左視差 30%、變暗 15%，新頁左緣有
-  /// 陰影、轉場中帶螢幕圓角；0.5 秒彈簧。
-  slide('平移', Duration(milliseconds: 500)),
+  /// 平移：新頁從右滑入，底頁往左視差 30%、變暗 15%，新頁左緣有陰影、轉場中帶螢幕圓角。
+  slide('平移', Duration(milliseconds: 220)),
 
-  /// Telegram Android：新頁從右 48dp 滑入並淡入，底頁不動；150ms。
+  /// 滑入：新頁從右 48dp 滑入並淡入，底頁不動；150ms。
   glide('滑入', Duration(milliseconds: 150)),
 
-  /// Android 14 起的系統轉場：新頁從右 25% 滑入淡入，舊頁往左 25% 很快淡掉。
-  forward('推進', Duration(milliseconds: 450)),
+  /// 推進：新頁從右 25% 滑入淡入，舊頁往左 25% 很快淡掉。
+  forward('推進', Duration(milliseconds: 240)),
 
-  /// Legado（MD3 分支）：新頁整頁從右滑入並淡入，舊頁往左 25% 淡出；返回
-  /// 時頂頁縮到 0.8 淡出，底頁從左滑回。
-  cover('覆蓋', Duration(milliseconds: 480)),
+  /// 覆蓋：新頁整頁從右滑入並淡入，舊頁往左 25% 淡出；返回時頂頁縮到 0.8 淡出，底頁從左滑回。
+  cover('覆蓋', Duration(milliseconds: 240)),
 
   /// Material 共享 Z 軸：新頁從 0.8 放大淡入，舊頁放大到 1.1 淡出。
-  zoom('縮放', Duration(milliseconds: 300)),
+  zoom('縮放', Duration(milliseconds: 200)),
 
-  /// iOS 18 縮放：新頁從被點的那張卡片（或手指按下處）長成整頁，返回縮回原處。
-  expand('展開', Duration(milliseconds: 500));
+  /// 展開：新頁從被點的那張卡片（或手指按下處）長成整頁，返回縮回原處。
+  expand('展開', Duration(milliseconds: 260));
 
   const AppPageTransition(this.label, this.duration);
 

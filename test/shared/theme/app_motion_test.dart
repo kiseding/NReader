@@ -28,9 +28,9 @@ void main() {
   });
 
   group('骨架', () {
-    test('骨架長出與換場都是 600ms，右緣晚 180ms', () {
-      expect(AppMotion.skeletonReveal, ms(600));
-      expect(AppMotion.skeletonReveal * AppMotion.skeletonSweepLag, ms(180));
+    test('骨架長出與換場都是 180ms，右緣晚 54ms', () {
+      expect(AppMotion.skeletonReveal, ms(180));
+      expect(AppMotion.skeletonReveal * AppMotion.skeletonSweepLag, ms(54));
     });
 
     test('呼吸半輪 800ms、一輪 1600ms', () {
@@ -39,23 +39,23 @@ void main() {
       expect(AppMotion.skeletonBreathCycle, AppMotion.skeletonPulse * 2);
     });
 
-    test('開 App 的呼吸一口 300ms、一輪 600ms、停頓等於一口', () {
-      expect(AppMotion.launchBreath, ms(300));
-      expect(AppMotion.launchBreathCycle, ms(600));
-      expect(AppMotion.launchBreathPause, ms(300));
+    test('開 App 的呼吸一口 150ms、一輪 300ms、停頓等於一口', () {
+      expect(AppMotion.launchBreath, ms(150));
+      expect(AppMotion.launchBreathCycle, ms(300));
+      expect(AppMotion.launchBreathPause, ms(150));
       expect(AppMotion.launchBreathCycle, AppMotion.launchBreath * 2);
       expect(AppMotion.launchBreathPause, AppMotion.launchBreath);
     });
 
-    test('閱讀器紙上的骨架長完停 500ms，比預留停頓長', () {
-      expect(AppMotion.readerVeilRest, ms(500));
+    test('閱讀器紙上的骨架長完停 150ms，比預留停頓長', () {
+      expect(AppMotion.readerVeilRest, ms(150));
       expect(AppMotion.readerVeilRest, greaterThan(AppMotion.stillGap));
     });
   });
 
   group('等資料', () {
-    test('等封面最多 300ms', () {
-      expect(AppMotion.revealCoverWait, ms(300));
+    test('等封面最多 80ms', () {
+      expect(AppMotion.revealCoverWait, ms(80));
     });
   });
 
