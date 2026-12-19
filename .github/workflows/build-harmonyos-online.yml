@@ -1,0 +1,485 @@
+name: HarmonyOS HAP
+
+# 在线构建 HarmonyOS HAP（参考 kiseding/koyze-music），不装 DevEco Studio、不用 self-hosted runner。
+#
+# 构建策略：
+#   - 锁定鸿蒙 Flutter fork tag `3.44.9+ohos-0.0.1-canary1`（Dart 3.12.2 /
+#     har revision 7c82f544），保证 Dart SDK、flutter.har 与 Windows 宿主
+#     gen_snapshot 同版本自洽，避免「能安装但一启动就报 VM snapshot invalid」。
+#   - 华为 Command Line Tools 默认复用 `kiseding/koyze-music` 的 Release 分卷
+#     `toolchain-ohos-3.47.7`（可用仓库变量 `TOOLCHAIN_REPO` 覆盖；若来源仓库为
+#     私有，需在 Secrets 中配置有 Contents:Read 权限的 `TOOLCHAIN_TOKEN`）。
+#   - 未配置签名 Secrets 时输出 unsigned HAP；配置齐全
+#     `SIGN_KEYSTORE_B64`、`SIGN_CERT_B64`、`SIGN_PROFILE_B64`、`SIGN_KEY_PWD`
+#     （可选 `SIGN_KEY_ALIAS`、`SIGN_STORE_PWD`）后，release 构建自动输出 signed HAP。
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '构建模式'
+        type: choice
+        options: [release, debug]
+        default: release
+      arch:
+        description: '目标架构'
+        type: choice
+        options: [both, arm64, x64]
+        default: both
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'ohos/**'
+      - 'pubspec*'
+      - 'assets/**'
+      - 'third_party/**'
+      - 'scripts/ohos/**'
+      - '.github/workflows/build-harmonyos-online.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ohos-online-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build HarmonyOS HAP
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    env:
+      # 短路径：避免 Windows 260 字符路径上限
+      FLUTTER_OHOS_HOME: C:/fo/flutter_ohos
+      # CLT 放 D 盘（与 workspace 同盘，避免 C 盘空间不足）
+      HOS_SDK_HOME: D:/fo/command-line-tools/sdk
+      DEVECO_SDK_HOME: D:/fo/command-line-tools/sdk
+      PUB_HOSTED_URL: https://pub.dev
+      FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+      FLUTTER_OHOS_STORAGE_BASE_URL: https://flutter-ohos.obs.cn-south-1.myhuaweicloud.com
+      # 必须和 workspace 同盘（D:），否则 Windows 跨盘符 path.relative 会导致 hvigor 报错
+      PUB_CACHE: D:/pc
+      TOOLCHAIN_TAG: toolchain-ohos-3.47.7
+      # 必须锁定 tag 而非分支：确保引擎 HAR 与 Windows gen_snapshot 完全配套
+      FLUTTER_OHOS_REF: 3.44.9+ohos-0.0.1-canary1
+      HAP_BUILD_MODE: ${{ inputs.mode || 'release' }}
+      HAP_TARGET_ARCH: ${{ inputs.arch || 'both' }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout pinned HarmonyOS storage plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=de75b95acab28ac390fa4e466dc96964baa7fb45501e24d9db368e0180e810e4
+          git init --object-format=sha256 ohos_plugins
+          git -C ohos_plugins remote add origin https://github.com/kiseding/koyze-music.git
+          git -C ohos_plugins fetch --depth=1 --filter=blob:none origin "$ref"
+          git -C ohos_plugins checkout FETCH_HEAD -- third_party/{shared_preferences,shared_preferences_ohos,path_provider,path_provider_ohos}
+
+      - name: 下载华为 Command Line Tools（复用分卷）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.TOOLCHAIN_TOKEN || secrets.GITHUB_TOKEN }}
+          TOOLCHAIN_REPO: ${{ vars.TOOLCHAIN_REPO || 'kiseding/koyze-music' }}
+        run: |
+          set -euo pipefail
+          tc_repo="$TOOLCHAIN_REPO"
+          mkdir -p /d/fo/dl
+          echo "Downloading $TOOLCHAIN_TAG from $tc_repo ..."
+          if ! gh release download "$TOOLCHAIN_TAG" --repo "$tc_repo" \
+            --pattern 'command-line-tools-windows.zip.part*' --dir /d/fo/dl --clobber; then
+            echo "::error::无法从 $tc_repo 的 Release ($TOOLCHAIN_TAG) 下载工具链分卷。若 $tc_repo 为私有仓库，请在 Secrets 中配置具备 Contents:Read 权限的 TOOLCHAIN_TOKEN，或将分卷上传至本仓库 Release 并设置 vars.TOOLCHAIN_REPO。"
+            exit 1
+          fi
+          cd /d/fo/dl
+          ls -lh
+          sha256sum -c <<'CHECKSUMS'
+          7f54138d503f4f4d3f93fc7a39d16f9c0f29b85a0e6f452cf9b1545c6217280d  command-line-tools-windows.zip.part01
+          715cdb61f3b223aeda8e06477b814b7959420b006824371d3478406e0652cfe6  command-line-tools-windows.zip.part02
+          faedac152ed371c6809c615e688f8b1fd2600756d0f460e8f08bfcfd3e2ce62e  command-line-tools-windows.zip.part03
+          CHECKSUMS
+          cat command-line-tools-windows.zip.part0{1,2,3} > clt.zip
+          rm -f command-line-tools-windows.zip.part*
+          7z x -y clt.zip -o/d/fo > /dev/null
+          rm -f clt.zip
+          sdk_pkg="$HOS_SDK_HOME/default/sdk-pkg.json"
+          if [ ! -f "$sdk_pkg" ]; then
+            echo "::error::CLT 里没有 sdk/default/sdk-pkg.json，请检查压缩包顶层目录名是否为 command-line-tools/"
+            ls -la /d/fo
+            exit 1
+          fi
+          api="$(grep -o '"apiVersion"[^,]*' "$sdk_pkg" | head -1 | grep -o '[0-9]\+' || true)"
+          echo "HarmonyOS SDK API: ${api:-unknown}"
+          if [ -n "${api:-}" ] && [ "$api" -lt 26 ]; then
+            echo "::warning::SDK API $api 低于项目要求的 26"
+          fi
+          for d in tool/node node bin hvigor/bin ohpm/bin; do
+            [ -d "/d/fo/command-line-tools/$d" ] && echo "D:/fo/command-line-tools/$d" >> "$GITHUB_PATH"
+          done
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 拉取鸿蒙 Flutter fork
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b "$FLUTTER_OHOS_REF" \
+            https://atomgit.com/oh-flutter/flutter_flutter.git "$FLUTTER_OHOS_HOME"
+          resolved="$(git -C "$FLUTTER_OHOS_HOME" rev-parse HEAD)"
+          echo "flutter_ohos $FLUTTER_OHOS_REF -> $resolved"
+          echo "FLUTTER_OHOS_COMMIT=$resolved" >> "$GITHUB_ENV"
+
+      - name: 初始化工具链（拉取 dart-sdk 与引擎工件）
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$FLUTTER_OHOS_HOME/bin/flutter.bat" --version
+          "$FLUTTER_OHOS_HOME/bin/flutter.bat" precache --ohos
+          ls "$FLUTTER_OHOS_HOME/bin/cache/artifacts/engine"
+
+      - name: 换入鸿蒙依赖清单并解析依赖
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(awk '/^version:/{print $2; exit}' pubspec.yaml)"
+          sed "s/^version:.*/version: $version/" pubspec_ohos.yaml > pubspec.yaml
+          "$FLUTTER_OHOS_HOME/bin/flutter.bat" pub get
+
+      - name: Download SQLite amalgamation
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip -o sqlite.zip
+          echo '1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032  sqlite.zip' | sha256sum -c -
+          unzip -q sqlite.zip
+
+      - name: 校验引擎与 AOT 生成器自洽
+        shell: bash
+        run: |
+          set -euo pipefail
+          engine="$FLUTTER_OHOS_HOME/bin/cache/artifacts/engine"
+          dart_bin="$FLUTTER_OHOS_HOME/bin/cache/dart-sdk/bin/dart.exe"
+          dart_version="$("$dart_bin" --version 2>&1 | tr -d '\r' | sed -n 's/^Dart SDK version: \([^ ]*\).*/\1/p')"
+          test -n "$dart_version" || { echo "::error::无法从 Dart SDK 读取版本"; exit 1; }
+          har_rev="$(tr -d '\r\n' < "$FLUTTER_OHOS_HOME/bin/internal/engine.ohos.har.version")"
+          echo "Dart SDK version: $dart_version"
+          echo "engine.ohos.har revision: $har_rev"
+
+          if [ "$HAP_TARGET_ARCH" = both ]; then
+            arches=(arm64 x64)
+          else
+            arches=("$HAP_TARGET_ARCH")
+          fi
+
+          for arch in "${arches[@]}"; do
+            for mode in '' -profile -release; do
+              test -f "$engine/ohos-$arch$mode/flutter.har" || {
+                echo "::error::缺少 ohos-$arch$mode/flutter.har"
+                exit 1
+              }
+            done
+            if [ "$HAP_BUILD_MODE" = release ]; then
+              case "$arch" in
+                arm64) expected_host=windows_simarm64 ;;
+                x64)   expected_host=windows_x64 ;;
+                *)     echo "::error::未知架构 $arch"; exit 1 ;;
+              esac
+              for mode in profile release; do
+                snap="$engine/ohos-$arch-$mode/windows-x64/gen_snapshot.exe"
+                test -f "$snap" || {
+                  echo "::error::缺少 ohos-$arch-$mode/windows-x64/gen_snapshot.exe"
+                  exit 1
+                }
+                v="$("$snap" --version 2>&1 | tr -d '\r' | sed -n 's/^Dart SDK version: \([^ ]*\).*/\1/p')"
+                h="$("$snap" --version 2>&1 | tr -d '\r' | sed -n 's/.* on "\([^"]*\)".*/\1/p')"
+                echo "ohos-$arch-$mode gen_snapshot: Dart $v on $h"
+                if [ "$v" != "$dart_version" ] || [ "$h" != "$expected_host" ]; then
+                  echo "::error::ohos-$arch-$mode gen_snapshot 应为 Dart $dart_version on $expected_host，实际 $v on $h"
+                  exit 1
+                fi
+              done
+            fi
+          done
+
+          python - "$engine" "$dart_version" "${arches[@]}" <<'PY'
+          import gzip
+          import io
+          import re
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          engine = Path(sys.argv[1])
+          want = sys.argv[2]
+          arches = sys.argv[3:]
+          abi_map = {'arm64': 'arm64-v8a', 'x64': 'x86_64'}
+          pattern = re.compile(rb'(\d+\.\d+\.\d+) \([^)]*\) \([^)]*\) on "(ohos[^"]*)"')
+          problems = []
+          for arch in arches:
+              abi = abi_map[arch]
+              for mode in ('', '-profile', '-release'):
+                  har = engine / f'ohos-{arch}{mode}' / 'flutter.har'
+                  with gzip.open(har, 'rb') as handle:
+                      raw = handle.read()
+                  with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+                      name = next(
+                          (n for n in tar.getnames() if n.endswith(f'libs/{abi}/libflutter.so')),
+                          None,
+                      )
+                      if name is None:
+                          problems.append(f'ohos-{arch}{mode}: HAR 内没有 libs/{abi}/libflutter.so')
+                          continue
+                      data = tar.extractfile(name).read()
+                  versions = sorted({m.group(1).decode() for m in pattern.finditer(data)})
+                  print(f'ohos-{arch}{mode} libflutter.so: Dart {versions or "unknown"}')
+                  if versions != [want]:
+                      problems.append(
+                          f'ohos-{arch}{mode}: 引擎 VM 为 {versions or "unknown"}，AOT 生成器为 {want}'
+                      )
+          if problems:
+              raise SystemExit('::error::引擎与 AOT 生成器不一致：' + '; '.join(problems))
+          PY
+
+      - name: 检查 HarmonyOS 签名配置
+        id: signing
+        shell: bash
+        env:
+          SIGN_KEYSTORE_B64: ${{ secrets.SIGN_KEYSTORE_B64 }}
+          SIGN_CERT_B64: ${{ secrets.SIGN_CERT_B64 }}
+          SIGN_PROFILE_B64: ${{ secrets.SIGN_PROFILE_B64 }}
+          SIGN_KEY_PWD: ${{ secrets.SIGN_KEY_PWD }}
+        run: |
+          set -euo pipefail
+          if [ "$HAP_BUILD_MODE" = release ] && \
+             [ -n "${SIGN_KEYSTORE_B64//[[:space:]]/}" ] && \
+             [ -n "${SIGN_CERT_B64//[[:space:]]/}" ] && \
+             [ -n "${SIGN_PROFILE_B64//[[:space:]]/}" ] && \
+             [ -n "${SIGN_KEY_PWD//[[:space:]]/}" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "已检测到完整 HarmonyOS 签名 secrets，将在构建后自动签名。"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            if [ "$HAP_BUILD_MODE" = release ]; then
+              echo "::notice::尚未配置完整的 HarmonyOS 签名 secrets（SIGN_KEYSTORE_B64 / SIGN_CERT_B64 / SIGN_PROFILE_B64 / SIGN_KEY_PWD），本次将产出未签名 unsigned HAP。"
+            fi
+          fi
+
+      - name: 构建 HarmonyOS HAP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="$HAP_BUILD_MODE"
+          extra="--no-codesign"
+          [ "$mode" = "release" ] && extra="$extra --no-tree-shake-icons"
+          version="$(awk '/^version:/{print $2; exit}' pubspec.yaml)"
+          version="${version%%+*}"
+          test -n "$version"
+          build_number="$(git rev-list --count HEAD)"
+          out="build/harmonyos-$mode"
+          rm -rf "$out"
+          mkdir -p "$out"
+
+          if [ "$HAP_TARGET_ARCH" = both ]; then
+            arches=(arm64 x64)
+          else
+            arches=("$HAP_TARGET_ARCH")
+          fi
+
+          for arch in "${arches[@]}"; do
+            rm -rf build/ohos ohos/entry/build ohos/entry/libs ohos/har
+            sdk="$HOS_SDK_HOME/default/openharmony/native"
+            case "$arch" in
+              arm64) abi=arm64-v8a; cpu=aarch64 ;;
+              x64) abi=x86_64; cpu=x86_64 ;;
+            esac
+            mkdir -p "ohos/entry/libs/$abi"
+            "$sdk/llvm/bin/clang.exe" --target="$cpu-linux-ohos" --sysroot="$sdk/sysroot" \
+              -shared -fPIC -O2 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_COLUMN_METADATA \
+              sqlite-amalgamation-3500400/sqlite3.c -lm -ldl -o "ohos/entry/libs/$abi/libsqlite3.so"
+            # flutter build hap 会移动 base/profile/buildinfo.json5，每轮构建前恢复
+            git checkout -- ohos/entry/src/main/resources/base/profile/buildinfo.json5
+            rm -f ohos/entry/src/main/resources/rawfile/buildinfo.json5
+            set +e
+            "$FLUTTER_OHOS_HOME/bin/flutter.bat" build hap \
+              "--$mode" $extra --target-platform "ohos-$arch" \
+              --dart-define="OHOS_APP_VERSION=$version" --dart-define="OHOS_BUILD_NUMBER=$build_number" \
+              --build-name "$version" --build-number "$build_number"
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::ohos-$arch 构建失败（exit $rc）"
+              exit "$rc"
+            fi
+            mapfile -t haps < <(find ohos/entry/build -name '*-unsigned.hap' -type f)
+            if [ "${#haps[@]}" -ne 1 ]; then
+              echo "::error::ohos-$arch 应产出恰好一个 unsigned HAP，实际得到 ${#haps[@]} 个"
+              printf '%s\n' "${haps[@]}"
+              exit 1
+            fi
+            dst="$out/Nreader-${version}-ohos-$arch-unsigned.hap"
+            cp "${haps[0]}" "$dst"
+            echo "ohos-$arch HAP："
+            ls -lh "$dst"
+          done
+
+      - name: 签名 HarmonyOS release HAP
+        if: steps.signing.outputs.signed == 'true'
+        shell: bash
+        env:
+          SIGN_KEYSTORE_B64: ${{ secrets.SIGN_KEYSTORE_B64 }}
+          SIGN_CERT_B64: ${{ secrets.SIGN_CERT_B64 }}
+          SIGN_PROFILE_B64: ${{ secrets.SIGN_PROFILE_B64 }}
+          SIGN_KEY_PWD: ${{ secrets.SIGN_KEY_PWD }}
+          SIGN_STORE_PWD: ${{ secrets.SIGN_STORE_PWD }}
+          SIGN_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
+          CLT_HOME: D:/fo/command-line-tools
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/signing"; mkdir -p "$S"
+          trap 'rm -rf "$S"' EXIT
+          printf '%s' "$SIGN_KEYSTORE_B64" | base64 -d > "$S/keystore.p12"
+          printf '%s' "$SIGN_CERT_B64"     | base64 -d > "$S/release.cer"
+          printf '%s' "$SIGN_PROFILE_B64"  | base64 -d > "$S/release.p7b"
+          export SIGN_DIR="$S"
+          export KEY_ALIAS="${SIGN_KEY_ALIAS:-nreader}"
+          export KEY_PWD="$SIGN_KEY_PWD"
+          export STORE_PWD="${SIGN_STORE_PWD:-$SIGN_KEY_PWD}"
+          for hap in build/harmonyos-release/*-unsigned.hap; do
+            signed="${hap%-unsigned.hap}.hap"
+            bash scripts/ohos/sign-hap.sh "$hap" "$signed"
+            rm -f "$hap"
+          done
+
+      - name: 校验 HAP 产物并生成校验和
+        shell: bash
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          out="build/harmonyos-$HAP_BUILD_MODE"
+          expected_count=1
+          [ "$HAP_TARGET_ARCH" = both ] && expected_count=2
+          count="$(find "$out" -maxdepth 1 -name '*.hap' -type f | wc -l)"
+          test "$count" -eq "$expected_count" || {
+            echo "::error::期望 $expected_count 个 HAP，实际得到 $count"
+            exit 1
+          }
+          if [ "$SIGNED" = true ] && find "$out" -name '*-unsigned.hap' -type f -print -quit | grep -q .; then
+            echo "::error::已启用签名但产物仍包含 unsigned HAP"
+            exit 1
+          fi
+          dart_version="$("$FLUTTER_OHOS_HOME/bin/cache/dart-sdk/bin/dart.exe" --version 2>&1 \
+            | tr -d '\r' | sed -n 's/^Dart SDK version: \([^ ]*\).*/\1/p')"
+          test -n "$dart_version" || { echo "::error::无法从 Dart SDK 读取版本"; exit 1; }
+          python - "$out" "$HAP_BUILD_MODE" "$dart_version" <<'PY'
+          import json
+          import re
+          import struct
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          out = Path(sys.argv[1])
+          mode = sys.argv[2]
+          dart_version = sys.argv[3]
+          version_pattern = re.compile(rb'(\d+\.\d+\.\d+) \([^)]*\) \([^)]*\) on "ohos[^"]*"')
+          expected = {
+              'ohos-arm64': {
+                  'abi': 'arm64-v8a',
+                  'machine': 183,
+                  'flutter': 'libs/arm64-v8a/libflutter.so',
+                  'app': 'libs/arm64-v8a/libapp.so',
+              },
+              'ohos-x64': {
+                  'abi': 'x86_64',
+                  'machine': 62,
+                  'flutter': 'libs/x86_64/libflutter.so',
+                  'app': 'libs/x86_64/libapp.so',
+              },
+          }
+          for hap in sorted(out.glob('*.hap')):
+              target = next((key for key in expected if key in hap.name), None)
+              if target is None:
+                  raise SystemExit(f'Unexpected HAP name: {hap.name}')
+              spec = expected[target]
+              with zipfile.ZipFile(hap) as archive:
+                  names = set(archive.namelist())
+                  build_info = 'resources/rawfile/buildinfo.json5'
+                  if build_info not in names:
+                      raise SystemExit(f'{hap.name} is missing {build_info}')
+                  config = json.loads(archive.read(build_info))
+                  impeller = [entry.get('value') for entry in config.get('string', [])
+                              if entry.get('name') == 'enable_impeller']
+                  if impeller != ['true']:
+                      raise SystemExit(f'{hap.name}: expected enable_impeller=true, got {impeller}')
+
+                  # 禁止跨架构核心运行库混入
+                  critical = ('libapp.so', 'libflutter.so', 'libsqlite3.so')
+                  misplaced = sorted(
+                      name for name in names
+                      if name.startswith('libs/') and name.count('/') >= 2
+                      and name.split('/')[1] != spec['abi']
+                      and name.split('/')[2] in critical
+                  )
+                  if misplaced:
+                      raise SystemExit(
+                          f'{hap.name} 的 libs/ 下出现了非 {spec["abi"]} 架构的关键库 {misplaced}'
+                      )
+
+                  flutter_member = spec['flutter']
+                  if flutter_member not in names:
+                      raise SystemExit(f'{hap.name} is missing {flutter_member}')
+                  flutter_data = archive.read(flutter_member)
+                  versions = sorted({
+                      m.group(1).decode()
+                      for m in version_pattern.finditer(flutter_data)
+                  })
+                  if versions != [dart_version]:
+                      raise SystemExit(
+                          f'{hap.name} 的 libflutter.so Dart VM 为 {versions or "unknown"}，'
+                          f'与 AOT 生成器 {dart_version} 不一致'
+                      )
+
+                  to_check = [('flutter', flutter_member), ('sqlite', f"libs/{spec['abi']}/libsqlite3.so")]
+                  if mode == 'release':
+                      to_check.append(('app', spec['app']))
+                  for label, member in to_check:
+                      if member not in names:
+                          raise SystemExit(f'{hap.name} is missing {member}')
+                      data = archive.read(member)
+                      if data[:4] != b'\x7fELF' or len(data) < 20:
+                          raise SystemExit(f'{hap.name} has a non-ELF {member}')
+                      actual = struct.unpack_from('<H', data, 18)[0]
+                      if actual != spec['machine']:
+                          raise SystemExit(
+                              f'{hap.name} {label} ELF machine {actual}, expected {spec["machine"]}'
+                          )
+                  print(f'{hap.name}: verified ({spec["abi"]}, Dart {dart_version}, Impeller=true)')
+          PY
+          (
+            cd "$out"
+            sha256sum *.hap > SHA256SUMS.harmonyos.txt
+          )
+          cat "$out/SHA256SUMS.harmonyos.txt"
+          ls -lh "$out"/*
+
+      - name: Upload HarmonyOS HAPs
+        uses: actions/upload-artifact@v7
+        with:
+          name: Nreader-HarmonyOS-HAPs-${{ github.sha }}
+          path: build/harmonyos-${{ env.HAP_BUILD_MODE }}/*
+          if-no-files-found: error
+          retention-days: 7

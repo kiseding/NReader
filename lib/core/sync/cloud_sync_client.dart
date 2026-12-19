@@ -9,22 +9,18 @@ import 'package:night_reader/core/sync/sync_store.dart';
 /// 对接自建 / Cloudflare Workers 同步服务，管理服务器地址、账号登录/注册、
 /// Token 安全存储与连通性检查。
 class CloudSyncClient {
-  CloudSyncClient({
-    required String baseUrl,
-    String? token,
-    Dio? dio,
-  }) : baseUrl = normalizeServerUrl(baseUrl),
-       _token = token,
-       _dio =
-           dio ??
-           Dio(
-             BaseOptions(
-               connectTimeout: const Duration(seconds: 12),
-               receiveTimeout: const Duration(seconds: 30),
-               sendTimeout: const Duration(seconds: 30),
-               headers: const {'Content-Type': 'application/json'},
-             ),
-           );
+  CloudSyncClient({required String baseUrl, this._token, Dio? dio})
+    : baseUrl = normalizeServerUrl(baseUrl),
+      _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 12),
+              receiveTimeout: const Duration(seconds: 30),
+              sendTimeout: const Duration(seconds: 30),
+              headers: const {'Content-Type': 'application/json'},
+            ),
+          );
 
   final String baseUrl;
   String? _token;
@@ -105,10 +101,7 @@ class CloudSyncClient {
       watch.stop();
       if (res.statusCode == 200) {
         final data = res.data is Map ? res.data as Map : const {};
-        return (
-          latency: watch.elapsed,
-          version: data['version']?.toString(),
-        );
+        return (latency: watch.elapsed, version: data['version']?.toString());
       }
       // 兼容仅提供 /api/ping 的部署
       final fallback = await _dio.getUri<dynamic>(apiUri('/api/ping'));
@@ -218,9 +211,7 @@ class CloudSyncClient {
     }
     final token = data['token']?.toString() ?? '';
     if (token.isEmpty) {
-      throw SyncStoreException(
-        data['error']?.toString() ?? '未收到登录凭证，请检查服务器版本',
-      );
+      throw SyncStoreException(data['error']?.toString() ?? '未收到登录凭证，请检查服务器版本');
     }
     _token = token;
     return (
@@ -248,7 +239,9 @@ class CloudSyncClient {
       return SyncStoreException(serverError ?? '服务器未开放该操作或权限不足');
     }
     if (status == 404) {
-      return SyncStoreException(serverError ?? '服务器接口不存在，请确认已部署 Night-Reader 同步服务');
+      return SyncStoreException(
+        serverError ?? '服务器接口不存在，请确认已部署 Night-Reader 同步服务',
+      );
     }
     if (status == 409) {
       return SyncStoreException(serverError ?? '该用户名已被占用');

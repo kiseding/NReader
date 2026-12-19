@@ -216,7 +216,7 @@ class AiChatSession {
 /// 完整目录（[ChatCatalog]）按 turnId 缓存在内存 + 应用数据目录 JSON 文件中，
 /// 避免退出重进 AI 页面或重启 App 后丢失已核对结果而被迫「重试查询」。
 class ChatSessionStore {
-  ChatSessionStore({SharedPreferences? prefs}) : _prefs = prefs;
+  ChatSessionStore({this._prefs});
 
   static const _sessionsKey = 'reader_agent.sessions.v1';
   static const _activeKey = 'reader_agent.active_session.v1';
@@ -371,7 +371,10 @@ class ChatSessionStore {
       // 保留所有置顶会话与最近的非置顶会话。
       final pinned = sessions.where((s) => s.isPinned).toList();
       final unpinned = sessions.where((s) => !s.isPinned).toList();
-      final keepUnpinned = (_maxSessions - pinned.length).clamp(0, _maxSessions);
+      final keepUnpinned = (_maxSessions - pinned.length).clamp(
+        0,
+        _maxSessions,
+      );
       sessions
         ..clear()
         ..addAll(pinned)

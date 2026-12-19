@@ -1,0 +1,13 @@
+{
+  "modelVersion": "5.1.0",
+  "name": "night_reader",
+  "version": "1.0.0",
+  "description": "Nreader - Night Reader for HarmonyOS",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.6"
+  }
+}

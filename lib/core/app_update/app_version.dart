@@ -17,6 +17,14 @@ class AppVersion {
   /// Returns the cached version, or fetches it if not yet loaded.
   static Future<AppVersion> current() async {
     if (_cached != null) return _cached!;
+    // HarmonyOS 沒有 package_info_plus 實作；與 HAP 使用同一組建置參數。
+    const hapVersion = String.fromEnvironment('OHOS_APP_VERSION');
+    if (hapVersion.isNotEmpty) {
+      return _cached = const AppVersion._(
+        versionName: hapVersion,
+        buildNumber: int.fromEnvironment('OHOS_BUILD_NUMBER'),
+      );
+    }
     final info = await PackageInfo.fromPlatform();
     _cached = AppVersion._(
       versionName: info.version,

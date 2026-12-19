@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Nreader 主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Nreader"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Nreader"
+    }
+  ]
+}
