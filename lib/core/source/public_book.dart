@@ -216,13 +216,26 @@ class PublicBook {
   }) async {
     final hashes = <String>{};
     final unique = <Uri>[];
-    for (final url in urls) {
-      final bytes = await pages.image(url, document: primary(row));
-      if (hashes.add(sha256.convert(bytes).toString())) {
-        unique.add(url);
-      } else if (explicitPageCount) {
-        // A repeated placeholder cannot stand in for a numbered page.
-        throw const FormatException('漫畫頁面重複');
+    final document = primary(row);
+    Future<String> fingerprint(Uri url) async {
+      final bytes = await pages.image(url, document: document);
+      return sha256.convert(bytes).toString();
+    }
+
+    // Bound in-flight images and commit only fingerprints, in page order.
+    for (var start = 0; start < urls.length; start += 3) {
+      if (pages.token?.isCancelled == true) throw const FormatException();
+      final batch = await Future.wait(
+        urls.skip(start).take(3).map(fingerprint),
+        eagerError: true,
+      );
+      for (final (offset, hash) in batch.indexed) {
+        if (hashes.add(hash)) {
+          unique.add(urls[start + offset]);
+        } else if (explicitPageCount) {
+          // A repeated placeholder cannot stand in for a numbered page.
+          throw const FormatException('漫畫頁面重複');
+        }
       }
     }
     final encoded = jsonEncode(hashes.toList());

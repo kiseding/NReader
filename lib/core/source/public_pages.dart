@@ -65,12 +65,64 @@ class PublicPages {
       throw const FormatException();
     }
     if (!robots) {
-      final rules = await (_rules[uri.origin] ??= _get(
-        uri.resolve('/robots.txt'),
-        robots: true,
-      ).then(utf8.decode));
+      final rules = await _robots(uri.origin);
       if (!allowed(rules, uri)) throw const FormatException('網站不開放自動存取');
     }
+    // Retry the individual transfer, including stream interruptions. A robots
+    // request is shared by concurrent pages; never fall back to empty rules.
+    for (var attempt = 0; ; attempt++) {
+      if (token?.isCancelled == true) throw token!.cancelError!;
+      try {
+        return await _transfer(uri, document, robots, image);
+      } on Exception catch (e) {
+        if (attempt >= 2 || token?.isCancelled == true || !_interrupted(e)) {
+          rethrow;
+        }
+        await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+      }
+    }
+  }
+
+  Future<String> _robots(String origin) async {
+    final cached = _rules[origin];
+    if (cached != null) return cached;
+    final future = _get(
+      Uri.parse(origin).resolve('/robots.txt'),
+      robots: true,
+    ).then(utf8.decode);
+    _rules[origin] = future;
+    try {
+      return await future;
+    } catch (_) {
+      if (identical(_rules[origin], future)) unawaited(_rules.remove(origin));
+      rethrow;
+    }
+  }
+
+  static bool _interrupted(Exception error) => switch (error) {
+    DioException e => switch (e.type) {
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.receiveTimeout ||
+      DioExceptionType.connectionError => true,
+      DioExceptionType.badResponse => const {
+        502,
+        503,
+        504,
+      }.contains(e.response?.statusCode),
+      DioExceptionType.unknown =>
+        e.error is SocketException || e.error is HttpException,
+      _ => false,
+    },
+    SocketException() || HttpException() => true,
+    _ => false,
+  };
+
+  Future<Uint8List> _transfer(
+    Uri uri,
+    Uri? document,
+    bool robots,
+    bool image,
+  ) async {
     final response = await _client.getUri<ResponseBody>(
       uri,
       cancelToken: token,
@@ -81,6 +133,7 @@ class PublicPages {
             ? {'Referer': '${document.origin}/'}
             : null,
         responseType: ResponseType.stream,
+        receiveTimeout: image ? const Duration(seconds: 15) : null,
         followRedirects: false,
         validateStatus: (s) => s == 200 || robots && s == 404,
       ),

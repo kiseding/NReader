@@ -350,6 +350,55 @@ Disallow: /users/*/private''';
       expect(model.messagesSeen.join(), contains('selection rejected'));
       expect(found.shelfCopy!.toc.single.url, '$base/b');
     });
+    test('漫畫目錄列表行保留實際章名，不把開始閱讀捷徑當成唯一章節', () async {
+      const base = 'https://list.example';
+      final model = _Model(
+        [Uri.parse('$base/comic')],
+        [
+          (
+            'inspect_pages',
+            {
+              'ids': [0],
+            },
+          ),
+          (
+            'arrange_chapters',
+            {
+              'page': 0,
+              'ranges': [
+                [1, 2, 1],
+              ],
+            },
+          ),
+          (
+            'send_to_reader',
+            {
+              'choices': [0],
+            },
+          ),
+        ],
+      );
+      addTearDown(model.close);
+      html = {
+        '$base/comic': '''<h1>星河</h1>
+          <a href="/chapter/1"><small>1</small><strong>1.姐姐1</strong><small>日期</small><em>免費</em></a>
+          <a href="/chapter/2"><small>2</small><strong>2.姐姐2</strong><small>日期</small><em>免費</em></a>''',
+        '$base/chapter/1':
+            '<h1>星河 1.姐姐1</h1><main><img src="/p1"><img src="/p2"></main>',
+        '$base/chapter/2':
+            '<h1>星河 2.姐姐2</h1><main><img src="/q1"><img src="/q2"></main>',
+      };
+      final found = (await MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      ).lookup(query('comic'), CancelToken()))!;
+      expect(found.shelfCopy!.toc.map((row) => row.title), ['1.姐姐1', '2.姐姐2']);
+      expect(found.shelfCopy!.toc.map(PublicBook.number), [1, 2]);
+      expect(found.entries, hasLength(1));
+      expect(found.entries.single.title, '2.姐姐2');
+      expect(found.entries.single.pages, hasLength(2));
+    });
     test('模型虛構的網址無效，驗證出圖片重複時再查另一來源，閱讀器取出頁序不變', () async {
       const base = 'https://art.example';
       final model = _Model(
