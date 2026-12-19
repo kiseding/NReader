@@ -16,8 +16,7 @@
 只算夠大的：那一步變了的像素佔整個畫面 [MIN_AREA] 以上，平均色差 [MIN_STEP]
 以上；按下去的水波、開關這類小範圍的變化不算。只有邊上的深淺變了的一步
 （動畫快停下時照整數實體像素走，好幾格才挪一個像素，見 [_nudge]）也不算，
-它和前後的步不比。規格說好的例外寫在
-`jump_exempt.json`（步驟鍵 → 種類 → 理由）。
+它和前後的步不比。
 
 量不到的：錄影從點下去之後那一格開始，點下去那一刻就換掉的畫面（例如換排序
 時書卡在第 0 格就消失）沒有上一格可比；整片平移時平均色差跟位移不成比例，
@@ -71,7 +70,7 @@ def _edges(gray):
     return out
 
 
-def _nudge(changed, edges_cur, edges_prev):
+def _nudge(changed, edges_cur, edges_prev, rgb, prev):
     """這一格是不是上一格的東西挪了不到一兩個像素（動畫快停下時照整數實體像素
     走的一步）：變了的像素幾乎都在上一格和這一格都有邊的地方。
 
@@ -80,28 +79,78 @@ def _nudge(changed, edges_cur, edges_prev):
     """
     total = int(changed.sum())
     miss = int((changed & ~(edges_cur & edges_prev)).sum())
-    return miss <= NUDGE_MISS * total
+    allowed = NUDGE_MISS * total
+    if miss <= allowed:
+        return True
+
+    # 邊緣移出畫布時，最外一列在當格已沒有邊。要求它精確換成前一格的
+    # 內鄰，且內部的變化也朝同方向插值，避免把邊線消失誤認成平移。
+    import numpy as np
+    for axis in (0, 1):
+        if changed.shape[axis] < 3:
+            continue
+        for side, direction in ((0, 1), (-1, -1)):
+            border = (side, slice(None)) if axis == 0 else (slice(None), side)
+            lost = changed[border] & edges_prev[border] & ~edges_cur[border]
+            if miss - lost.sum() > allowed:
+                continue
+            adjacent = prev.take(side + direction, axis=axis)
+            matched = lost & (rgb[border] == adjacent).all(axis=1)
+            if miss - matched.sum() > allowed:
+                continue
+            y, x = np.nonzero(changed[1:-1, 1:-1])
+            if len(y) < matched.sum():
+                continue
+            y += 1
+            x += 1
+            start = prev[y, x]
+            end = prev[y + direction, x] if axis == 0 else prev[y, x + direction]
+            current = rgb[y, x]
+            between = (np.minimum(start, end) <= current) & (current <= np.maximum(start, end))
+            if between.all(axis=1).mean() >= 1 - NUDGE_MISS:
+                return True
+    return False
 
 
-def metrics(frames):
+def metrics(frames, changes=None):
     """每格：和上一格的平均色差、變了的像素比例、前一格和後一格的平均色差，
     以及是不是只有邊上的深淺變了（[_nudge]）。
 
-    [frames] 是 (n, h, w, 4) 的 uint8 陣列（numpy memmap 也行）。第 0 格沒有
+    [frames] 依序提供 (h, w, 4) 的 uint8 畫面，None 表示沿用上一格。第 0 格沒有
     上一格，數值都是 0；最後一格沒有後一格，`skip` 是 0。
     """
     import numpy as np
-    n = len(frames)
-    step, area, skip, nudge = [0.0] * n, [0.0] * n, [0.0] * n, [False] * n
+    step, area, skip, nudge = [], [], [], []
     weights = np.array([0.299, 0.587, 0.114], np.float32)
     prev2 = prev = prev_edges = None
-    for i in range(n):
-        rgb = frames[i][:, :, :3].astype(np.int16)
+    for i, frame in enumerate(frames):
+        step.append(0.0)
+        area.append(0.0)
+        skip.append(0.0)
+        nudge.append(False)
+        if changes is not None:
+            changes.append([0])
+        rgb = prev if frame is None else frame[:, :, :3].astype(np.int16)
+        if rgb is None:
+            raise ValueError('首格沒有完整畫面')
         edges = None
         if prev is not None:
-            d = np.abs(rgb - prev)
-            step[i] = float(d.mean())
-            big = d.max(axis=2) > AREA_LEVEL
+            # 沿用標記已由傳送端逐位元組核對，不必再轉換與相減。
+            if frame is not None:
+                d = np.abs(rgb - prev)
+                step[i] = float(d.mean())
+            # RGB 完全相同，保留這格的時間位置與前一格的邊緣。
+            # A、B、B 的跨格差就是 A 到 B，不能當成 A、B、A 閃回。
+            if step[i] == 0:
+                if prev2 is not None:
+                    skip[i - 1] = step[i - 1]
+                prev2 = prev
+                continue
+            delta = d.max(axis=2)
+            if changes is not None:
+                # 播放頁連一階色差也要列，跳變仍只看超過 AREA_LEVEL 的像素。
+                changes[i][0] = int(np.count_nonzero(delta))
+            big = delta > AREA_LEVEL
             area[i] = float(big.mean())
             if area[i] >= MIN_AREA and step[i] >= MIN_STEP:
                 edges = _edges(rgb @ weights)
@@ -110,11 +159,12 @@ def metrics(frames):
                 # 只算真的看得出來的差（同 [AREA_LEVEL]）：整頁挪不到一個實體
                 # 像素時，平滑的封面與背景會整片差一階，只算這種差會把邊上的
                 # 對齊誤判成內容變了。
-                nudge[i] = _nudge(
-                    d.max(axis=2) > AREA_LEVEL, edges, prev_edges
-                )
+                nudge[i] = _nudge(big, edges, prev_edges, rgb, prev)
         if prev2 is not None:
-            skip[i - 1] = float(np.abs(rgb - prev2).mean())
+            skip[i - 1] = step[i] if prev2 is prev else float(np.abs(rgb - prev2).mean())
+            # 一格就回到原畫面時，去、回兩步都要交給閃爍判讀。
+            if step[i - 1] > 0 and step[i] > 0 and skip[i - 1] <= FLASH * min(step[i - 1], step[i]):
+                nudge[i - 1] = nudge[i] = False
         prev2, prev, prev_edges = prev, rgb, edges
     return {'step': step, 'area': area, 'skip': skip, 'nudge': nudge}
 
@@ -177,7 +227,10 @@ def find_jumps(m, last_frame=None):
                 add('過程跳變', '瞬間切換', seg[0], 0.0)
             continue
         first, second = seg[0], seg[1]
-        if step[first] >= RATIO * step[second]:
+        # 靜止後閃一格只有跳出、回復兩步，第一步不在下方的中段迴圈。
+        if second == first + 1 and back(first) and not back(first - 1) and not back(second):
+            add('過程跳變', '閃一格', first, skip[first])
+        elif step[first] >= RATIO * step[second]:
             add('過程跳變', '開頭跳上去', first, step[second])
         for k in range(1, len(seg) - 1):
             i = seg[k]
@@ -199,38 +252,57 @@ def find_jumps(m, last_frame=None):
     return found
 
 
-def load_exempt(path=None):
-    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'jump_exempt.json')
-    if not os.path.isfile(path):
-        return {}
-    with open(path, encoding='utf-8') as f:
-        return json.load(f)
-
-
-def apply_exempt(found, key, exempt, mode=None):
-    """規格說好的例外標上理由（`exempt` 欄），照樣留在清單裡。
-
-    `jump_exempt.json` 的鍵是步驟鍵（淺色深色都算）或「<步驟鍵>-<light|dark>」，
-    值是「種類或細項 → 理由」，例如 {"tabs01": {"瞬間切換": "…"}}。
-    """
-    rules = dict(exempt.get(key, {}))
-    if mode:
-        rules.update(exempt.get(f'{key}-{mode}', {}))
-    for j in found:
-        why = rules.get(j['what']) or rules.get(j['kind'])
-        if why:
-            j['exempt'] = why
-    return found
+def read_pixels(source):
+    """RGBA1 寬高之後每格 0 沿用上一格，1 後接完整像素。"""
+    import numpy as np
+    version, width, height = source.readline().split()
+    if version != b'RGBA1':
+        raise ValueError('不支援的像素串流')
+    w, h = int(width), int(height)
+    if w <= 0 or h <= 0:
+        raise ValueError('畫面尺寸必須為正')
+    size = w * h * 4
+    started = False
+    while flag := source.read(1):
+        if flag == b'\0' and started:
+            yield None
+            continue
+        if flag != b'\1':
+            raise ValueError('未知的像素標記或首格沒有完整畫面')
+        data = source.read(size)
+        if len(data) != size:
+            raise ValueError('缺少完整像素')
+        started = True
+        yield np.frombuffer(data, np.uint8).reshape(h, w, 4)
 
 
 def analyze(rec_dir):
-    """一段錄影的跳變；錄影資料夾名稱是「<步驟鍵>-<light|dark>」。"""
-    import numpy as np
+    """即時量測和播放用錄影共用同一套跳變判讀。"""
     with open(os.path.join(rec_dir, 'meta.json'), encoding='utf-8') as f:
         meta = json.load(f)
-    w, h = meta['width'], meta['height']
-    frames = np.memmap(os.path.join(rec_dir, 'frames.rgba'), np.uint8, 'r').reshape(-1, h, w, 4)
-    m = metrics(frames)
+    if 'pixelMetrics' in meta:
+        m = meta['pixelMetrics']
+    else:
+        import numpy as np
+        w, h = meta['width'], meta['height']
+        frames = np.memmap(os.path.join(rec_dir, 'frames.rgba'), np.uint8, 'r').reshape(-1, h, w, 4)
+        m = metrics(frames)
+    return analyze_metrics(rec_dir, meta, m)
+
+
+def analyze_metrics(rec_dir, meta, m):
+    n = len(meta['phases'])
+    if not n or len(meta['costs']) != n or not isinstance(m, dict):
+        raise ValueError(f'缺少完整幀資料：{rec_dir}')
+    for key, limit in [('step', 255), ('skip', 255), ('area', 1), ('nudge', None)]:
+        values = m.get(key)
+        if not isinstance(values, list) or len(values) != n:
+            raise ValueError(f'缺少完整幀資料：{rec_dir} {key}')
+        for v in values:
+            valid = (type(v) is bool if limit is None else
+                     type(v) in (int, float) and 0 <= v <= limit)
+            if not valid:
+                raise ValueError(f'像素數值錯誤：{rec_dir} {key}')
     found = find_jumps(m)
     for j in found:
         j['phase'] = meta['phases'][j['frame']] if j['frame'] < len(meta['phases']) else ''
@@ -238,17 +310,17 @@ def analyze(rec_dir):
 
 
 def describe(name, j):
-    note = f"（例外：{j['exempt']}）" if 'exempt' in j else ''
     return (f"JUMP {name} {j['kind']} {j['what']} 第 {j['frame']} 格（{j['phase']}）"
-            f"一步 {j['step']}、對照 {j['ref']}、面積 {j['area'] * 100:.1f}%{note}")
+            f"一步 {j['step']}、對照 {j['ref']}、面積 {j['area'] * 100:.2f}%")
 
 
 def main():
-    exempt = load_exempt()
+    if sys.argv[1:] == ['--stream']:
+        json.dump(metrics(read_pixels(sys.stdin.buffer)), sys.stdout, allow_nan=False)
+        return
     for rec in sys.argv[1:]:
         name = os.path.basename(os.path.normpath(rec))
-        key, mode = name.rsplit('-', 1)
-        for j in apply_exempt(analyze(rec), key, exempt, mode):
+        for j in analyze(rec):
             print(describe(name, j))
 
 

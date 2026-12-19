@@ -203,6 +203,7 @@ class _ReaderTextViewState extends State<ReaderTextView>
 
   ReaderOperationToken? _demandOwner;
   int _windowCenter = 0;
+  double _scrollStep = 0;
   int _lastLayoutGeneration = 0;
   int _lastContentGeneration = 0;
   ReaderLifecycle? _builtLifecycle;
@@ -343,6 +344,52 @@ class _ReaderTextViewState extends State<ReaderTextView>
     super.didChangeDependencies();
     _veil.reduceMotion = MediaQuery.disableAnimationsOf(context);
     _veil.skeletonReveal = SkeletonReveal.of(context);
+    _setPixelRatio(MediaQuery.devicePixelRatioOf(context));
+  }
+
+  /// 和整頁對齊實體像素（ReaderPixelAlignment）用同一個倍率。倍率換了
+  /// （系統顯示大小），各段照新的像素格重算位置；捲動位置跟著錨線上那一段
+  /// 一起移，畫面上的字和之後量到的閱讀位置都不跳。
+  void _setPixelRatio(double ratio) {
+    if (_documentIndex.pixelRatio == ratio) return;
+    final controller = _scrollController;
+    final position = controller != null && controller.hasClients
+        ? controller.position
+        : null;
+    final anchorLine = AnchorManager.anchorOffsetInViewport(
+      _viewportSize.height,
+    );
+    final key = position == null
+        ? null
+        : _documentIndex.blockAtOffset(position.pixels + anchorLine);
+    // 書首、書尾以邊界定位。若跟著段落移動，超出邊界的位移會被截斷，
+    // 切回原倍率時就無法抵消。
+    final atStart =
+        position != null &&
+        position.hasContentDimensions &&
+        position.pixels == position.minScrollExtent &&
+        _pipeline.edgeFinal(forward: false);
+    final atEnd =
+        position != null &&
+        position.hasContentDimensions &&
+        position.pixels == position.maxScrollExtent &&
+        _pipeline.edgeFinal(forward: true);
+    double? reference() {
+      if (atStart) return _minOffset;
+      if (atEnd) return _maxOffset;
+      return key == null ? null : _documentIndex.topOf(key);
+    }
+
+    final before = reference();
+    _documentIndex.pixelRatio = ratio;
+    final after = reference();
+    if (position == null || before == null || after == null) return;
+    final delta = after - before;
+    if (delta == 0) return;
+    // 還在建構這一幀：只改數字不發通知，座標變了 sliver 本來就會重新排版。
+    position.correctBy(delta);
+    final hold = _veilHoldOffset;
+    if (hold != null) _veilHoldOffset = hold + delta;
   }
 
   @override
@@ -498,6 +545,7 @@ class _ReaderTextViewState extends State<ReaderTextView>
     if (_finger == finger) return;
     final before = _pumpState;
     _finger = finger;
+    if (finger == _FingerScroll.none) _scrollStep = 0;
     if (_pumpState != before) _syncPumpState();
   }
 
@@ -715,6 +763,10 @@ class _ReaderTextViewState extends State<ReaderTextView>
     }
   }
 
+  double get _minOffset => math.min(0.0, -_documentIndex.beforeExtent);
+  double get _maxOffset =>
+      math.max(0.0, _documentIndex.afterExtent - _viewportSize.height);
+
   /// 還原到 [anchor] 時捲動最後停住的位置：錨點那一行對到錨線的位置，在
   /// 正文不會再變多的一側（[LayoutPipeline.edgeFinal]）夾進可捲的
   /// 範圍，和 viewport 自己夾的一樣（有中心 sliver：最小
@@ -726,13 +778,10 @@ class _ReaderTextViewState extends State<ReaderTextView>
     if (offset == null) return null;
     var result = offset;
     if (_pipeline.edgeFinal(forward: true)) {
-      result = math.min(
-        result,
-        math.max(0.0, _documentIndex.afterExtent - _viewportSize.height),
-      );
+      result = math.min(result, _maxOffset);
     }
     if (_pipeline.edgeFinal(forward: false)) {
-      result = math.max(result, math.min(0.0, -_documentIndex.beforeExtent));
+      result = math.max(result, _minOffset);
     }
     return result;
   }
@@ -823,9 +872,20 @@ class _ReaderTextViewState extends State<ReaderTextView>
     if (widget.runtime.pendingLocation != null) return;
     final offset = _effectiveScrollOffset();
     if (offset == null || _viewportSize.height <= 0) return;
-    final top = offset - _admission.backwardGuaranteedWindow;
-    final bottom = offset + _viewportSize.height + _admission.guaranteedWindow;
-    _pipeline.reconcile(top: top, bottom: bottom, windowCenter: _windowCenter);
+    _pipeline.reconcile(
+      offset: offset,
+      viewportHeight: _viewportSize.height,
+      windowCenter: _windowCenter,
+      scrollStep: _scrollStep,
+    );
+  }
+
+  /// 輸入到達就把需求交給本幀的排版，進度仍在畫好後才取。
+  /// 觸到邊緣也保留手指要求的方向和速度，只用來排序，不補捲。
+  void _requestForMotion(double delta) {
+    if (delta == 0 || !delta.isFinite) return;
+    _scrollStep = delta;
+    _reconcileVisibleWindow();
   }
 
   bool _handleScrollNotification(ScrollNotification notification) {
@@ -851,6 +911,10 @@ class _ReaderTextViewState extends State<ReaderTextView>
       } else if (!byFinger && _finger == _FingerScroll.dragging) {
         _setFinger(_FingerScroll.flinging);
       }
+      if (_finger != _FingerScroll.none) {
+        final drag = notification.dragDetails?.primaryDelta;
+        _requestForMotion(drag == null ? notification.scrollDelta ?? 0 : -drag);
+      }
       _scheduleMotionCapture();
     } else if (notification is OverscrollNotification &&
         notification.dragDetails != null) {
@@ -859,6 +923,9 @@ class _ReaderTextViewState extends State<ReaderTextView>
       if (_finger == _FingerScroll.none) {
         _setFinger(_FingerScroll.pullingAtEdge);
       }
+      _requestForMotion(
+        -(notification.dragDetails?.primaryDelta ?? -notification.overscroll),
+      );
     } else if (notification is ScrollEndNotification) {
       final wasUser = _finger != _FingerScroll.none;
       _setFinger(_FingerScroll.none);

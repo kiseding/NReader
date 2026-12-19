@@ -3,7 +3,7 @@
 // 收起目錄、從
 // 選單開外觀與排版、朗讀、替換規則面板，步進字號、行高與語速，拖章節
 // 進度條、慢慢拖過章界、點擊翻頁與自動翻頁。量的範圍從點下去（或手勢的
-// 第一步）開始，到動畫播完、正文排好，再多看一秒。用法見 `test/support/frame_budget.dart`；帶 `frame_budget`
+// 第一步）開始，到動畫播完、正文排好，再多看 60 幀。用法見 `test/support/frame_budget.dart`；帶 `frame_budget`
 // 標籤，平常的全套測試跳過。
 @Tags(['frame_budget'])
 library;
@@ -18,18 +18,15 @@ import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/storage/reader_chapter_content_store.dart';
 import 'package:night_reader/features/reader/features/menu/reader_tap_action.dart';
-import 'package:night_reader/features/reader/text_view/reader_text_view.dart';
-import 'package:night_reader/features/reader/text_view/overlay/loading_veil.dart';
-import 'package:night_reader/features/reader/text_view/view/reader_scroll_controller.dart';
 import 'package:night_reader/features/reader/screen/reader_chapters_drawer.dart';
-import 'package:night_reader/features/reader/session/reader_runtime.dart';
 import 'package:night_reader/shared/navigation/app_page_transition.dart';
 import 'package:night_reader/shared/widgets/book/chapter_scrollbar.dart';
-import 'package:night_reader/shared/widgets/glass/glass.dart';
 
 import '../support/app_harness.dart';
+import '../support/frame_drag.dart';
 import '../support/frame_budget.dart';
 import '../support/navigation_budget.dart';
+import '../support/reader_menu.dart';
 import '../support/screenshot.dart';
 
 /// 幾千章的網路小說。
@@ -66,33 +63,8 @@ Future<void> _seedLongBook() async {
   }
 }
 
-bool _veilCovering() => find
-    .byType(LoadingVeil)
-    .evaluate()
-    .any((e) => (e.widget as LoadingVeil).controller.isVisible);
-
-/// 畫面上每一塊滑進滑出的玻璃（上下選單、亮度條）都停在 [shown]。
-bool _glassAt(double shown) {
-  final slides = find.byType(GlassSlide).evaluate();
-  return slides.isNotEmpty &&
-      slides.every((e) => (e.widget as GlassSlide).shown == shown);
-}
-
-bool _menuShown() => _glassAt(1);
-bool _menuHidden() => _glassAt(0);
-
-ReaderRuntime _runtime(WidgetTester tester) =>
-    tester.widget<ReaderTextView>(find.byType(ReaderTextView)).runtime;
-
-ReaderScrollPosition _textPosition(WidgetTester tester) {
-  final view = tester.widget<CustomScrollView>(
-    find.descendant(
-      of: find.byType(ReaderTextView),
-      matching: find.byType(CustomScrollView),
-    ),
-  );
-  return view.controller!.position as ReaderScrollPosition;
-}
+bool _menuShown() => readerMenuAt(1);
+bool _menuHidden() => readerMenuAt(0);
 
 Finder get _drawerList => find.descendant(
   of: find.byType(ReaderChaptersDrawer),
@@ -114,36 +86,6 @@ bool _sheetSettled() {
   final sheets = find.byType(BottomSheet).evaluate();
   if (sheets.isEmpty) return false;
   return pageRouteOf(sheets.first)?.animation?.isCompleted ?? false;
-}
-
-/// 一個手勢：第 0 幀按下，接著每幀移一步，走完放開；放開後的那一幀起
-/// [released] 為 true。
-class _FrameGesture {
-  _FrameGesture(
-    this.tester,
-    this.at, {
-    required this.step,
-    required this.steps,
-  });
-
-  final WidgetTester tester;
-  final Offset at;
-  final Offset step;
-  final int steps;
-  TestGesture? _gesture;
-  bool released = false;
-
-  Future<void> onFrame(int frame) async {
-    final timeStamp = Duration(milliseconds: 16 * frame);
-    if (frame == 0) {
-      _gesture = await tester.startGesture(at);
-    } else if (frame <= steps) {
-      await _gesture!.moveBy(step, timeStamp: timeStamp);
-    } else if (!released) {
-      await _gesture!.up(timeStamp: timeStamp);
-      released = true;
-    }
-  }
 }
 
 void main() {
@@ -176,7 +118,7 @@ void main() {
     await rest(tester);
 
     const centre = Offset(196, 420);
-    final runtime = _runtime(tester);
+    final runtime = readerRuntimeOf(tester);
 
     for (final round in ['第一輪', '第二輪']) {
       // 選單滑入、滑出。
@@ -211,7 +153,7 @@ void main() {
 
       final list = tester.widget<ListView>(_drawerList);
       final listCentre = tester.getCenter(_drawerList);
-      final fling = _FrameGesture(
+      final fling = FrameDrag(
         tester,
         listCentre,
         step: const Offset(0, -60),
@@ -222,9 +164,8 @@ void main() {
         '$round 目錄內甩動',
         action: () async {},
         settled: () =>
-            fling.released &&
-            !list.controller!.position.isScrollingNotifier.value,
-        note: () => fling.released ? '慣性' : '拖動',
+            fling.done && !list.controller!.position.isScrollingNotifier.value,
+        note: () => fling.done ? '慣性' : '拖動',
         onFrame: fling.onFrame,
       );
 
@@ -236,7 +177,7 @@ void main() {
         ),
       );
       expect(thumb, findsOneWidget, reason: '$round 快速捲軸沒出現');
-      final drag = _FrameGesture(
+      final drag = FrameDrag(
         tester,
         tester.getCenter(thumb),
         step: const Offset(0, 6),
@@ -246,7 +187,7 @@ void main() {
         tester,
         '$round 拖目錄快速捲軸',
         action: () async {},
-        settled: () => drag.released,
+        settled: () => drag.done,
         note: () => '拖動',
         onFrame: drag.onFrame,
       );
@@ -264,9 +205,8 @@ void main() {
         settled: () =>
             _drawerGone() &&
             runtime.stateMachine.currentOperation == null &&
-            !_veilCovering(),
-        note: () =>
-            [if (!_drawerGone()) '目錄收起', if (_veilCovering()) '紙'].join('、'),
+            visibleVeil() == null,
+        note: () => _drawerGone() ? '跳章' : '目錄收起',
       );
       await rest(tester);
       expect(runtime.state.visibleLocation.chapterIndex, _jumpTarget);
@@ -299,45 +239,25 @@ void main() {
       );
       await rest(tester);
 
-      var relayoutSeen = false;
-      await measureNavigation(
-        tester,
-        '$round 面板裡字號 +0.5→正文重排、紙掀開',
-        action: () => tester.tap(find.bySemanticsLabel('增加字號')),
-        settled: () {
-          final busy = runtime.stateMachine.currentOperation != null;
-          relayoutSeen |= busy;
-          return relayoutSeen && !busy && !_veilCovering();
-        },
-        note: () => _veilCovering() ? '紙' : '等提交',
-      );
-      await rest(tester);
-      relayoutSeen = false;
-      await measureNavigation(
-        tester,
-        '$round 面板裡字號 −0.5→正文重排、紙掀開',
-        action: () => tester.tap(find.bySemanticsLabel('減少字號')),
-        settled: () {
-          final busy = runtime.stateMachine.currentOperation != null;
-          relayoutSeen |= busy;
-          return relayoutSeen && !busy && !_veilCovering();
-        },
-        note: () => _veilCovering() ? '紙' : '等提交',
-      );
-      await rest(tester);
-      relayoutSeen = false;
-      await measureNavigation(
-        tester,
-        '$round 面板裡行高 +0.1→正文重排、紙掀開',
-        action: () => tester.tap(find.bySemanticsLabel('增加行高')),
-        settled: () {
-          final busy = runtime.stateMachine.currentOperation != null;
-          relayoutSeen |= busy;
-          return relayoutSeen && !busy && !_veilCovering();
-        },
-        note: () => _veilCovering() ? '紙' : '等提交',
-      );
-      await rest(tester);
+      for (final (label, action) in [
+        ('字號 +0.5', '增加字號'),
+        ('字號 −0.5', '減少字號'),
+        ('行高 +0.1', '增加行高'),
+      ]) {
+        var relayoutSeen = false;
+        await measureNavigation(
+          tester,
+          '$round 面板裡$label→正文重排、紙掀開',
+          action: () => tester.tap(find.bySemanticsLabel(action)),
+          settled: () {
+            final busy = runtime.stateMachine.currentOperation != null;
+            relayoutSeen |= busy;
+            return relayoutSeen && !busy && visibleVeil() == null;
+          },
+          note: () => relayoutSeen ? '重排' : '等提交',
+        );
+        await rest(tester);
+      }
       await measureNavigation(
         tester,
         '$round 關面板→選單滑回',
@@ -385,7 +305,7 @@ void main() {
       final slider = find.byType(Slider);
       final beforeScrub = runtime.state.visibleLocation;
       final sliderBox = tester.getRect(slider);
-      final scrub = _FrameGesture(
+      final scrub = FrameDrag(
         tester,
         Offset(sliderBox.left + 24, sliderBox.center.dy),
         step: const Offset(10, 0),
@@ -397,14 +317,13 @@ void main() {
         '$round 拖章節進度條→放開跳到那一段',
         action: () async {},
         settled: () {
-          if (!scrub.released ||
-              runtime.stateMachine.currentOperation != null) {
+          if (!scrub.done || runtime.stateMachine.currentOperation != null) {
             scrubSettledFrames = 0;
             return false;
           }
           return ++scrubSettledFrames >= 3;
         },
-        note: () => scrub.released ? '放開後' : '拖動',
+        note: () => scrub.done ? '放開後' : '拖動',
         onFrame: scrub.onFrame,
       );
       await rest(tester);
@@ -447,7 +366,9 @@ void main() {
       expect(crossed(), isTrue, reason: '$round 要真的拖過章界');
 
       // 點右欄翻下一頁，連點兩下。
-      final position = _textPosition(tester);
+      final position = readerTextPosition(tester);
+      final distance = readerPageDistance(tester);
+      final singleStart = position.pixels;
       await measureNavigation(
         tester,
         '$round 點擊翻頁（一下）',
@@ -456,6 +377,12 @@ void main() {
         note: () => '翻頁',
       );
       await rest(tester);
+      expect(
+        position.pixels - singleStart,
+        closeTo(distance, 0.5),
+        reason: '$round 單擊應前進一頁',
+      );
+      final doubleStart = position.pixels;
       var secondTapDone = false;
       await measureNavigation(
         tester,
@@ -472,19 +399,34 @@ void main() {
       );
       await rest(tester);
 
+      expect(
+        position.pixels - doubleStart,
+        closeTo(2 * distance, 0.5),
+        reason: '$round 連點兩下應前進兩頁',
+      );
+
       // 自動翻頁：開著捲三秒。
       await tester.tapAt(centre);
       await settle(tester, const Duration(milliseconds: 800));
       await tester.tap(find.byTooltip('開始自動翻頁'));
       await settle(tester, const Duration(milliseconds: 800));
-      var frames = 0;
+      const step = Duration(milliseconds: 16);
+      const window = Duration(seconds: 3);
+      final start = readerTextPosition(tester).pixels;
+      var elapsed = Duration.zero;
       final costs = await recordFrames(
         tester,
         realAsync: true,
-        until: () => ++frames >= 180,
+        frameDuration: step,
+        until: () => (elapsed += step) >= window,
+      );
+      expect(
+        readerTextPosition(tester).pixels,
+        greaterThan(start),
+        reason: '自動翻頁沒有前進',
       );
       // ignore: avoid_print
-      print(describeFrames('$round 自動翻頁捲三秒', costs));
+      print(describeFrames('$round 自動翻頁捲三秒（${costs.length} 幀）', costs));
       await tester.tapAt(centre);
       await settle(tester, const Duration(milliseconds: 800));
       await tester.tap(find.byTooltip('結束自動翻頁'));

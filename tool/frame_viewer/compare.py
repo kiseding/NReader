@@ -26,7 +26,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from diagnose import diagnose
+from diagnose import diagnose, response_ms
+from recording import checked_rgba
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'compare.html')
 
@@ -80,7 +81,7 @@ def encode(left, right, out):
         if side:
             path, meta = side
             args += ['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f"{meta['width']}x{meta['height']}",
-                     '-r', f'{fps}', '-i', os.path.join(path, 'frames.rgba')]
+                     '-r', f'{fps}', '-i', checked_rgba(path, meta)]
             pad = count - len(meta['costs'])
             chain = f'[{len([a for a in args if a == "-i"]) - 1}:v]'
             chain += f'scale={w}:{h},' if (meta['width'], meta['height']) != (w, h) else ''
@@ -103,8 +104,9 @@ def side_data(side):
     if not side:
         return None
     meta = side[1]
-    data = {k: meta.get(k) for k in ('costs', 'moving', 'rebuilt', 'phases', 'limitMs', 'frameMs')}
+    data = {k: meta.get(k) for k in ('tapMs', 'costs', 'moving', 'rebuilt', 'phases', 'limitMs', 'frameMs')}
     # 手指按下的幀與位置（畫面寬高的比例），頁面在那幾格畫圈。
+    data['responseMs'] = response_ms(meta)
     data['taps'] = meta.get('taps', [])
     # 舊的錄影沒有診斷要的欄位（before、laidOut…），不出診斷。
     data['diagnosis'] = diagnose(meta) if 'before' in meta else None
@@ -138,9 +140,10 @@ def parse_summary(path):
 PAGE_BUDGET = 24 * 1024 * 1024
 
 
-def _number(text):
+def _repeat_mean(text):
     try:
-        return float(text)
+        values = [float(item.split('／')[-1]) for item in text.split('、')]
+        return sum(values) / len(values)
     except ValueError:
         return None
 
@@ -155,7 +158,7 @@ def priority(scene, rows):
         if column >= len(row):
             continue
         before, _, after = row[column].partition(' → ')
-        before, after = (_number(v.split('／')[-1]) for v in (before, after))
+        before, after = (_repeat_mean(v) for v in (before, after))
         if before is not None and after is not None:
             score += weight * abs(math.log((after + 1) / (before + 1)))
     return score

@@ -5,42 +5,35 @@
 
 資料夾是 NR_SURVEY_ROOT，Linux 沒指定時讀本工作目錄最近一輪。錄影在 <資料夾>\\tmp\\night-reader-frames
 （survey-manifest.jsonl 列出每一步），整理後搬到 <資料夾>\\pages\\<區>-<頁>\\，
-刪掉原始畫面 frames.rgba 之前先找跳變（`jumps.py`），寫成 jumps.json、印出
-`JUMP` 開頭的行；最後只留 meta.json、jumps.json 與頁面用的圖。
+用即時量測的數值或播放用原始畫面找跳變（`jumps.py`），寫成 jumps.json、印出
+`JUMP` 開頭的行；SURVEY_OUTPUT=checks 只寫判讀資料，不製作播放頁與圖集。
 """
 import json
 import os
+import re
 import shutil
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jumps  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'frame_viewer'))
+from diagnose import response_ms  # noqa: E402
 
 
 def survey_root():
     root = os.environ.get('NR_SURVEY_ROOT')
     if root:
         return root
-    if sys.platform == 'linux':
-        latest = Path(__file__).resolve().parents[2] / '.local' / 'last-survey'
-        if latest.is_file():
-            return latest.read_text(encoding='utf-8').strip()
-        return '/var/tmp/night-reader-survey'
-    if os.path.isdir('D:\\'):
-        return r'D:\nr-survey'
-    # macOS 的預設位置和 run_all.sh 一致。
-    if os.name == 'posix' and not os.environ.get('TMPDIR'):
-        return '/var/tmp/night-reader-survey'
-    return os.path.join(tempfile.gettempdir(), 'night-reader-survey')
+    latest = Path(__file__).resolve().parents[2] / '.local' / 'last-survey'
+    if latest.is_file():
+        return latest.read_text(encoding='utf-8').strip()
+    return '/var/tmp/night-reader-survey'
 
 
 ROOT = survey_root()
 REC = os.path.join(ROOT, 'tmp', 'night-reader-frames')
 PAGES = os.path.join(ROOT, 'pages')
-BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'frame_viewer', 'build.py')
 PER_PAGE = 4
 
 PHASES = {
@@ -72,20 +65,36 @@ NOTES = {
 
 
 def manifest():
-    steps, seen = [], set()
+    steps = {}
     path = os.path.join(REC, 'survey-manifest.jsonl')
     with open(path, encoding='utf-8') as f:
         for line in f:
-            s = json.loads(line)
-            if s['key'] in seen:
-                continue
-            seen.add(s['key'])
-            steps.append(s)
-    return steps
+            step = json.loads(line)
+            first = steps.setdefault(step['key'], step)
+            if first['label'] != step['label']:
+                first['label'] += '／' + step['label']
+    return list(steps.values())
+
+
+def selected_areas(areas, selection):
+    """只啟動指定步驟所在區域，區域內仍依原順序操作。"""
+    wanted = set()
+    for key in selection.split(','):
+        key = key.strip()
+        if not key:
+            continue
+        prefix = re.split(r'[0-9]', key, maxsplit=1)[0]
+        area = 'launch2' if key == 'launch02' else 'mine2' if prefix == 'minez' else prefix
+        if area not in areas:
+            raise ValueError(f'指定區域沒有步驟 {key}')
+        wanted.add(area)
+    if not wanted:
+        raise ValueError('未指定有效步驟')
+    return [area for area in areas if area in wanted]
 
 
 def timed_out():
-    """錄到 300 格上限就停的 (步驟鍵, 淺深)。"""
+    """錄到等待上限就停的 (步驟鍵, 淺深)。"""
     out = set()
     with open(os.path.join(REC, 'survey-manifest.jsonl'), encoding='utf-8') as f:
         for line in f:
@@ -105,7 +114,30 @@ def page_limit(page, steps):
     return 8.0
 
 
-def build_area(area, steps):
+def render_survey(config):
+    """用同一份 RGB 差值供播放頁及跳變分析。自訂亮度取樣仍由獨立播放工具處理。"""
+    import numpy as np
+    import build
+    from recording import checked_rgba
+
+    results = {}
+
+    def measure(src, meta, spots):
+        raw = np.memmap(checked_rgba(src, meta), np.uint8, 'r')
+        rows = []
+        metrics = jumps.metrics(raw.reshape(-1, meta['height'], meta['width'], 4), rows)
+        results[src] = jumps.analyze_metrics(src, meta, metrics)
+        return rows
+
+    build.render(config, measure)
+    return results
+
+
+def build_area(area, steps, viewer=True):
+    if not steps:
+        raise ValueError(f'缺少 {area} 的取樣')
+    cut = timed_out()
+    incomplete = []
     chunks = [steps[i:i + PER_PAGE] for i in range(0, len(steps), PER_PAGE)]
     for n, chunk in enumerate(chunks, 1):
         page = os.path.join(PAGES, f'{area}-{n}')
@@ -131,16 +163,21 @@ def build_area(area, steps):
         cfg = os.path.join(page, 'config.json')
         with open(cfg, 'w', encoding='utf-8', newline='\n') as f:
             json.dump(config, f, ensure_ascii=False, indent=1)
-        subprocess.run([sys.executable, BUILD, cfg], check=True)
-        exempt, cut = jumps.load_exempt(), timed_out()
+        rendered = render_survey(config) if viewer else None
         for s in chunk:
             for mode in ('light', 'dark'):
                 rec = os.path.join(page, f"{s['key']}-{mode}")
-                if not os.path.isfile(os.path.join(rec, 'frames.rgba')):
+                if ((s['key'], mode) in cut or
+                        not os.path.isfile(os.path.join(rec, 'meta.json')) or
+                        (viewer and not os.path.isfile(os.path.join(rec, 'frames.rgba')))):
+                    incomplete.append(f"{s['key']}-{mode}")
                     continue
-                # 錄到 300 格上限就停的步驟，最後一格切在動畫中間，不看跳變。
-                found = [] if (s['key'], mode) in cut else jumps.apply_exempt(
-                    jumps.analyze(rec), s['key'], exempt, mode)
+                # 錄到等待上限就停的步驟，最後一格切在動畫中間，不看跳變。
+                try:
+                    found = rendered[rec] if viewer else jumps.analyze(rec)
+                except FileNotFoundError:
+                    incomplete.append(f"{s['key']}-{mode}")
+                    continue
                 with open(os.path.join(rec, 'jumps.json'), 'w', encoding='utf-8', newline='\n') as f:
                     json.dump(found, f, ensure_ascii=False)
                 for j in found:
@@ -150,7 +187,17 @@ def build_area(area, steps):
                 raw = os.path.join(page, f"{s['key']}-{mode}", 'frames.rgba')
                 if os.path.isfile(raw):
                     os.remove(raw)
-        print(f'PAGE {area}-{n}', os.path.join(page, 'viewer', 'page.html'), flush=True)
+        if viewer:
+            print(f'PAGE {area}-{n}', os.path.join(page, 'viewer', 'page.html'), flush=True)
+    if incomplete:
+        raise ValueError(f"缺少完整畫面取樣：{', '.join(incomplete)}")
+
+
+def overview_metrics(path):
+    with open(path, encoding='utf-8') as f:
+        meta = json.load(f)
+    return {'costs': meta['costs'], 'phases': meta['phases'], 'moving': meta.get('moving'),
+            'tapMs': meta.get('tapMs'), 'responseMs': response_ms(meta)}
 
 
 def overview():
@@ -171,10 +218,7 @@ def overview():
             for mode in ('light', 'dark'):
                 meta_path = os.path.join(PAGES, page, f"{d['key']}-{mode}", 'meta.json')
                 if os.path.isfile(meta_path):
-                    with open(meta_path, encoding='utf-8') as f:
-                        meta = json.load(f)
-                    row[mode] = {'costs': meta['costs'],
-                                 'phases': meta['phases'], 'moving': meta.get('moving')}
+                    row[mode] = overview_metrics(meta_path)
                     jumps_path = os.path.join(PAGES, page, f"{d['key']}-{mode}", 'jumps.json')
                     if os.path.isfile(jumps_path):
                         with open(jumps_path, encoding='utf-8') as f:
@@ -190,21 +234,75 @@ def overview():
             for mode in ('light', 'dark'):
                 meta_path = os.path.join(REC, f"{s['key']}-{mode}", 'meta.json')
                 if os.path.isfile(meta_path):
-                    with open(meta_path, encoding='utf-8') as f:
-                        meta = json.load(f)
-                    row[mode] = {'costs': meta['costs'],
-                                 'phases': meta['phases'], 'moving': meta.get('moving')}
+                    row[mode] = overview_metrics(meta_path)
             rows.append(row)
     out =os.path.join(PAGES, 'overview.json')
     with open(out, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(rows, f, ensure_ascii=False)
     print('OVERVIEW', out, len(rows), 'steps')
+    return rows
+
+
+def step_counts(path, area, mode):
+    counts = {}
+    completed = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if line.startswith('SURVEY_DONE '):
+            completed.append(line.split()[1:])
+        if not re.match(r'SURVEY \S+/', line):
+            continue
+        match = re.fullmatch(r'SURVEY (\S+) 「.*」 (light|dark) 格數=([1-9]\d*)(?: .*)?', line)
+        if (not match or not match[1].startswith(f'{area}/') or match[2] != mode
+                or line.rstrip().endswith(' 停不下來')):
+            raise ValueError(f'{path.name} 取樣不完整：{line}')
+        key = match[1]
+        if key in counts:
+            raise ValueError(f'{area} {mode} 步驟重複：{key}')
+        counts[key] = int(match[3])
+    if completed != [list(counts)]:
+        raise ValueError(f'{area} {mode} 未完成或記錄不符：{completed} / {list(counts)}')
+    return counts
+
+
+def check_coverage(logs, areas, selection, rows=None):
+    expected = {key.strip() for key in selection.split(',') if key.strip()}
+    seen = set()
+    samples = {}
+    for area in areas:
+        modes = {}
+        for mode in ('light', 'dark'):
+            counts = step_counts(logs / f'{area}-{mode}.log', area, mode)
+            modes[mode] = list(counts)
+            samples.update({(key, mode): n for key, n in counts.items()})
+        if not modes['light'] or modes['light'] != modes['dark']:
+            raise ValueError(f'{area} 淺深色取樣不完整：{modes}')
+        keys = {item.split('/', 1)[1] for item in modes['light']}
+        if seen.intersection(keys):
+            raise ValueError(f'{area} 步驟重複')
+        seen.update(keys)
+    if not seen or (expected and expected != seen):
+        raise ValueError(f'巡檢項目不符：{sorted(expected ^ seen)}')
+    if rows is not None:
+        for row in rows:
+            area = row['page'].rsplit('-', 1)[0]
+            for mode in ('light', 'dark'):
+                key = (f"{area}/{row['key']}", mode)
+                if samples.pop(key, None) != len(row.get(mode, {}).get('costs', [])):
+                    raise ValueError(f'總覽格數不符：{key}')
+        if samples:
+            raise ValueError(f'總覽缺少取樣：{list(samples)}')
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--overview']:
+    if sys.argv[1:2] == ['--areas']:
+        print(' '.join(selected_areas(sys.argv[2:], os.environ['SURVEY_ONLY'])), end='')
+    elif sys.argv[1:2] == ['--coverage']:
+        rows = None if os.environ.get('SURVEY_OUTPUT', 'metrics') == 'metrics' else overview()
+        check_coverage(Path(ROOT) / 'logs', sys.argv[2:], os.environ.get('SURVEY_ONLY', ''), rows)
+    elif sys.argv[1:] == ['--overview']:
         overview()
     else:
         steps = manifest()
         for area in sys.argv[1:]:
-            build_area(area, [s for s in steps if s['area'] == area])
+            build_area(area, [s for s in steps if s['area'] == area],
+                       viewer=os.environ.get('SURVEY_OUTPUT', 'viewer') == 'viewer')

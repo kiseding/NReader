@@ -10,7 +10,7 @@
 | [0018](0018-animations-never-share-frames-with-heavy-work.md) | 動畫播放時不跑會佔住主執行緒的工作，寧可內容晚一點出現 |
 | [0029](0029-no-dropped-frames-in-transitions-and-reveals.md) | 轉場與骨架換場不掉幀：用時間換流暢、工作拆小分攤到更多格，與六個做法 |
 | [0036](0036-three-rules-for-smooth-animation.md) | 動畫流不流暢的三條標準：點下去要輕、預留停頓可以跑重工作、動畫中每一幀在 8.3ms 內（目標 120Hz）；卡不卡看手機與限速的模擬器，電腦只比工作量變多沒有；agent 找到的自己修完並證明 |
-| [0037](0037-smoothness-strategy-per-scene.md) | 每種場景用定好的流暢策略（靜止時準備、只播不做事、等靜止再放、每幀限量、只平移裁切）；掉幀是畫面在變時超過上限 |
+| [0037](0037-smoothness-strategy-per-scene.md) | 每種場景用定好的流暢策略（靜止時準備、只播不做事、等靜止再放、每幀限量、只平移裁切）；裝置顯示時機與桌機工作量分開判讀 |
 | [0095](0095-animation-rhythm-chosen-by-user-in-one-table.md) | 動畫節奏由使用者挑定，時長、動畫曲線與預留停頓集中在 `AppMotion` 一張表；程式捲動統一 0.4 秒、跳出的選單不帶彈性、收起統一 0.2 秒 |
 | [0096](0096-find-hitches-in-smooth-motion.md) | 找卡頓是找流暢動畫中突然卡一下的地方：在限速的模擬器上看相鄰兩幀的間隔，只算主執行緒造成、重錄還在的，8.3ms 以上都列、2 拍以上算明顯；agent 出報告後修完，證明有用且行為不變 |
 | [0097](0097-reader-opening-plan-yi.md) | 閱讀器開書與跳章照使用者在開書比較台選的乙：點下去就讀正文，紙上只有頁首頁尾的骨架（記得那一頁才畫正文骨架），骨架不長、不呼吸，排版用滿一幀，正文畫好隔一幀就掀；設定集中在 `AppMotion.readerOpening` |
@@ -28,7 +28,7 @@
 | [0031](0031-launch-reveal-crossfades-two-still-pictures.md) | 開 App 書架換場是兩張定格畫面的交叉淡換：用時間與記憶體換流暢與穩定（準備書架的時機已由 0035 改到呼吸前） |
 | [0035](0035-launch-prepares-shelf-before-breathing.md) | 開 App 在骨架長完、呼吸之前就建好書架並拍好兩張定格畫面；定格畫面用一般的畫法拍 |
 | [0024](0024-skeleton-drawn-from-last-screen.md) | 骨架照上次的畫面畫，骨架換場由左而右 |
-| [0041](0041-skeleton-breath-shared-gradient.md) | 骨架呼吸的漸層每個骨架每幀一道，形狀照舊各自畫；否決整個骨架蓋遮罩與開 App 整段定格畫面 |
+| [0041](0041-skeleton-breath-shared-gradient.md) | 骨架呼吸按顏色共用漸層，保留各形狀的畫法與位置 |
 | [0016](0016-reader-skeleton-from-the-real-page.md) | 閱讀器的正文骨架照一頁真正的行畫 |
 | [0061](0061-comic-preload-follows-the-text-reader.md) | 漫畫預載照文字閱讀器：前後各 2 話的圖片清單、畫面上下各 3000 點的圖先解碼，範圍外放掉；解碼好的圖自己管、不用 Flutter 圖片快取；CBZ 記住每張的位置直接讀 |
 
@@ -52,7 +52,7 @@
 |---|---|
 | [0007](0007-latin-runs-snap-to-half-cells.md) | 英數字段補到半格，emoji 佔一格 |
 | [0019](0019-justify-by-spreading-residual-into-letter-spacing.md) | 左右對齊把湊不滿一格的空隙攤進字距 |
-| [0026](0026-kinsoku-spreads-into-the-pulled-line.md) | 換行做避頭尾，被拉字的那一行把空隙攤進字距（取代 0005） |
+| [0026](0026-kinsoku-spreads-into-the-pulled-line.md) | 換行做避頭尾，被拉字的那一行把空隙攤進字距 |
 | [0073](0073-repair-source-paragraph-breaks.md) | 正文排版前修復有明確線索的錯誤換行，保留真正的段落邊界 |
 | [0078](0078-per-book-re-segment.md) | 每本書可以打開「重新分段」（預設關），照 Legado 重排正文：長段用固定亂數拆、英文空格留著、插圖是邊界 |
 | [0084](0084-replace-rules-match-the-displayed-script.md) | 正文先轉繁簡再套替換規則（同 Legado），規則照字面與轉成顯示的寫法各比一次、替換成的字照字面放；選字「隱藏」「替換」照畫面上的字建規則 |
@@ -70,7 +70,7 @@
 
 | ADR | 一句話 |
 |---|---|
-| [0032](0032-epub-read-as-text-converted-on-import.md) | EPUB 匯入時轉成純文字，之後照 TXT 讀；目錄太粗時照 TXT 的章名規則再切（插圖已由 0050 改成留下） |
+| [0032](0032-epub-read-as-text-converted-on-import.md) | EPUB 匯入時轉成文字，保留插圖和原始章節位置 |
 | [0050](0050-text-illustrations.md) | 網路書與 EPUB 的插圖存的時候一律留下，「顯示插圖」開了才夾在文字中間顯示，預設關；圖不算字 |
 | [0028](0028-source-work-in-a-source-isolate.md) | 書源工作在常駐的書源 isolate 執行；Cookie 與限流留在主 isolate（條數已由 0034 改成四條） |
 | [0034](0034-rule-js-waits-synchronously.md) | 規則 JS 等網路時整條書源 isolate 停住、拿到的就是結果，和 Legado 一樣；書源 isolate 開四條，網路 isolate 替它們做要等的事 |
@@ -109,7 +109,7 @@
 | [0101](0101-reader-agent.md) | 找書對話共用一套工具，模型與搜尋各自設定，手機驗證章節 |
 | [0083](0083-cover-on-leave-and-unlock-to-open.md) | 離開時一列四選一（不蓋／蓋住畫面／蓋住並解鎖才能打開／蓋住，離開 5 分鐘後要解鎖；離開時用頁色蓋住、Android 另保護最近使用的 App 預覽，用手機的指紋、臉或密碼）；夜讀自己打開的系統畫面與關螢幕不算離開；開 App 先解鎖再進場；不同步、不進備份；不做禁止截圖 |
 | [0086](0086-add-to-bookshelf-links-are-untrusted.md) | 加入書架的連結是外來的：網址裡有規則 JS 或反斜線的不抓；網址選項只拿 `origin` 挑書源，其餘不送、存的網址不帶選項；註明的書源要和網址同主機或符合它的詳情頁網址規則，不然不抓 |
-| [0087](0087-deliberate-differences-from-legado.md) | 幾處刻意和 Legado 不同：每個書源等 20 秒；插圖先取懶載入網址；換源面板抓到目錄才列、照速度排、每次重搜；閱讀時目錄缺頁先給抓到的；回應時間只信搜尋；書源程式有時間與記憶體上限；網路回應有大小上限；本地 EPUB 照常套替換規則 |
+| [0087](0087-deliberate-differences-from-legado.md) | 幾處刻意和 Legado 不同：書源預設等 20 秒；插圖保留網址選項，再優先取懶載入網址；換源面板抓到目錄才列、照速度排、每次重搜；閱讀時目錄缺頁先給抓到的；回應時間只信搜尋；書源程式有時間與記憶體上限；網路回應有大小上限；本地 EPUB 照常套替換規則 |
 | [0088](0088-source-files-stay-in-their-own-folder.md) | 書源程式的檔案函式只碰得到暫存資料夾裡的 `source_files`（Legado 放行到上一層，夜讀那裡是設定與資料庫）；`downloadFile` 的 type 不准帶路徑；書源叫出的網頁只開 http、https，Android 關掉讀手機檔案 |
 | [0089](0089-sources-keep-to-their-own-data-and-off-the-home-network.md) | 規則 JS 的 `cache.*` 碰不到書源的登入資料、書源變數與 jsLib（書源自己存的 `v_token` 照 Legado），`java.put` 各書源分開，備份格式不變、不加密；書源網址在本機或區域網路的才連得到區域網路，其他書源每個出口在連線那一層查過位址才連，被擋的寫原因、不重試 |
 | [0091](0091-ai-suggests-replace-rules-from-a-selection.md) | 小說選字後用自己的 AI 服務找替換規則，從已存章節找相似例子並試套，預覽刪除內容並勾選後才存；網路小說限書源，本地小說限書名 |
@@ -122,12 +122,5 @@
 |---|---|
 | [0049](0049-development-and-release-flow.md) | 開發與發布流程：分支、收尾與合併、審查、CI、測試版與正式版、版號 |
 | [0001](0001-maintain-third-party-plugin-forks.md) | 自行維護 flutter_tts、flutter_js、file_picker、xpath_selector 四個 fork |
-| [0002](0002-build-and-release-only-in-github-actions.md) | 建置與發布只在 GitHub Actions，tag 只由 CI 建立 |
+| [0002](0002-build-and-release-only-in-github-actions.md) | 對外版本的建置與發布只在 GitHub Actions，tag 只由 CI 建立 |
 | [0003](0003-android-arm64-only.md) | Android 只發布 arm64-v8a，iOS 只附未簽章 IPA |
-
-## 已取代
-
-| ADR | 取代它的 |
-|---|---|
-| [0005](0005-no-kinsoku-line-breaking.md) 正文換行不做避頭尾 | 0026 |
-| [0013](0013-no-source-login-or-interactive-verification.md) 書源不支援登入與互動驗證 | 0038（背景工作不等人照本文） |

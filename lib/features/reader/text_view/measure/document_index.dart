@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show ChangeNotifier, Listenable;
 
 import 'package:night_reader/features/reader/text_view/core/text_view_types.dart';
@@ -23,7 +25,58 @@ final class ChapterOffsetRange {
   double get extent => bottom - top;
 }
 
+/// 中心以上用負數，以下從零起算。兩端接上新章不改變既有位置。
+final class DocumentWindow {
+  DocumentWindow._(this._index, this._start, this._end)
+    : _generation = _index.resetGeneration;
+
+  final DocumentIndex _index;
+  final int _generation;
+  final int _start;
+  final int _end;
+
+  bool get isCurrent => _generation == _index.resetGeneration;
+  bool get isNotEmpty => _start < _end;
+  BlockKey get first => _key(_start);
+  BlockKey get last => _key(_end - 1);
+
+  BlockKey _key(int i) =>
+      i < 0 ? _index._beforeCenter[-i - 1] : _index._centerAndAfter[i];
+
+  bool contains(BlockKey key) =>
+      isNotEmpty &&
+      key >= first &&
+      key <= last &&
+      _index._metrics.containsKey(key);
+
+  bool covers(DocumentWindow other) =>
+      isCurrent && _start <= other._start && _end >= other._end;
+
+  /// 只走訪與上一個範圍沒有重疊的兩端，兩範圍不相交時只讀自己的區塊。
+  Iterable<BlockKey> outside(DocumentWindow? other) sync* {
+    assert(isCurrent);
+    assert(
+      other == null || (other.isCurrent && identical(_index, other._index)),
+    );
+    var i = _start;
+    if (other != null) {
+      while (i < _end && i < other._start) {
+        yield _key(i++);
+      }
+      if (i < other._end) i = other._end;
+    }
+    while (i < _end) {
+      yield _key(i++);
+    }
+  }
+}
+
 /// 增量式雙 Fenwick 文檔索引。
+///
+/// 設了 [pixelRatio] 後，每個 block 在文件裡佔的高度（[extentOf]）補到整數
+/// 個實體像素，量到的 [metricsFor] 不變。任兩個 block 的上緣因此差整數個
+/// 實體像素：繪製只依捲動位置取整，不管文件從哪一段起算、捲到哪一章，
+/// 同一行字都落在同一組像素格上。繪製、命中、選字與進度都從這裡讀位置。
 ///
 /// I2 保證 admission 恆為「由 center 向兩側的連續邊緣」，因此 admit 是
 /// 兩側 list/Fenwick 的 append——熱路徑上沒有排序、沒有全量重建。
@@ -32,6 +85,7 @@ final class DocumentIndex {
   DocumentIndex({required this._centerKey});
 
   BlockKey _centerKey;
+  double? _pixelRatio;
   final Map<BlockKey, BlockMetrics> _metrics = <BlockKey, BlockMetrics>{};
   final _DocumentRevision _revision = _DocumentRevision();
   int _resetGeneration = 0;
@@ -58,6 +112,28 @@ final class DocumentIndex {
   final _FenwickTree _afterTree = _FenwickTree();
 
   BlockKey get centerKey => _centerKey;
+
+  /// 畫這份文件的螢幕像素倍率；沒設時高度照量到的值。換倍率時已放行的
+  /// block 照新的像素格重算位置。
+  double? get pixelRatio => _pixelRatio;
+  set pixelRatio(double? value) {
+    if (value == _pixelRatio) return;
+    _pixelRatio = value;
+    if (_metrics.isEmpty) return;
+    _rebuildAll();
+    _revision.bump();
+  }
+
+  // 量到的高度本來就是整數像素時，浮點誤差不多補一格。
+  static const double _gridTolerance = 1 / 1024;
+
+  double _extent(BlockMetrics metrics) {
+    final ratio = _pixelRatio;
+    if (ratio == null) return metrics.height;
+    final physical = (metrics.height * ratio - _gridTolerance).ceilToDouble();
+    return math.max(1.0, physical) / ratio;
+  }
+
   int get admittedCount => _metrics.length;
   double get beforeExtent => _beforeTree.total;
   double get afterExtent => _afterTree.total;
@@ -110,7 +186,7 @@ final class DocumentIndex {
       }
       _beforePositions[key] = _beforeCenter.length;
       _beforeCenter.add(key);
-      _beforeTree.append(metrics.height);
+      _beforeTree.append(_extent(metrics));
     } else {
       final inOrder = _centerAndAfter.isEmpty || key > _centerAndAfter.last;
       assert(inOrder, 'I2: forward admit $key is not at the contiguous edge.');
@@ -121,7 +197,7 @@ final class DocumentIndex {
       }
       _afterPositions[key] = _centerAndAfter.length;
       _centerAndAfter.add(key);
-      _afterTree.append(metrics.height);
+      _afterTree.append(_extent(metrics));
     }
     _revision.bump();
   }
@@ -132,10 +208,8 @@ final class DocumentIndex {
     _revision.bump();
   }
 
-  /// 章節 evicted／invalidated 後移除該章目前已放行的 key/height（如有）。
-  /// `maxBlockChars` 由效能校準即時推導，同一章重新載入時 segmentation
-  /// 可能改變；殘留的舊 BlockKey→height 若不清掉，新 segmentation 缺席的
-  /// 高 blockIndex 永遠不會被重新 admit／覆寫，會一直錯誤貢獻文檔幾何。
+  /// 正文失效時移除整章座標。新內容可能更短，舊章末尾多出的段落
+  /// 不能繼續佔用高度。只釋放原文時保留座標，回捲沿用原有切點。
   /// 回傳是否真的移除了任何 key，供呼叫端決定要不要強制 sliver 重建
   /// （index→key 映射位移，需要比單純幾何替換更重的
   /// [resetGeneration] 訊號）。
@@ -154,6 +228,12 @@ final class DocumentIndex {
   }
 
   BlockMetrics? metricsFor(BlockKey key) => _metrics[key];
+
+  /// 已放行 block 在文件裡佔的高度（[topOf] 到 [bottomOf]）；沒放行時 null。
+  double? extentOf(BlockKey key) {
+    final metrics = _metrics[key];
+    return metrics == null ? null : _extent(metrics);
+  }
 
   BlockKey? keyForSliverIndex({
     required bool beforeCenter,
@@ -212,9 +292,9 @@ final class DocumentIndex {
 
   double? bottomOf(BlockKey key) {
     final top = topOf(key);
-    final metrics = _metrics[key];
-    if (top == null || metrics == null) return null;
-    return top + metrics.height;
+    final extent = extentOf(key);
+    if (top == null || extent == null) return null;
+    return top + extent;
   }
 
   DocumentOffsetHit? hitTest(double offset) {
@@ -242,53 +322,26 @@ final class DocumentIndex {
     return _beforeCenter[index];
   }
 
-  /// 與 [top, bottom) 相交的已放行 block，由上而下。
-  /// Fenwick 定位起點 O(log n)，之後只走訪範圍內的 k 個 block。
-  List<BlockKey> keysInRange(double top, double bottom) {
-    final result = <BlockKey>[];
-    if (bottom <= top) return result;
-    // before 側：block i 佔據 [-prefix(i), -prefix(i-1))。
-    if (top < 0 && _beforeCenter.isNotEmpty) {
-      final startDistance = -bottom;
-      final int startIndex;
-      if (startDistance < 0) {
-        startIndex = 0;
-      } else {
-        startIndex =
-            _beforeTree.firstPrefixGreaterThan(startDistance) ??
-            _beforeCenter.length;
-      }
-      // blockBottom 追蹤第 i 個 block 的 bottom（= -prefix(i-1)），
-      // 超出上緣（bottom <= top 查詢值）即停。
-      var blockBottom = -_beforeTree.prefixSum(startIndex - 1);
-      final collected = <BlockKey>[];
-      for (var i = startIndex; i < _beforeCenter.length; i += 1) {
-        if (blockBottom <= top) break;
-        final key = _beforeCenter[i];
-        collected.add(key);
-        blockBottom -= _metrics[key]!.height;
-      }
-      // before 側索引由近而遠（文檔序由下而上），反轉成由上而下。
-      result.addAll(collected.reversed);
+  /// [top, bottom) 只定位兩端。上界正好在分界時，略過在上界結束的區塊。
+  DocumentWindow window(double top, double bottom) {
+    if (bottom <= top) return DocumentWindow._(this, 0, 0);
+    int startOf(_FenwickTree tree, double distance) =>
+        tree.firstPrefixGreaterThan(distance) ?? tree.length;
+    int endOf(_FenwickTree tree, double distance) {
+      final i = tree.firstPrefixGreaterOrEqual(distance);
+      // 逐塊累加的總高和分段加總會有浮點誤差，末端可能剛好落在樹外。
+      return i == null || i >= tree.length ? tree.length : i + 1;
     }
-    // after 側：block j 佔據 [prefix(j-1), prefix(j))。
-    if (bottom > 0 && _centerAndAfter.isNotEmpty) {
-      final lo = top < 0 ? 0.0 : top;
-      final startIndex = _afterTree.firstPrefixGreaterThan(lo);
-      if (startIndex != null) {
-        var blockTop = startIndex == 0
-            ? 0.0
-            : _afterTree.prefixSum(startIndex - 1);
-        for (var j = startIndex; j < _centerAndAfter.length; j += 1) {
-          if (blockTop >= bottom) break;
-          final key = _centerAndAfter[j];
-          result.add(key);
-          blockTop += _metrics[key]!.height;
-        }
-      }
-    }
-    return result;
+
+    return DocumentWindow._(
+      this,
+      top < 0 ? -endOf(_beforeTree, -top) : startOf(_afterTree, top),
+      bottom <= 0 ? -startOf(_beforeTree, -bottom) : endOf(_afterTree, bottom),
+    );
   }
+
+  List<BlockKey> keysInRange(double top, double bottom) =>
+      window(top, bottom).outside(null).toList(growable: false);
 
   double chapterExtent(int chapterIndex) {
     return chapterRange(chapterIndex)?.extent ?? 0.0;
@@ -389,10 +442,10 @@ final class DocumentIndex {
       _afterPositions[after[i]] = i;
     }
     _beforeTree.rebuild(
-      before.map((key) => _metrics[key]!.height).toList(growable: false),
+      before.map((key) => _extent(_metrics[key]!)).toList(growable: false),
     );
     _afterTree.rebuild(
-      after.map((key) => _metrics[key]!.height).toList(growable: false),
+      after.map((key) => _extent(_metrics[key]!)).toList(growable: false),
     );
   }
 }

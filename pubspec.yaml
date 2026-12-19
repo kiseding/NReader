@@ -1,7 +1,7 @@
 name: night_reader
 description: "Nreader, a Flutter novel and comic reader app"
 publish_to: 'none'
-version: 0.4.4
+version: 0.4.5
 homepage: https://github.com/bennytsai1234/night-reader
 repository: https://github.com/bennytsai1234/night-reader
 issue_tracker: https://github.com/bennytsai1234/night-reader/issues
@@ -136,6 +136,7 @@ dependency_overrides:
     path: third_party/xpath_selector
 
 dev_dependencies:
+  analyzer: ^14.5.0
   flutter_test:
     sdk: flutter
   # iPhone 模擬器上的最小自動檢查（integration_test/ios_smoke_test.dart，ADR 0003）。

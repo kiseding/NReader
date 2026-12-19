@@ -4,7 +4,7 @@
 //
 // 每張圖晚 [_pageLatency]（假時間）才回，代表讀檔或抓圖的時間；解碼在引擎的
 // 執行緒。骨架幀數看的是預載夠不夠早：圖在捲到之前就拿到、解好，畫面上就
-// 不會出現骨架。
+// 不會出現骨架。解碼速度受機器負載影響，幀數只供觀察。
 @Tags(['frame_budget'])
 library;
 
@@ -22,6 +22,7 @@ import 'package:night_reader/shared/widgets/skeleton/skeleton.dart';
 
 import '../features/comic_reader/comic_test_pages.dart';
 import '../support/app_harness.dart';
+import '../support/frame_drag.dart';
 import '../support/navigation_budget.dart';
 import '../support/progress_writes.dart';
 import '../support/screenshot.dart';
@@ -47,58 +48,9 @@ final _chapters = [
     ),
 ];
 
-/// 連甩 [flings] 下：每下按住、每幀往上拖 [step]、拖 [steps] 幀後放開，
-/// 隔 [pause] 幀再甩下一下。
-class _Flings {
-  _Flings(
-    this.tester,
-    this.at, {
-    required this.flings,
-    required this.step,
-    required this.steps,
-    required this.pause,
-  });
-
-  final WidgetTester tester;
-  final Offset at;
-  final int flings;
-  final Offset step;
-  final int steps;
-  final int pause;
-  TestGesture? _gesture;
-  bool done = false;
-
-  int get _period => steps + 1 + pause;
-
-  Future<void> onFrame(int frame) async {
-    if (done) return;
-    final round = frame ~/ _period;
-    final within = frame % _period;
-    final timeStamp = Duration(milliseconds: 16 * frame);
-    if (round >= flings) {
-      done = true;
-      return;
-    }
-    if (within == 0) {
-      _gesture = await tester.startGesture(at);
-    } else if (within <= steps) {
-      await _gesture!.moveBy(step, timeStamp: timeStamp);
-    } else if (within == steps + 1) {
-      await _gesture!.up(timeStamp: timeStamp);
-    }
-  }
-}
-
-bool _scrolling() => find
-    .byType(Scrollable)
-    .evaluate()
-    .map((e) => (e as StatefulElement).state as ScrollableState)
-    .any((s) => s.position.isScrollingNotifier.value);
-
-/// 條漫上露在畫面裡的骨架有幾塊（圖還沒到，或剛到、正在淡入）。
-int _visibleSkeletons(WidgetTester tester, Rect screen) {
+/// 條漫上是否露出骨架（圖還沒到，或剛到、正在淡入）。
+bool _hasVisibleSkeleton(Rect screen) {
   final strip = find.byType(ComicStripView);
-  var count = 0;
   for (final element
       in find
           .descendant(of: strip, matching: find.byType(SkeletonBox))
@@ -106,9 +58,9 @@ int _visibleSkeletons(WidgetTester tester, Rect screen) {
     final box = element.renderObject as RenderBox?;
     if (box == null || !box.attached || !box.hasSize) continue;
     final rect = box.localToGlobal(Offset.zero) & box.size;
-    if (rect.overlaps(screen)) count += 1;
+    if (rect.overlaps(screen)) return true;
   }
-  return count;
+  return false;
 }
 
 void main() {
@@ -164,14 +116,22 @@ void main() {
     final screen = Offset.zero & size;
     final centre = size.center(Offset.zero);
     // 每下拖 10 幀、每幀 160 點（約每秒一萬點）放手，隔 30 幀再甩。
-    final flings = _Flings(
+    final flings = FrameDrag(
       tester,
       centre,
-      flings: 6,
+      rounds: 6,
       step: const Offset(0, -160),
       steps: 10,
       pause: 30,
     );
+    final scroll = tester
+        .widget<CustomScrollView>(
+          find.descendant(
+            of: find.byType(ComicStripView),
+            matching: find.byType(CustomScrollView),
+          ),
+        )
+        .controller!;
     var skeletonFrames = 0;
     var frames = 0;
     final writes = ProgressWrites();
@@ -179,14 +139,17 @@ void main() {
       tester,
       '連續高速甩動',
       action: () async {},
-      settled: () => flings.done && !_scrolling(),
+      settled: () => flings.done && !scroll.position.isScrollingNotifier.value,
       note: () => withWriteNote(flings.done ? '慣性' : '甩動', writes),
-      onFrame: (frame) async {
-        await flings.onFrame(frame);
+      onFrame: flings.onFrame,
+      afterFrame: (frame) async {
+        flings.sample(frame, scroll.offset);
         frames += 1;
-        if (_visibleSkeletons(tester, screen) > 0) skeletonFrames += 1;
+        if (_hasVisibleSkeleton(screen)) skeletonFrames += 1;
       },
     );
+    expect(frames, costs.where((cost) => cost.index >= 0).length);
+    flings.expectDistances(greaterThan(size.height));
     // ignore: avoid_print
     print('連續高速甩動：露出骨架 $skeletonFrames／$frames 幀');
     // ignore: avoid_print

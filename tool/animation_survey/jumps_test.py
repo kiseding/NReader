@@ -54,6 +54,12 @@ class FindJumpsTest(unittest.TestCase):
         s = [0.3] * 5 + [1.0, 1.1, 1.0] + [0.3] * 15
         self.assertEqual(jumps.find_jumps(series(s)), [])
 
+    def test_flash_from_rest(self):
+        m = series([8.0, 8.0])
+        m['skip'][5] = 0.0
+        self.assertEqual(kinds(jumps.find_jumps(m)), [('過程跳變', '閃一格')])
+        self.assertFalse(jumps.find_jumps(series([8.0, 8.0])))
+
     def test_one_frame_flash(self):
         m = series(ease_out())
         i = 5 + 12
@@ -101,12 +107,6 @@ class FindJumpsTest(unittest.TestCase):
             m[key] = m[key][:last + 1]
         self.assertEqual(jumps.find_jumps(m), [])
 
-    def test_exempt_keeps_finding_with_reason(self):
-        found = jumps.find_jumps(series([1.0]))
-        jumps.apply_exempt(found, 'tabs01', {'tabs01': {'瞬間切換': '規格：點了就換'}})
-        self.assertEqual(found[0]['exempt'], '規格：點了就換')
-
-
 class MetricsTest(unittest.TestCase):
     def setUp(self):
         try:
@@ -125,10 +125,48 @@ class MetricsTest(unittest.TestCase):
         self.assertGreater(m['step'][2], 0)
         self.assertEqual(m['skip'][2], 0.0)
 
+    def test_repeated_frames_preserve_flash_and_hold_duration(self):
+        import numpy as np
+        a = np.zeros((8, 8, 4), np.uint8)
+        b = a.copy()
+        b[:, :, :3] = 100
+        held = jumps.metrics([a, a, b, b, a, a])
+        self.assertEqual(held['step'], [0, 0, 100, 0, 100, 0])
+        self.assertEqual(held['skip'], [0, 100, 100, 100, 100, 0])
+        flash = jumps.metrics([a, a, b, a, a])
+        self.assertEqual(flash['skip'], [0, 100, 0, 100, 0])
+        self.assertIn(('過程跳變', '閃一格'), kinds(jumps.find_jumps(flash)))
+        self.assertNotIn(('過程跳變', '閃一格'), kinds(jumps.find_jumps(held)))
+        b.fill(0)
+        b[0, 0, 0] = 1
+        self.assertEqual(jumps.metrics([a, a, b])['skip'][1], 1 / 192)
+
     def test_appearing_block_is_not_a_nudge(self):
         import numpy as np
         f = np.zeros((2, 32, 32, 4), np.uint8)
         f[1, 8:24, 8:24, :3] = 200
+        self.assertFalse(jumps.metrics(f)['nudge'][1])
+
+    def test_clipped_edge_requires_matching_interior_motion(self):
+        import numpy as np
+        f = np.zeros((2, 32, 32, 4), np.uint8)
+        f[0, :, 0, :3] = 200
+        f[:, :, 10:18, :3] = 200
+        # 邊線突然消失或閃爍，內部沒跟著移動。
+        self.assertFalse(jumps.metrics(f)['nudge'][1])
+        self.assertIn(('過程跳變', '閃一格'),
+                      kinds(jumps.find_jumps(jumps.metrics(f[[0, 1, 0]]))))
+        f[1, :, 9, :3] = 80
+        f[1, :, 17, :3] = 120
+        for frames in (f, f[:, :, ::-1], f.transpose(0, 2, 1, 3)):
+            self.assertTrue(jumps.metrics(frames)['nudge'][1])
+        # 只有三欄變色，面積不到瞬間切換門檻，仍要抓到移動又閃回。
+        wide = np.pad(f, ((0, 0), (0, 0), (0, 361), (0, 0)))
+        for frames in (wide, wide[::-1]):
+            found = jumps.find_jumps(jumps.metrics(frames[[0, 1, 0]]))
+            self.assertEqual(kinds(found), [('過程跳變', '閃一格')])
+            self.assertEqual(found[0]['frame'], 1)
+        f[1, :, 0, :3] = 1
         self.assertFalse(jumps.metrics(f)['nudge'][1])
 
     def test_edge_shading_is_a_nudge(self):

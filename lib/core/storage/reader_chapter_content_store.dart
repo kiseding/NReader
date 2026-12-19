@@ -6,7 +6,12 @@ import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/book/reader_chapter_content.dart';
 import 'package:night_reader/core/storage/books_in_use.dart';
 
-/// 有正文可下載的章節：分卷標題與沒有網址的章節沒有正文。
+/// 書源沒有提供卷首網址時，目錄以卷名加序號作為識別。
+bool isTitleOnlyVolume(BookChapter chapter) =>
+    chapter.isVolume &&
+    (chapter.url.isEmpty || chapter.url.startsWith(chapter.title));
+
+/// 有網址的普通章節。分卷即使有卷首語，也只在閱讀時按需抓取。
 bool chapterHasContent(BookChapter chapter) =>
     !chapter.isVolume && chapter.url.isNotEmpty;
 
@@ -155,32 +160,6 @@ class ReaderChapterContentStore {
       if ((current ?? chapter).isLocked) return false;
       return save();
     });
-  }
-
-  Future<void> clearChapter({
-    required Book book,
-    required BookChapter chapter,
-  }) {
-    return contentDao.deleteContent(
-      contentKey: contentKeyFor(book: book, chapter: chapter),
-    );
-  }
-
-  Future<void> saveChapterMetadata(List<BookChapter> chapters) async {
-    if (chapters.isEmpty) return;
-    await chapterDao.insertChapters(chapters);
-  }
-
-  /// [chapters] 裡還沒有正文的章節（依章節網址比對，分卷標題不算）。
-  Future<List<BookChapter>> missingChapters({
-    required Book book,
-    required List<BookChapter> chapters,
-  }) async {
-    final stored = await contentDao.getStoredChapterUrls(
-      origin: book.origin,
-      bookUrl: book.bookUrl,
-    );
-    return chaptersMissingContent(chapters, stored);
   }
 
   Future<void> deleteStoredContentForBook({required Book book}) async {
