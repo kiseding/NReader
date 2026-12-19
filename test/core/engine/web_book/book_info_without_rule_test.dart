@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_prompt.dart';
 import 'package:night_reader/core/engine/web_book/book_info_parser.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
@@ -75,20 +74,16 @@ void main() {
   // 2026-11-12 AI 修涨姿势：原本的書源有一份每項都是 null 的詳情規則，AI
   // 一改書源就被當成空欄位拿掉，之後每次試抓都停在「目錄：」空白，AI 為此
   // 繞了 21 輪。沒改任何規則的書源要跟原本走同一條路。
-  test(
-    'an AI change that touches nothing keeps the toc of the original',
-    () async {
-      final original = BookSource.fromJson({
-        'bookSourceName': '涨姿势',
-        'bookSourceUrl': 'http://site.test',
-        'ruleBookInfo': '{"init":null,"name":null,"tocUrl":null}',
-      });
-      final changed = candidateFrom(
-        original,
-        applyAiChange(sourceForAi(original), (source: null, patch: {})),
-      );
+  test('a source JSON round trip keeps the toc of the original', () async {
+    final original = BookSource.fromJson({
+      'bookSourceName': '涨姿势',
+      'bookSourceUrl': 'http://site.test',
+      'ruleBookInfo': '{"init":null,"name":null,"tocUrl":null}',
+    });
 
-      expect((await _parse(changed)).tocUrl, _bookUrl);
-    },
-  );
+    expect(
+      (await _parse(BookSource.fromJson(original.toJson()))).tocUrl,
+      _bookUrl,
+    );
+  });
 }

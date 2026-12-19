@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:night_reader/core/ai_replace_rule/ai_replace_rule_generator.dart'
-    show aiReplaceRuleTitle;
 import 'package:night_reader/core/exception/user_error.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/widgets/popups/app_notice.dart';
@@ -42,7 +40,6 @@ final class ReaderTextSelectionLayer extends StatefulWidget {
     this.onAutoScrollEnd,
     this.onHide,
     this.onReplace,
-    this.onAiReplace,
     this.onBookmark,
     this.onHighlight,
     this.onReadAloud,
@@ -84,8 +81,6 @@ final class ReaderTextSelectionLayer extends StatefulWidget {
   /// 選單的「替換」：用選到的字開一條新的替換規則，要換成的字由使用者填；
   /// 沒給就不顯示，選取跨過插圖或章界時灰掉。
   final ValueChanged<ReaderTextSelection>? onReplace;
-
-  final ValueChanged<ReaderTextSelection>? onAiReplace;
 
   /// 選單的「書籤」：在選到的字那一句留一個書籤；沒給就不顯示。
   final ValueChanged<ReaderTextSelection>? onBookmark;
@@ -568,8 +563,7 @@ class _ReaderTextSelectionLayerState extends State<ReaderTextSelectionLayer>
           : math.max(_toolbarRoom, _viewportHeight / 2 + _toolbarRoom / 2),
     );
     final secondary = Offset(centerX, belowY);
-    // 跨過插圖時寫不成一條規則（插圖會被一起藏掉），「隱藏」「替換」「AI
-    // 找替換規則」灰掉；跨章時規則與標註都只能記在一章裡，連「標註」也灰掉。
+    // 跨過插圖時「隱藏」「替換」灰掉，以免連插圖一起藏掉。跨章也不能標註。
     final crossesChapter = selection.crossesChapter;
     final rulesAllowed = !selection.crossesIllustration && !crossesChapter;
     final items = <ContextMenuButtonItem>[
@@ -629,16 +623,6 @@ class _ReaderTextSelectionLayerState extends State<ReaderTextSelectionLayer>
                   widget.selection.clear();
                   onHighlight(selection);
                 },
-        ),
-      if (widget.onAiReplace case final onAiReplace?)
-        ContextMenuButtonItem(
-          label: aiReplaceRuleTitle,
-          onPressed: rulesAllowed
-              ? () {
-                  widget.selection.clear();
-                  onAiReplace(selection);
-                }
-              : null,
         ),
       ContextMenuButtonItem(
         label: '分享',

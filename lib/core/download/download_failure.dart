@@ -121,10 +121,8 @@ final class DownloadFailure implements Exception {
     'Nreader 處理時出錯，重試；一直失敗請到「App 日誌」分享給開發者',
   );
 
-  static DownloadFailure sourceBroken(DownloadPart part) => DownloadFailure(
-    '書源抓不到${part.label}',
-    '書源抓不到${part.label}，校驗或 AI 修復書源，或換源',
-  );
+  static DownloadFailure sourceBroken(DownloadPart part) =>
+      DownloadFailure('書源抓不到${part.label}', '書源抓不到${part.label}，請校驗書源或換源');
 
   /// 先看包在裡面的原始錯誤，認不出再看網站回的狀態碼，最後才看錯誤種類。
   static DownloadFailure _dio(DioException error, DownloadPart part) {

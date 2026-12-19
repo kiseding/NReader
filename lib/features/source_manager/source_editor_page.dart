@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_prompt.dart';
+import 'package:night_reader/core/source/source_revision.dart';
 import 'package:night_reader/core/exception/user_error.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 

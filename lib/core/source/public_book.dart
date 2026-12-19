@@ -39,6 +39,7 @@ class PublicBook {
     row.getVariable(_primary).isEmpty ? row.url : row.getVariable(_primary),
   );
   final verified = <int, BookChapter>{};
+  int? newestSeen;
   bool hasCurrentDirectory = false;
 
   static Future<void> rememberImages(BookChapter chapter) async {
@@ -101,6 +102,13 @@ class PublicBook {
   static String _encode(Iterable<Uri> links) =>
       jsonEncode(links.map((u) => u.toString()).toList());
   static List<Uri> indexes(Book book) => _links(book.getVariable(_indexes));
+  static void preferIndex(Book book, Uri index) {
+    final urls = {index, ...indexes(book)};
+    book.putVariable(_indexes, _encode(urls.take(10)));
+    book.tocUrl = index.toString();
+    book.originName = index.host;
+  }
+
   static List<Uri> images(BookChapter chapter) =>
       _links(chapter.getVariable(_images));
 
@@ -167,6 +175,7 @@ class PublicBook {
     int? minimum,
     bool updating = false,
     bool allowPartial = false,
+    void Function(String)? onVerifiedText,
   }) async {
     final comic = book.bookKind == BookSourceKind.comic;
     final byNumber = <int, List<BookChapter>>{};
@@ -270,7 +279,8 @@ class PublicBook {
     }
     if (byNumber.isEmpty) throw const FormatException('沒有可核對的公開目錄');
     final newest = byNumber.keys.reduce((a, b) => a > b ? a : b);
-    if (chapter == null && minimum != null && newest < minimum) {
+    if (newest > (newestSeen ?? -1)) newestSeen = newest;
+    if (chapter == null && (newest < newestSeen! || newest < (minimum ?? 0))) {
       throw const FormatException();
     }
     final wanted = chapter != null
@@ -298,7 +308,8 @@ class PublicBook {
             }
           } else {
             if (doc.split) continue;
-            doc.text();
+            final text = doc.text();
+            if (chapter != null) onVerifiedText?.call(text);
           }
           good.add(Uri.parse(row.baseUrl));
           good.addAll(parts(row));

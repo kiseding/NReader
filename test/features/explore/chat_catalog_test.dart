@@ -111,22 +111,7 @@ void main() {
     expect(opened.toString(), 'https://cdn.example/10.png?x=3');
     expect(copied, 'https://cdn.example/2.png\nhttps://cdn.example/10.png?x=3');
   });
-  test('只在連線後提供書庫介面，動作、參數和實作一致', () {
-    final offline = discoveryPrompt(libraryConnected: false);
-    expect(offline.role, 'system');
-    expect(offline.content, isNot(contains('POST /catalog')));
-    final online = discoveryPrompt(libraryConnected: true).content;
-    for (final action in [
-      'chat',
-      'recommend',
-      'catalog',
-      'publicComic',
-      'sourceCatalog',
-      'POST /catalog',
-      'chapter_missing',
-    ]) {
-      expect(online, contains(action));
-    }
+  test('拒絕未支援的動作，依追問決定數量和章號', () {
     expect(
       () => ChatReply.parse('{"action":"download","books":[],"text":"ok"}'),
       throwsFormatException,

@@ -10,7 +10,8 @@ import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
-import 'package:night_reader/features/search/ai_find/app_ai_find_library.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
+import 'package:night_reader/features/search/catalog_library.dart';
 import 'package:night_reader/features/search/models/search_scope.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -67,6 +68,7 @@ class CatalogEntry {
   final List<Uri> pages;
   final String? chapterUrl;
   int? get number {
+    if (title.trim().startsWith('第')) return publicNumber(title);
     final match = RegExp(r'^(?:第\s*)?(\d{1,6})(?!\d|\.\d)')
         .firstMatch(title.trim());
     return match == null ? null : int.parse(match[1]!);
@@ -323,7 +325,7 @@ Future<ChatCatalog?> sourceCatalog(
       token.isCancelled) {
     return null;
   }
-  final library = AppAiFindLibrary(
+  final library = CatalogLibrary(
     scope: scope,
     requireCompleteCatalog: true,
     searchLimit: const Duration(seconds: 12),

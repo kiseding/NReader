@@ -16,13 +16,8 @@ import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
 import 'package:provider/provider.dart';
 
-import 'package:night_reader/core/ai_repair/ai_repair_apply.dart';
+import 'package:night_reader/core/source/legacy_source_restore.dart';
 
-import 'ai_repair/ai_create_source_page.dart';
-import 'ai_repair/ai_repair_page.dart';
-import 'ai_repair/ai_repair_settings_page.dart';
-import 'ai_repair/repair_runs.dart';
-import 'ai_repair/source_repair_page.dart';
 import 'source_manager_provider.dart';
 import 'source_editor_page.dart';
 import 'source_group_manage_page.dart';
@@ -321,10 +316,6 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
           onCheckSource: () {
             SourceManagerDialogs.showCheckConfigDialog(context, provider);
           },
-          onAiRepair: () => _runAction(
-            () => _aiRepair(provider, provider.selectedUrls.toList()),
-            actionName: 'AI 修復',
-          ),
           onClearCheckMarks: () => SourceManagerDialogs.clearCheckMarks(
             context,
             provider,
@@ -491,7 +482,6 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
           onImportClipboard: () => _importFromClipboard(context),
           onManageGroups: () => _openGroupManagePage(nav, provider),
           onNewSource: () => _openNewEditor(provider),
-          onAiCreateSource: () => unawaited(openAiCreateSource(context)),
           onCheckAllSources: () => SourceManagerDialogs.showCheckConfigDialog(
             context,
             provider,
@@ -499,19 +489,6 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
           ),
           onClearCheckMarks: () =>
               SourceManagerDialogs.clearCheckMarks(context, provider),
-          onRepairAbnormal: () => _runAction(
-            () => _repairBatch(
-              provider,
-              provider.abnormalSourceUrls,
-              title: '修復異常書源',
-            ),
-            actionName: '修復異常書源',
-          ),
-          onAiRepairSettings: () => nav.push(
-            MaterialPageRoute<void>(
-              builder: (_) => const AiRepairSettingsPage(),
-            ),
-          ),
           onDeleteByTags: () =>
               SourceManagerDialogs.confirmDeleteByTags(context, provider),
           importEnabled: !_isImporting,
@@ -1063,21 +1040,13 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
           label: '除錯書源',
           icon: Icons.bug_report_outlined,
         ),
-        GlassMenuItem(
-          value: 'ai_repair',
-          label: 'AI 修復',
-          icon: Icons.auto_fix_high_outlined,
-          enabled: canAiRepair(
-            s.bookSourceUrl,
-            checking: p.checkService.isChecking,
+        if (p.hasAiRepairBackup(s.bookSourceUrl))
+          GlassMenuItem(
+            value: 'ai_restore',
+            label: '還原 AI 修改前',
+            icon: Icons.restore_rounded,
+            enabled: p.hasAiRepairBackup(s.bookSourceUrl),
           ),
-        ),
-        GlassMenuItem(
-          value: 'ai_restore',
-          label: '還原 AI 修改前',
-          icon: Icons.restore_rounded,
-          enabled: p.hasAiRepairBackup(s.bookSourceUrl),
-        ),
         GlassMenuItem(
           value: 'explore',
           label: s.hasExploreUrl && s.enabledExplore ? '停用發現' : '啟用發現',
@@ -1137,11 +1106,6 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
         if (full != null && mounted) {
           unawaited(SourceManagerDialogs.showDebugInput(context, full));
         }
-      case 'ai_repair':
-        await _runAction(
-          () => _aiRepair(p, [s.bookSourceUrl]),
-          actionName: 'AI 修復',
-        );
       case 'ai_restore':
         await _confirmAiRestore(p, s);
       case 'explore':
@@ -1161,31 +1125,6 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
       case 'delete':
         await _confirmDeleteSource(p, s);
     }
-  }
-
-  /// AI 修復 [urls] 這幾個書源：一個用單一書源的修復頁，幾個用整批修復
-  /// （ADR 0054）。修復頁關了照修；修完時清單由 provider 重讀，這裡在頁面
-  /// 關掉時再讀一次（例如按了還原）。
-  Future<void> _aiRepair(SourceManagerProvider p, List<String> urls) async {
-    if (urls.length > 1) {
-      return _repairBatch(p, urls, title: 'AI 修復 ${urls.length} 個書源');
-    }
-    final source = urls.isEmpty ? null : await p.getFullSource(urls.single);
-    if (source == null || !mounted) return;
-    await openAiRepair(context, source);
-    if (mounted) await p.loadSources(showLoading: false);
-  }
-
-  /// 整批修復 [urls] 這些書源（docs/design/screens.md「修復異常書源」）。
-  Future<void> _repairBatch(
-    SourceManagerProvider p,
-    List<String> urls, {
-    required String title,
-  }) async {
-    final sources = [for (final url in urls) ?await p.getFullSource(url)];
-    if (!mounted) return;
-    await openSourceRepair(context, sources, title: title);
-    if (mounted) await p.loadSources(showLoading: false);
   }
 
   Future<void> _confirmAiRestore(SourceManagerProvider p, BookSource s) async {

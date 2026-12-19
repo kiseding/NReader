@@ -11,21 +11,10 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:night_reader/core/ai_repair/ai_repair_backups.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_session.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
-import 'package:night_reader/core/ai_repair/source_probe.dart';
 import 'package:night_reader/core/storage/book_illustration_storage.dart';
-import 'package:night_reader/core/source_check/source_check_isolate.dart';
 import 'package:night_reader/shared/widgets/book/default_book_cover.dart';
 import 'package:night_reader/features/audiobook/audiobook_page.dart';
-import 'package:night_reader/core/models/search/ai_find_record.dart';
-import 'package:night_reader/features/search/ai_find/ai_find_page.dart';
-import 'package:night_reader/features/source_manager/ai_repair/ai_create_source_page.dart';
-import 'package:night_reader/features/source_manager/ai_repair/ai_repair_page.dart';
-import 'package:night_reader/features/source_manager/ai_repair/repair_runs.dart';
 import 'package:night_reader/shared/navigation/book_open_route.dart';
 
 import 'dart:io';
@@ -68,12 +57,10 @@ import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/widgets/skeleton/skeleton.dart';
 import 'package:night_reader/shared/widgets/skeleton/skeleton_text.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/app_harness.dart';
 import '../support/media_seeds.dart';
 import '../support/screenshot.dart';
-import '../support/fake_ai.dart';
 
 typedef Steps = Future<void> Function(WidgetTester tester);
 
@@ -373,42 +360,6 @@ final _shots = <_Shot>[
     },
   ),
   _Shot(
-    'ai-create-source',
-    steps: (t) async {
-      final settings = (await t.runAsync(() async {
-        final settings = AiRepairSettings(
-          await SharedPreferences.getInstance(),
-        );
-        await settings.save((
-          baseUrl: 'https://ai.example/v1',
-          apiKey: 'k',
-          model: 'my-ai',
-          effort: '',
-        ));
-        return settings;
-      }))!;
-      _push(
-        t,
-        MaterialPageRoute<void>(
-          builder: (_) => AiCreateSourcePage(
-            settings: settings,
-            runs: RepairRuns(),
-            sources: () async => const [],
-          ),
-        ),
-      );
-      await settle(t, _ms(1200));
-      await _passRealTime(t, 10, _ms(30));
-      await t.enterText(
-        find.byType(TextField).at(0),
-        'https://www.yeyu-novel.example',
-      );
-      await t.enterText(find.byType(TextField).at(1), '夜雨聽書');
-      FocusManager.instance.primaryFocus?.unfocus();
-      await settle(t, _ms(900));
-    },
-  ),
-  _Shot(
     'illustration',
     steps: (t) async {
       await t.runAsync(_seedIllustration);
@@ -482,31 +433,6 @@ final _shots = <_Shot>[
       await settle(t, _ms(1500));
     },
   ),
-  _Shot(
-    'ai-repair',
-    steps: (t) async {
-      final session = _aiRepairSession();
-      _push(
-        t,
-        MaterialPageRoute<void>(builder: (_) => AiRepairPage(session: session)),
-      );
-      await settle(t, _ms(1200));
-      await _passRealTime(t, 20, _ms(30));
-    },
-  ),
-  _Shot(
-    'ai-find',
-    steps: (t) async {
-      _push(
-        t,
-        MaterialPageRoute<void>(
-          builder: (_) => AiFindPage(record: _aiFindRecord()),
-        ),
-      );
-      await settle(t, _ms(1200));
-      await _passRealTime(t, 20, _ms(30));
-    },
-  ),
 ];
 
 void _push(WidgetTester tester, Route<void> route) => unawaited(
@@ -524,131 +450,6 @@ Future<void> _seedIllustration() async {
   await Directory(dir).create(recursive: true);
   await File(BookIllustrationStorage.pathFor(dir, src)).writeAsBytes(
     await DefaultBookCover.renderPng('雨夜的書鋪', width: 960, height: 640),
-  );
-}
-
-/// AI 修好一個正文規則壞掉的書源：試抓一次、交出，校驗通過。
-AiRepairSession _aiRepairSession() {
-  SourceCheckIsolateResult checked(BookSource source) {
-    final healthy = source.ruleContent?.content == 'class.txt@text';
-    // 真的校驗會把結論寫成書源的分組標記再傳回（修復頁照它寫「正文失效」）。
-    final checked = BookSource.fromJson(source.toJson());
-    if (!healthy) checked.addGroup('異常,正文失效');
-    return SourceCheckIsolateResult(
-      stage: healthy ? 'done' : 'content',
-      message: healthy ? '校驗成功' : '正文為空',
-      isHealthy: healthy,
-      updatedSourceJson: checked.toJson(),
-      logs: const [],
-    );
-  }
-
-  const probe = SourceProbeReport(
-    logs: [(10, '︾開始解析搜尋頁'), (40, '︽正文頁解析完成 (內容長度: 3214)'), (1000, '︽解析完成')],
-    contentUsable: true,
-    requests: ['  ← https://www.example.com/c/1 200：<div class="txt">…'],
-  );
-  final replies = [
-    for (final action in ['test', 'submit'])
-      jsonEncode({
-        'action': action,
-        'patch': {
-          'searchUrl': '/s?q={{key}}',
-          'ruleContent': {'content': 'class.txt@text'},
-        },
-        'note': '網站改版，正文搬到 div.txt',
-      }),
-  ];
-  var next = 0;
-  return AiRepairSession(
-    source: BookSource(
-      bookSourceUrl: 'https://www.example.com',
-      bookSourceName: '夜雨小說網',
-      searchUrl: '/s?q={{key}}',
-      ruleContent: ContentRule(content: 'id.content@text'),
-    ),
-    service: (
-      baseUrl: 'https://ai.example.com/v1',
-      apiKey: 'k',
-      model: 'my-model',
-      effort: '',
-    ),
-    check: (source, _) async => checked(source),
-    probe: (_, _, {start}) async => probe,
-    ask: (_, _) async => fakeAiReply(replies[next++]),
-    apply: (_, _) async {},
-    secrets: (_) async => const {},
-    backups: AiRepairBackups(),
-  );
-}
-
-/// 一次找完的 AI 找書：一段描述，AI 交出的幾本與理由（封面用書架那幾張），
-/// 下面露出收著的「看過沒推薦」。
-AiFindRecord _aiFindRecord() {
-  final covers = coverDirectory().path;
-  final picks = [
-    (
-      '霧港來信',
-      '林晚',
-      '懸疑,完結',
-      '86.4萬字',
-      '港口小鎮接連收到寄給死者的信，主角一封封追查寄信人。詳情寫已完結，第一章從碼頭的霧寫起，節奏慢、氣氛足，合「慢一點的懸疑」。',
-    ),
-    (
-      '山海舊聞錄',
-      '青衫客',
-      '古風,完結',
-      '132.7萬字',
-      '書生替縣衙抄錄怪談，抄著抄著發現每一則都是真事。古風、懸疑都對得上，簡介與章名看得出有收尾。',
-    ),
-    (
-      '長街燈火',
-      '周以寧',
-      '古風,懸疑,完結',
-      '58.1萬字',
-      '更夫在長街上撿到一盞不會熄的燈，一夜一案。篇幅短，一兩個週末讀得完；簡介沒寫感情線，有沒有不確定。',
-    ),
-  ];
-  return AiFindRecord(
-    id: 'web',
-    description: '下雨天想看的古風懸疑，節奏慢一點、要已經完結的',
-    depth: 'normal',
-    createdAt: DateTime(2026, 11, 22, 21).millisecondsSinceEpoch,
-    outcome: AiFindOutcome.found,
-    summary: '書架上讀完的多是古風與推理，所以先搜「古風」「懸疑」「怪談」，再用「完結」篩，每本都看過詳情。',
-    tokens: 186000,
-    picks: [
-      for (final (i, (name, author, kind, words, reason)) in picks.indexed)
-        (
-          book: SearchBook(
-            bookUrl: 'https://www.night.example/book/$i',
-            name: name,
-            author: author,
-            kind: kind,
-            wordCount: words,
-            coverUrl: 'local://$covers${Platform.pathSeparator}${i + 1}.png',
-            origin: 'https://www.night.example',
-          ),
-          reason: reason,
-        ),
-    ],
-    passed: [
-      for (final (i, (name, author, kind, reason)) in const [
-        ('燈下白骨', '程硯', '懸疑,連載', '懸疑寫得緊，但還在連載，不合「要已經完結」。'),
-        ('雨夜刀客', '秦川', '武俠,完結', '下雨天的氣氛對，但是武俠打鬥為主，懸疑只是陪襯。'),
-      ].indexed)
-        (
-          book: SearchBook(
-            bookUrl: 'https://www.night.example/passed/$i',
-            name: name,
-            author: author,
-            kind: kind,
-            coverUrl: 'local://$covers${Platform.pathSeparator}${i + 5}.png',
-            origin: 'https://www.night.example',
-          ),
-          reason: reason,
-        ),
-    ],
   );
 }
 

@@ -1,6 +1,6 @@
 import 'package:dio/dio.dart';
-import 'package:night_reader/core/ai_repair/ai_chat_client.dart';
-import 'package:night_reader/core/ai_repair/ai_repair_settings.dart';
+import 'package:night_reader/core/chinese/chinese_utils.dart';
+import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/source/public_book.dart';
@@ -12,34 +12,47 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'chat_catalog.dart';
 import 'chat_reply.dart';
 
-/// The chat model supplies a work and a chapter range. Only search citations
-/// become candidates. The phone verifies every chapter displayed in chat.
+/// Only independent search results and previously checked sources enter the reader.
 class MobileCatalog {
-  MobileCatalog(this.shelf, {this.endpoint, this.search, this.openPages});
+  MobileCatalog(
+    this.shelf, {
+    this.endpoint,
+    this.search,
+    this.openPages,
+    this.candidates = const [],
+  });
+  final List<Uri> candidates;
   final AiShelf shelf;
   final String? endpoint;
   final Future<List<Uri>> Function(String, CancelToken)? search;
   final PublicPages Function(CancelToken)? openPages;
 
-  Future<List<Uri>> _search(String query, CancelToken token) async {
+  Future<List<Uri>> _search(
+    String query,
+    CancelToken token, {
+    required String shortQuery,
+  }) async {
     if (token.isCancelled) return [];
     if (search != null) return search!(query, token);
-    final service = await AiRepairSettings().findService();
+    final config = await AgentConfig.load();
     if (token.isCancelled) return [];
-    if (service == null) throw const CatalogFailure('請先設定找書的 AI 服務。');
-    if (endpoint != null && endpoint != service.baseUrl) {
-      throw const CatalogFailure('AI 服務已變更，請開新對話。');
+    if (endpoint != null && endpoint != config.identity) {
+      throw const CatalogFailure('服務已變更，請開新對話。');
     }
-    final uri = Uri.tryParse(service.baseUrl);
-    if (uri != null &&
-        uri.host == 'opencode.ai' &&
-        uri.path.startsWith('/inference/go/openai/') &&
-        service.model.startsWith('deepseek-')) {
-      throw const CatalogFailure(
-        '目前無法用 OpenCode Go 的 DeepSeek 模型跨站搜尋。請啟用書源，或在「AI 服務」選擇支援聯網搜尋的服務與模型後開新對話。',
-      );
+    if (config.engine != SearchEngine.disabled &&
+        shortQuery.startsWith('xkcd 漫畫 ')) {
+      return [Uri.https('xkcd.com', '/archive/')];
     }
-    return AiChatClient(service).searchPages(query, token);
+    final client = AgentServices(config);
+    try {
+      if (config.engine == SearchEngine.bing) {
+        await ChineseUtils.initialize();
+        return await client.search(ChineseUtils.t2s(shortQuery), token);
+      }
+      return await client.search(query, token);
+    } finally {
+      client.close();
+    }
   }
 
   Future<ChatCatalog?> lookup(CatalogQuery query, CancelToken token) async {
@@ -58,6 +71,8 @@ class MobileCatalog {
     CatalogQuery query,
     CancelToken token, {
     bool updating = false,
+    String? excludedHost,
+    void Function(String)? onVerifiedText,
   }) async {
     if (!PublicBook.owns(original)) return null;
     final book = original.copyWith();
@@ -65,7 +80,7 @@ class MobileCatalog {
     final web = (openPages ?? PublicPages.new)(token);
     final reader = PublicBook(web);
     final reply = query.reply;
-    final known = PublicBook.indexes(book);
+    final known = PublicBook.indexes(book).where((u) => u.host != excludedHost);
     final comic = book.bookKind == BookSourceKind.comic;
     final latest = old
         .map((c) => publicNumber(c.title))
@@ -75,36 +90,47 @@ class MobileCatalog {
       Iterable<Uri> urls, {
       bool allowPartial = false,
     }) async {
-      final toc = await reader.collect(
-        book,
-        urls,
-        previous: old,
-        chapter: reply.chapter,
-        count: reply.count,
-        minimum: (query.minimumLatest ?? 0) > latest
-            ? query.minimumLatest
-            : latest,
-        updating: updating,
-        allowPartial: allowPartial,
-      );
-      final entries = <CatalogEntry>[];
-      for (final row in toc.reversed) {
-        final verified = reader.verified[publicNumber(row.title)];
-        if (verified == null) continue;
-        entries.add(
-          CatalogEntry(
-            row.title,
-            chapterUrl: row.url,
-            url: PublicBook.primary(row),
-            pages: PublicBook.images(row),
-          ),
+      try {
+        final toc = await reader.collect(
+          book,
+          urls.where((u) => u.host != excludedHost),
+          previous: old,
+          chapter: reply.chapter,
+          count: reply.count,
+          minimum: (query.minimumLatest ?? 0) > latest
+              ? query.minimumLatest
+              : latest,
+          updating: updating,
+          allowPartial: allowPartial,
+          onVerifiedText: onVerifiedText,
         );
+        final entries = <CatalogEntry>[];
+        for (final row in toc.reversed) {
+          final verified = reader.verified[publicNumber(row.title)];
+          if (verified == null) continue;
+          entries.add(
+            CatalogEntry(
+              row.title,
+              chapterUrl: row.url,
+              url: PublicBook.primary(row),
+              pages: PublicBook.images(row),
+            ),
+          );
+        }
+        return ChatCatalog(
+          book.originName,
+          entries,
+          shelfCopy: (info: book, toc: toc),
+        );
+      } finally {
+        // A newer but unreadable directory also invalidates older partial results.
+        final seen = reader.newestSeen;
+        if (reply.chapter == null &&
+            seen != null &&
+            seen > (query.minimumLatest ?? 0)) {
+          query.minimumLatest = seen;
+        }
       }
-      return ChatCatalog(
-        book.originName,
-        entries,
-        shelfCopy: (info: book, toc: toc),
-      );
     }
 
     try {
@@ -127,30 +153,41 @@ class MobileCatalog {
       final range = reply.chapter == null
           ? '最新章節 目錄'
           : '第${reply.chapter}${comic ? '話' : '章'}';
-      final List<Uri> candidates;
+      if (candidates.isNotEmpty) {
+        try {
+          return await read({...candidates, ...known});
+        } on FormatException {
+          if (token.isCancelled) rethrow;
+        }
+      }
+      final List<Uri> results;
       try {
-        candidates = await _search(
-          '$subject $range 免費公開連載，尋找不同網站的目錄或完整章節，包含作者發表的論壇貼文、貼吧、微博、知乎。',
+        results = await _search(
+          '$subject $range 免費公開連載',
           token,
+          shortQuery: discoveryText(
+            '${book.name.toLowerCase()} ${comic ? '漫畫 $range' : '全文 目錄'}',
+          ),
         );
-      } on AiServiceException catch (e) {
-        throw CatalogFailure(
-          e.retryable
-              ? '聯網搜尋暫時無法連線或服務忙碌，請稍後重試。'
-              : '找書服務無法完成聯網搜尋。請檢查額度和模型是否支援搜尋工具。',
-        );
+      } on AgentFailure catch (e) {
+        throw CatalogFailure(e.message);
       }
       if (token.isCancelled) return null;
-      if (candidates.isEmpty) {
-        throw const CatalogFailure(
-          '找書服務沒有回傳可用的網頁來源。請確認找書模型支援聯網搜尋並回傳來源，或改用已啟用的書源。',
-        );
+      if (results.isEmpty && candidates.isEmpty) {
+        throw const CatalogFailure('搜尋服務沒有回傳可用的網頁來源。請檢查搜尋服務或已啟用的書源。');
       }
       try {
-        return await read({...candidates, ...known}, allowPartial: !updating);
+        return await read({
+          ...results,
+          ...candidates,
+          ...known,
+        }, allowPartial: !updating);
       } on FormatException {
+        if (excludedHost != null) {
+          throw const CatalogFailure('暫時找不到可核對的其他來源，保留原書源和進度。');
+        }
         throw CatalogFailure(
-          '搜尋傳回 ${candidates.length} 個網頁來源，手機未能核對目標章節可免費閱讀。可指定其他章號再試。',
+          '搜尋傳回 ${{...results, ...candidates}.length} 個網頁來源，手機未能核對目標章節可免費閱讀。可指定其他章號再試。',
         );
       }
     } finally {
@@ -158,7 +195,66 @@ class MobileCatalog {
     }
   }
 
+  /// Explicitly replace just the requested chapter. Keep its stable cache key
+  /// and the reading position even when the replacement has a different URL.
+  Future<Book> switchSource(
+    Book book,
+    CancelToken token, {
+    int? chapter,
+  }) async {
+    if (!PublicBook.owns(book)) {
+      throw const CatalogFailure('請在這本書的詳情頁選擇書源。');
+    }
+    final rows = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+    final current = rows
+        .where(
+          (r) => chapter == null
+              ? r.index == book.chapterIndex
+              : publicNumber(r.title) == chapter,
+        )
+        .singleOrNull;
+    final number = current == null ? null : publicNumber(current.title);
+    if (current == null || number == null) {
+      throw const CatalogFailure('在目錄中找不到這一章，請指定章號。');
+    }
+    final previous = PublicBook.primary(current);
+    String? text;
+    final reply = ChatReply(
+      '',
+      [
+        (
+          title: book.name,
+          author: book.author,
+          kind: book.bookKind == BookSourceKind.comic ? 'comic' : 'novel',
+        ),
+      ],
+      catalog: true,
+      chapter: number,
+      count: 1,
+    );
+    final result = await _find(
+      book,
+      CatalogQuery(reply),
+      token,
+      excludedHost: previous.host,
+      onVerifiedText: (value) => text = value,
+    );
+    final copy = result?.shelfCopy;
+    if (copy == null || token.isCancelled) throw const FormatException();
+    return shelf.save(
+      copy.info,
+      copy.toc,
+      updating: true,
+      token: token,
+      switchChapter: (url: current.url, previous: previous, text: text),
+    );
+  }
+
   Future<BookUpdateCheckResult> check(Book book, CancelToken token) async {
+    final previous = await shelf.provider.chapterDao.getByBook(book.bookUrl);
+    final latest = previous
+        .map((r) => publicNumber(r.title) ?? 0)
+        .fold(0, (a, b) => a > b ? a : b);
     final reply = ChatReply(
       '',
       [
@@ -179,11 +275,14 @@ class MobileCatalog {
       copy.toc,
       updating: true,
       token: token,
+      checkedAgainst: previous,
     );
-    final count = saved.totalChapterNum - book.totalChapterNum;
+    final count = copy.toc
+        .where((r) => (publicNumber(r.title) ?? 0) > latest)
+        .length;
     return BookUpdateCheckResult(
-      bookUrl: book.bookUrl,
-      newChapterCount: count > 0 ? count : 0,
+      bookUrl: saved.bookUrl,
+      newChapterCount: count,
     );
   }
 }

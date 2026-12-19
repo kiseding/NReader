@@ -8,7 +8,9 @@ import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/book/book_group.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/storage/book_toc_replacer.dart';
+import 'package:night_reader/core/storage/reader_chapter_content_store.dart';
 
 import 'bookshelf_provider.dart';
 
@@ -87,6 +89,8 @@ class AiShelf {
     List<BookChapter> toc, {
     bool updating = false,
     CancelToken? token,
+    List<BookChapter>? checkedAgainst,
+    ({String url, Uri previous, String? text})? switchChapter,
   }) async {
     if (toc.isEmpty ||
         info.isLocal ||
@@ -115,6 +119,53 @@ class AiShelf {
           current ??
           info.copyWith(canUpdate: false, isInBookshelf: false, group: 0);
       final web = PublicBook.owns(book);
+      if (switchChapter != null) {
+        // Apply only the verified chapter to the latest database version.
+        // Another refresh or switch may have completed during the search.
+        final chapters = provider.chapterDao;
+        final before = await chapters.getByUrl(book.bookUrl, switchChapter.url);
+        final target = toc
+            .where((r) => r.url == switchChapter.url)
+            .singleOrNull;
+        if (!web ||
+            !updating ||
+            before == null ||
+            target == null ||
+            target.bookUrl != book.bookUrl ||
+            target.isVip ||
+            publicNumber(before.title) != publicNumber(target.title) ||
+            PublicBook.primary(before) != switchChapter.previous ||
+            PublicBook.primary(target).host == switchChapter.previous.host) {
+          throw const FormatException();
+        }
+        final replacement = target.copyWith(index: before.index);
+        await chapters.insertChapters([replacement]);
+        if (book.bookKind == BookSourceKind.novel) {
+          final store = ReaderChapterContentStore(
+            chapterDao: chapters,
+            contentDao: dao.attachedDatabase.readerChapterContentDao,
+          );
+          if (!await store.saveRawContent(
+            book: book,
+            chapter: replacement,
+            content: switchChapter.text ?? '',
+            replaceStored: true,
+            saveChapterMetadata: false,
+          )) {
+            throw const FormatException();
+          }
+        }
+        PublicBook.preferIndex(book, Uri.parse(replacement.baseUrl));
+        if (before.index == book.chapterIndex) {
+          book.durChapterTitle = replacement.title;
+        }
+        if (book.latestChapterTitle == before.title) {
+          book.latestChapterTitle = replacement.title;
+        }
+        await dao.upsert(book);
+        if (token?.isCancelled == true) throw const FormatException();
+        return book;
+      }
       if (web) {
         if (await provider.sourceDao.getByUrl(book.origin) == null) {
           await provider.sourceDao.upsert(PublicBook.source(book));
@@ -134,6 +185,15 @@ class AiShelf {
         await dao.saveJoinedShelf(book);
       }
       final previous = await provider.chapterDao.getByBook(book.bookUrl);
+      if (web && checkedAgainst != null) {
+        final sources = {
+          for (final r in checkedAgainst) r.url: PublicBook.primary(r),
+        };
+        if (previous.length != sources.length ||
+            previous.any((r) => sources[r.url] != PublicBook.primary(r))) {
+          throw const FormatException();
+        }
+      }
       final urls = toc.map((c) => c.url).toSet();
       if (web && previous.any((c) => !urls.contains(c.url))) {
         throw const FormatException();
@@ -204,6 +264,38 @@ class AiShelf {
     }
     if (RegExp(r'^(?:[找查搜推]|[幫帮]我)').hasMatch(title)) return null;
     return title;
+  }
+
+  /// Resolve short maintenance requests locally so shelf data stays on device.
+  static ({String title, bool switchSource, int? chapter})? maintenance(
+    String input,
+  ) {
+    final text = input.trim().replaceFirst(RegExp(r'[。！!？?]+$'), '');
+    final match = RegExp(
+      r'^[請请]?(?:[幫帮]我|我要|我想)?\s*(?:[給给為为替]\s*)?(?:《([^《》]+)》\s*)?([換换](?:一?[個个]|其他|另一[個个])?(?:[書书]?源|[網网]站)|[檢检]查更新|查更新|看看有[沒没]有更新|有更新[嗎吗]|switch source\b|check (?:for )?updates\b)\s*(?:for\s+)?(.*)$',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (match == null) return null;
+    final switching = RegExp(
+      r'^[換换s]',
+      caseSensitive: false,
+    ).hasMatch(match[2]!);
+    var rest = match[3]!.trim();
+    int? chapter;
+    if (switching) {
+      final suffix = RegExp(r'第\s*[0-9零〇一二兩两三四五六七八九十百千萬万]+\s*[話话章回集]$')
+          .firstMatch(rest);
+      if (suffix != null) {
+        chapter = publicNumber(suffix[0]!);
+        if (chapter == null) return null;
+        rest = rest.substring(0, suffix.start).trim();
+      }
+    }
+    if (match[1] != null && rest.isNotEmpty) return null;
+    if (rest.startsWith('《') && rest.endsWith('》')) {
+      rest = rest.substring(1, rest.length - 1).trim();
+    }
+    return (title: match[1] ?? rest, switchSource: switching, chapter: chapter);
   }
 
   Future<({Book book, String notice})?> resume(

@@ -559,7 +559,6 @@ void main() {
     Future<SelectionService> pumpSelected(
       WidgetTester tester, {
       ReaderTextSelection? selected,
-      ValueChanged<ReaderTextSelection>? onAiReplace,
       ValueChanged<ReaderTextSelection>? onHide,
       ValueChanged<ReaderTextSelection>? onReplace,
       ValueChanged<ReaderTextSelection>? onBookmark,
@@ -595,7 +594,6 @@ void main() {
             caretAt: (_, _) => null,
             onHide: onHide,
             onReplace: onReplace,
-            onAiReplace: onAiReplace,
             onBookmark: onBookmark,
             onHighlight: onHighlight,
             onReadAloud: onReadAloud,
@@ -1035,7 +1033,7 @@ void main() {
       expect(location.charOffset, display.indexOf('他快步'));
       expect(location.contentHash, 'h4');
     });
-    testWidgets('跨章時「隱藏」「替換」「標註」「AI 找替換規則」灰掉，朗讀從開頭那一句', (tester) async {
+    testWidgets('跨章時「隱藏」「替換」「標註」灰掉，朗讀從開頭那一句', (tester) async {
       var calls = 0;
       ReaderLocation? spoken;
       final first = _chapter();
@@ -1044,7 +1042,6 @@ void main() {
         selected: _across(first, '長街', _nextChapter(), '入夜後，'),
         onHide: (_) => calls++,
         onReplace: (_) => calls++,
-        onAiReplace: (_) => calls++,
         onHighlight: (_) => calls++,
         onBookmark: (_) {},
         onReadAloud: (location) => spoken = location,
@@ -1056,7 +1053,6 @@ void main() {
       await tester.tap(find.byIcon(Icons.more_vert));
       await tester.pumpAndSettle();
       await tester.tap(find.text('標註'));
-      await tester.tap(find.text('AI 找替換規則'));
       await tester.pump();
       expect(calls, 0);
       expect(service.active, isTrue, reason: '灰掉的按鈕按了不收掉選取');

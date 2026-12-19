@@ -33,7 +33,7 @@ import 'package:night_reader/features/explore/widgets/explore_book_item.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/features/source_manager/source_manager_page.dart';
 
-import 'ai_find/ai_find_page.dart';
+import '../explore/discovery_chat.dart';
 import 'widgets/search_app_bar.dart';
 import 'widgets/search_history_view.dart';
 import 'widgets/search_result_item.dart';
@@ -411,12 +411,12 @@ class _SearchViewState extends State<SearchView> {
 
   void _onAiFind() {
     _inputFocus.unfocus();
-    // 回來時這次找書可能已經存成「過去的找書」的一筆。
     unawaited(
-      openAiFind(
-        context,
-        scope: _provider.searchScope,
-      ).then((_) => _provider.loadPastFinds()),
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DiscoveryChat(initialQuery: _controller.text),
+        ),
+      ),
     );
   }
 

@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:night_reader/core/sync/ai_find_sync.dart';
 import 'package:night_reader/core/sync/bookmark_sync.dart';
 import 'package:night_reader/core/sync/highlight_sync.dart';
 import 'package:night_reader/core/sync/login_data_sync.dart';
@@ -20,7 +19,6 @@ void main() {
       ShelfGroupSync.kind,
       BookmarkSync.kind,
       HighlightSync.kind,
-      AiFindSync.kind,
       'read_stats',
       'settings',
       for (final kind in LoginDataSync.kinds()) kind.name,
@@ -29,6 +27,5 @@ void main() {
     for (final name in names) {
       expect(syncKindLabel(name), isNot('資料'), reason: name);
     }
-    expect(syncKindLabel(AiFindSync.kind), '過去的找書');
   });
 }

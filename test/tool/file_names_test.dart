@@ -67,7 +67,10 @@ class BookCard {}
   });
 
   test('看過的清單只歸目錄底下的檔', () {
-    expect(isUnder('lib/core/ai_find/ai_find_prompt.dart', 'lib/core'), isTrue);
+    expect(
+      isUnder('lib/core/reader_agent/agent_services.dart', 'lib/core'),
+      isTrue,
+    );
     expect(isUnder('lib/core_extra/a.dart', 'lib/core'), isFalse);
     expect(isUnder('lib/main.dart', 'lib'), isTrue);
   });

@@ -191,6 +191,19 @@ void main() {
     expect(AiShelf.resumeTitle('继续阅读《星河》'), '星河');
     expect(AiShelf.resumeTitle('繼續找免費章節'), isNull);
     expect(AiShelf.resumeTitle('推薦一本'), isNull);
+    expect(AiShelf.maintenance('请帮我换个书源《西游记》第二十一回'), (
+      title: '西游记',
+      switchSource: true,
+      chapter: 21,
+    ));
+    expect(AiShelf.maintenance('《星河》有更新嗎？'), (
+      title: '星河',
+      switchSource: false,
+      chapter: null,
+    ));
+    expect(AiShelf.maintenance('换一本小说'), isNull);
+    expect(AiShelf.maintenance('检查更新')?.switchSource, isFalse);
+    expect(AiShelf.maintenance('换源')?.switchSource, isTrue);
     expect(await AiShelf.matches([book('星河'), book('星河')], '星河'), hasLength(2));
   });
 
@@ -236,13 +249,14 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    for (final text in ['继续阅读', '找《星河》小說', '找《星河》小說']) {
+    for (final text in ['继续阅读', '找《星河》小說', '换源', '找《星河》小說']) {
       await t.enterText(find.byType(TextField), text);
       await t.tap(find.byIcon(Icons.arrow_upward_rounded));
       await t.pumpAndSettle();
     }
     expect(calls, hasLength(2));
     expect(calls.join(), isNot(contains('继续阅读')));
+    expect(calls.join(), isNot(contains('换源')));
     final saved = (await AiShelf(provider).books()).single;
     expect(saved.totalChapterNum, 3);
     expect(saved.canUpdate, isFalse);

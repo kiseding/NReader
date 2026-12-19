@@ -4,6 +4,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
+import 'package:night_reader/core/utils/string_utils.dart';
 
 import 'public_pages.dart';
 
@@ -17,10 +18,12 @@ String publicKey(String text) =>
         .toLowerCase()
         .replaceAll(RegExp(r'[\s《》]'), '');
 
-final _number = RegExp(r'第\s*(\d{1,6})\s*([章話话回集])');
+final _number = RegExp(r'第\s*(\d{1,6}|[零〇一二兩两三四五六七八九十百千萬万]{1,12})\s*([章話话回集])');
 int? publicNumber(String text) {
   final match = _number.firstMatch(text);
-  return match == null ? null : int.parse(match[1]!);
+  if (match == null) return null;
+  final n = int.tryParse(match[1]!) ?? StringUtils.chineseNumToInt(match[1]!);
+  return n >= 0 && n <= 999999 ? n : null;
 }
 
 const _floors =
@@ -60,8 +63,19 @@ class PublicChapterPage {
     return (index: index, total: total, owner: _thread.owner);
   }
 
+  bool get _wiki =>
+      uri.host == 'zh.wikisource.org' && uri.path.startsWith('/wiki/');
+  bool get _xkcd =>
+      uri.host == 'xkcd.com' &&
+      (doc.querySelector('title')?.text.startsWith('xkcd') ?? false);
+  static final _issue = RegExp(r'^/([1-9]\d{0,5})/$');
+  bool get _classic =>
+      const {'www.gushiwen.cn', 'www.guwendao.net'}.contains(uri.host) &&
+      uri.path.startsWith('/guwen/book');
+
   late final heading =
-      (doc.querySelector('.core_title_txt,.thread-title,h1')?.text ??
+      ((_classic ? doc.querySelector('h1 b')?.text : null) ??
+              doc.querySelector('.core_title_txt,.thread-title,h1')?.text ??
               doc.querySelector('title')?.text ??
               '')
           .trim();
@@ -81,6 +95,10 @@ class PublicChapterPage {
 
   bool matches(String title, String author) {
     final work = publicKey(title);
+    if (_xkcd) {
+      return work == 'xkcd' &&
+          (author.isEmpty || publicKey(author) == 'randallmunroe');
+    }
     final key = publicKey(heading);
     final meta = doc
         .querySelector('meta[property="og:novel:book_name"]')
@@ -88,6 +106,7 @@ class PublicChapterPage {
     if (meta != null && publicKey(meta) != work) return false;
     if (meta == null &&
         key != work &&
+        !(_wiki && key.startsWith('$work/第')) &&
         !heading.contains('《$title》') &&
         !RegExp('^${RegExp.escape(work)}(?:第|[-_：:（(]|目[录錄]|漫[画畫]|小[说說]|最新)')
             .hasMatch(key)) {
@@ -109,6 +128,15 @@ class PublicChapterPage {
   }
 
   bool isChapter(String title, String author, int n) {
+    if (_xkcd) {
+      final image = doc.querySelector('#comic img')?.attributes['src'];
+      return matches(title, author) &&
+          uri.path == '/$n/' &&
+          doc.querySelector('a[href="https://xkcd.com/$n"]') != null &&
+          image != null &&
+          link(image).host == 'imgs.xkcd.com' &&
+          doc.querySelector('#ctitle') != null;
+    }
     if (publicNumber(heading) != n || _number.allMatches(heading).length != 1) {
       return false;
     }
@@ -122,6 +150,24 @@ class PublicChapterPage {
 
   List<BookChapter> directory({required bool comic}) {
     final chapters = <int, BookChapter>{};
+    if (_xkcd) {
+      if (!comic || uri.path != '/archive/') return [];
+      for (final a in doc.querySelectorAll('#middleContainer a[href]')) {
+        final path = a.attributes['href']!;
+        final match = _issue.firstMatch(path);
+        if (match == null || a.text.trim().isEmpty) continue;
+        final n = int.parse(match[1]!);
+        if (chapters.containsKey(n) || chapters.length >= 10000) {
+          throw const FormatException();
+        }
+        chapters[n] = BookChapter(
+          title: '第$n話 ${a.text.trim()}',
+          url: link(path).toString(),
+          baseUrl: uri.toString(),
+        );
+      }
+      return [for (final n in chapters.keys.toList()..sort()) chapters[n]!];
+    }
     final single = publicNumber(heading);
     if (single != null) {
       if (_number.allMatches(heading).length != 1 ||
@@ -144,8 +190,12 @@ class PublicChapterPage {
       return [];
     }
     final root =
+        (_classic ? doc.querySelector('.bookcont') : null) ??
+        (_wiki
+            ? doc.querySelector('#mw-content-text .mw-parser-output')
+            : null) ??
         doc.querySelector(
-          '#list,.chapter-list,.chapters,#chapters,.chapterlist,.catalog,.volume-list,[data-chapters]',
+          '#list,.chapter-list,.chapters,#chapters,.chapterlist,.catalog,.volume-list,.novel-chapter-grid,[data-chapters]',
         ) ??
         doc.querySelector('main');
     if (root == null) return [];
@@ -159,7 +209,8 @@ class PublicChapterPage {
           (comic ? match[2] == '章' : ['话', '話'].contains(match[2]))) {
         continue;
       }
-      final n = int.parse(match[1]!);
+      final n = publicNumber(label);
+      if (n == null) continue;
       final url = link(a.attributes['href']!);
       if (url.origin != uri.origin ||
           url == uri ||
@@ -252,6 +303,29 @@ class PublicChapterPage {
   }
 
   List<Element> _bodies() {
+    // On xkcd rel=next navigates to a different issue, not another page.
+    if (_xkcd) {
+      final body = doc.querySelectorAll('#comic').singleOrNull;
+      if (body == null ||
+          body.querySelectorAll('img').length != 1 ||
+          publicRestricted.hasMatch(body.text)) {
+        throw const FormatException();
+      }
+      return [body];
+    }
+    if (_wiki) {
+      final root = doc.querySelector('#mw-content-text .mw-parser-output');
+      if (root == null || root.querySelectorAll('p').length < 2) {
+        throw const FormatException();
+      }
+      for (final nav in root.querySelectorAll(
+        '#headerContainer,.noprint,.mw-editsection,.navigation-not-searchable,table',
+      )) {
+        nav.remove();
+      }
+      if (publicRestricted.hasMatch(root.text)) throw const FormatException();
+      return [root];
+    }
     if (doc.querySelector('a[rel=next],.next-page,.pagination .next') != null) {
       throw const FormatException();
     }
@@ -259,6 +333,7 @@ class PublicChapterPage {
         ? _thread.bodies
         : [
             for (final selector in [
+              if (_classic) '.contson',
               '#chaptercontent',
               '#comicContent',
               '.comic-pages',

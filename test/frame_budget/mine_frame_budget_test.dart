@@ -14,7 +14,7 @@ import 'package:night_reader/features/settings/appearance_settings_page.dart';
 import 'package:night_reader/features/settings/backup_sync_page.dart';
 import 'package:night_reader/features/settings/reading_settings_page.dart';
 import 'package:night_reader/features/settings/settings_page.dart';
-import 'package:night_reader/features/source_manager/ai_repair/ai_repair_settings_page.dart';
+import 'package:night_reader/features/settings/agent_settings_page.dart';
 import 'package:night_reader/features/settings/tts_settings_page.dart';
 import 'package:night_reader/features/source_manager/source_manager_page.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_page.dart';
@@ -31,7 +31,7 @@ const _rows = <(String, Type)>[
   ('朗讀與語音', TtsSettingsPage),
   ('閱讀紀錄', BookmarksPage),
   ('書源管理', SourceManagerPage),
-  ('AI 服務', AiRepairSettingsPage),
+  ('AI 服務', AgentSettingsPage),
   ('備份與同步', BackupSyncPage),
   ('關於 Nreader', AboutPage),
 ];
