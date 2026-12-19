@@ -992,7 +992,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               } else if (_findInShelf(bookUrl: copy.info.bookUrl) != null) {
                 notice = '已核对免费章节，这本书已在书架中。';
               } else {
-                notice = '已核对免费章节，点击下方「加入书架」即可收藏阅读。';
+                notice = '已核对免费章节，可直接阅读、加入书架或生成书源。';
               }
               _recordActivity(
                 AgentActivity(

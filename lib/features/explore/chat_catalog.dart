@@ -72,6 +72,34 @@ class CatalogEntry {
         .firstMatch(title.trim());
     return match == null ? null : int.parse(match[1]!);
   }
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    if (url != null) 'url': url.toString(),
+    if (date.isNotEmpty) 'date': date,
+    if (locked) 'locked': true,
+    if (pages.isNotEmpty) 'pages': [for (final p in pages) p.toString()],
+    if (chapterUrl != null) 'chapterUrl': chapterUrl,
+    if (order != null) 'order': order,
+  };
+
+  factory CatalogEntry.fromJson(Map json) {
+    final rawPages = json['pages'];
+    return CatalogEntry(
+      json['title']?.toString() ?? '',
+      url: json['url'] is String ? Uri.tryParse(json['url'] as String) : null,
+      date: json['date']?.toString() ?? '',
+      locked: json['locked'] == true,
+      pages: rawPages is List
+          ? [
+              for (final item in rawPages)
+                if (item is String) ?Uri.tryParse(item),
+            ]
+          : const [],
+      chapterUrl: json['chapterUrl']?.toString(),
+      order: (json['order'] as num?)?.toInt(),
+    );
+  }
 }
 
 class ChatCatalog {
@@ -98,6 +126,53 @@ class ChatCatalog {
     if (number == null) return entries.take(reply.count).toList();
     final matches = entries.where((e) => e.number == number).take(2).toList();
     return matches.length == 1 ? matches : const [];
+  }
+
+  Map<String, dynamic> toJson() => {
+    'source': source,
+    if (index != null) 'index': index.toString(),
+    'entries': [for (final e in entries) e.toJson()],
+    if (shelfCopy case final copy?)
+      'shelfCopy': {
+        'info': copy.info.toJson(),
+        'toc': [for (final c in copy.toc) c.toJson()],
+      },
+  };
+
+  static ChatCatalog? tryFromJson(Map json) {
+    try {
+      final rawEntries = json['entries'];
+      final entries = rawEntries is List
+          ? [
+              for (final item in rawEntries)
+                if (item is Map) CatalogEntry.fromJson(item),
+            ]
+          : const <CatalogEntry>[];
+      ({Book info, List<BookChapter> toc})? shelfCopy;
+      final rawCopy = json['shelfCopy'];
+      if (rawCopy is Map) {
+        final rawInfo = rawCopy['info'];
+        final rawToc = rawCopy['toc'];
+        if (rawInfo is Map && rawToc is List) {
+          final info = Book.fromJson(Map<String, dynamic>.from(rawInfo));
+          final toc = [
+            for (final item in rawToc)
+              if (item is Map)
+                BookChapter.fromJson(Map<String, dynamic>.from(item)),
+          ];
+          if (toc.isNotEmpty) shelfCopy = (info: info, toc: toc);
+        }
+      }
+      final rawIndex = json['index'];
+      return ChatCatalog(
+        json['source']?.toString() ?? '',
+        entries,
+        index: rawIndex is String ? Uri.tryParse(rawIndex) : null,
+        shelfCopy: shelfCopy,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   factory ChatCatalog.fromLibrary(Map<String, dynamic> data) {

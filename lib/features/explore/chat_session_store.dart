@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -206,18 +209,112 @@ class AiChatSession {
 }
 
 /// 本地多会话持久化仓库（按更新时间倒序，置顶会话优先）。
+/// 完整目录（[ChatCatalog]）按 turnId 缓存在内存 + 应用数据目录 JSON 文件中，
+/// 避免退出重进 AI 页面或重启 App 后丢失已核对结果而被迫「重试查询」。
 class ChatSessionStore {
   ChatSessionStore({SharedPreferences? prefs}) : _prefs = prefs;
 
   static const _sessionsKey = 'reader_agent.sessions.v1';
   static const _activeKey = 'reader_agent.active_session.v1';
+  static const _catalogDirName = 'ai_chat_catalogs';
   static const _maxSessions = 40;
   static const _uuid = Uuid();
 
+  /// 进程内缓存：退出并重新进入 AI 对话页时 0ms 还原完整 [ChatCatalog]（含 verifiedText）。
+  static final Map<String, ChatCatalog> _memoryCatalogs = {};
+
   SharedPreferences? _prefs;
+  Directory? _catalogDir;
 
   Future<SharedPreferences> _ensure() async =>
       _prefs ??= await SharedPreferences.getInstance();
+
+  Future<Directory?> _ensureCatalogDir() async {
+    if (_catalogDir != null) return _catalogDir;
+    try {
+      final base = await getApplicationSupportDirectory();
+      final dir = Directory(p.join(base.path, _catalogDirName));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      return _catalogDir = dir;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _safeFileName(String turnId) =>
+      '${turnId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.json';
+
+  Future<void> _writeCatalog(String turnId, ChatCatalog catalog) async {
+    _memoryCatalogs[turnId] = catalog;
+    final dir = await _ensureCatalogDir();
+    if (dir == null) return;
+    try {
+      final file = File(p.join(dir.path, _safeFileName(turnId)));
+      await file.writeAsString(jsonEncode(catalog.toJson()), flush: false);
+    } catch (_) {}
+  }
+
+  Future<ChatCatalog?> _readCatalog(String turnId) async {
+    final mem = _memoryCatalogs[turnId];
+    if (mem != null) return mem;
+    final dir = await _ensureCatalogDir();
+    if (dir == null) return null;
+    try {
+      final file = File(p.join(dir.path, _safeFileName(turnId)));
+      if (!await file.exists()) return null;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return null;
+      final catalog = ChatCatalog.tryFromJson(decoded);
+      if (catalog != null) _memoryCatalogs[turnId] = catalog;
+      return catalog;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _pruneCatalogs(Iterable<AiChatSession> keptSessions) async {
+    final keptIds = <String>{
+      for (final s in keptSessions)
+        for (final t in s.turns) t.id,
+    };
+    _memoryCatalogs.removeWhere((id, _) => !keptIds.contains(id));
+    final dir = await _ensureCatalogDir();
+    if (dir == null) return;
+    try {
+      final keptFiles = {for (final id in keptIds) _safeFileName(id)};
+      await for (final entity in dir.list()) {
+        if (entity is File && !keptFiles.contains(p.basename(entity.path))) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<List<AiChatSession>> _hydrateCatalogs(
+    List<AiChatSession> sessions,
+  ) async {
+    final hydrated = <AiChatSession>[];
+    for (final session in sessions) {
+      var changed = false;
+      final nextTurns = <AiChatTurn>[];
+      for (final turn in session.turns) {
+        if (turn.catalog == null &&
+            (turn.reply.catalog || turn.bookSnapshot != null)) {
+          final restored = await _readCatalog(turn.id);
+          if (restored != null) {
+            nextTurns.add(turn.copyWith(catalog: restored));
+            changed = true;
+            continue;
+          }
+        }
+        nextTurns.add(turn);
+      }
+      hydrated.add(changed ? session.copyWith(turns: nextTurns) : session);
+    }
+    return hydrated;
+  }
 
   Future<List<AiChatSession>> loadAll() async {
     final prefs = await _ensure();
@@ -231,7 +328,7 @@ class ChatSessionStore {
           if (item is Map) AiChatSession.fromJson(item),
       ];
       _sort(sessions);
-      return sessions;
+      return await _hydrateCatalogs(sessions);
     } catch (_) {
       return [];
     }
@@ -253,6 +350,11 @@ class ChatSessionStore {
       AiChatSession(id: _uuid.v4(), title: title);
 
   Future<List<AiChatSession>> saveSession(AiChatSession session) async {
+    for (final turn in session.turns) {
+      if (turn.catalog != null) {
+        await _writeCatalog(turn.id, turn.catalog!);
+      }
+    }
     final sessions = await loadAll();
     final idx = sessions.indexWhere((s) => s.id == session.id);
     if (idx >= 0) {
@@ -272,6 +374,7 @@ class ChatSessionStore {
         ..addAll(unpinned.take(keepUnpinned));
     }
     await _persist(sessions);
+    await _pruneCatalogs(sessions);
     return sessions;
   }
 
@@ -279,6 +382,7 @@ class ChatSessionStore {
     final sessions = await loadAll();
     sessions.removeWhere((s) => s.id == id);
     await _persist(sessions);
+    await _pruneCatalogs(sessions);
     return sessions;
   }
 
@@ -286,6 +390,7 @@ class ChatSessionStore {
     final sessions = await loadAll();
     sessions.removeWhere((s) => !s.isPinned);
     await _persist(sessions);
+    await _pruneCatalogs(sessions);
     return sessions;
   }
 
