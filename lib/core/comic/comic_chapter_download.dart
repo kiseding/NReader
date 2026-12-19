@@ -206,7 +206,11 @@ abstract final class ComicChapterDownload {
     final current = PublicBook.images(chapter);
     final target = index < current.length ? current[index].toString() : url;
     Future<Uint8List> checked(String link) async {
-      final bytes = await PublicBook.image(link, token);
+      final bytes = await PublicBook.image(
+        link,
+        token,
+        document: PublicBook.primary(chapter),
+      );
       if (!PublicBook.matchesImage(chapter, index, bytes)) {
         throw const FormatException('圖片內容已改變');
       }

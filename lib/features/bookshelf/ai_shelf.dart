@@ -90,6 +90,7 @@ class AiShelf {
     bool updating = false,
     CancelToken? token,
     List<BookChapter>? checkedAgainst,
+    Map<String, String> verifiedText = const {},
     ({String url, Uri previous, String? text})? switchChapter,
   }) async {
     if (toc.isEmpty ||
@@ -209,6 +210,24 @@ class AiShelf {
         book.totalChapterNum = result.chapters.length;
         book.latestChapterTitle = toc.last.title;
         book.fillChapterTitle(result.chapters);
+        if (web &&
+            book.bookKind == BookSourceKind.novel &&
+            verifiedText.isNotEmpty) {
+          final store = ReaderChapterContentStore(
+            chapterDao: provider.chapterDao,
+            contentDao: dao.attachedDatabase.readerChapterContentDao,
+          );
+          for (final row in result.chapters) {
+            final body = verifiedText[row.url];
+            if (body == null || row.isVip) continue;
+            await store.saveRawContent(
+              book: book,
+              chapter: row,
+              content: body,
+              saveChapterMetadata: false,
+            );
+          }
+        }
         if (web) book.lastCheckTime = DateTime.now().millisecondsSinceEpoch;
         await dao.upsert(book);
       }

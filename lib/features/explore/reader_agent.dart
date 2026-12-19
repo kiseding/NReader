@@ -27,7 +27,7 @@ class ReaderAgent {
     'required': ['title', 'kind'],
   };
 
-  static Map<String, dynamic> _tool(
+  static Map<String, dynamic> tool(
     String name,
     String description,
     Map<String, Object> properties,
@@ -46,9 +46,9 @@ class ReaderAgent {
     },
   };
 
-  static final _catalog = _tool(
+  static final _catalog = tool(
     'find_chapters',
-    '由手機搜尋書源、驗證免費章節，顯示可閱讀的結果。',
+    '啟動查找章節、選取正文或整理有序圖片直連。只給作品名時從第一章開始。',
     {
       'book': _book,
       'chapter': {'type': 'integer', 'minimum': 1, 'maximum': 999999},
@@ -56,7 +56,7 @@ class ReaderAgent {
     },
     ['book'],
   );
-  static final _recommend = _tool(
+  static final _recommend = tool(
     'recommend_books',
     '推薦一到三部作品。讀者指定小說或漫畫時，推薦文字與所有書卡都只列指定類別。',
     {
@@ -65,7 +65,7 @@ class ReaderAgent {
     },
     ['books', 'text'],
   );
-  static final _search = _tool(
+  static final _search = tool(
     'search_web',
     '搜尋作品名、作者、章號的公開網頁。結果僅是候選來源。',
     {

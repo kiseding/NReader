@@ -1,10 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
-import 'package:html/parser.dart' as html;
 import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
@@ -82,7 +78,9 @@ class ChatCatalog {
     this.index,
     this.local,
     this.shelfCopy,
+    this.verifiedText = const {},
   });
+  final Map<String, String> verifiedText;
   final ({Book info, List<BookChapter> toc})? shelfCopy;
   final String source;
   final Uri? index;
@@ -156,163 +154,6 @@ String _key(String text) =>
     UiLanguageText.toSimplified(text)
         .toLowerCase()
         .replaceAll(RegExp(r'[\s《》]'), '');
-
-/// Public metadata only. No cookies, chapter requests, model URLs or redirects.
-const _host = 'ac.qq.com';
-
-Uri? comicIndex(String page, String name) {
-  final matches = <Uri>{};
-  for (final anchor in html.parse(page).querySelectorAll('a[title][href]')) {
-    if (_key(anchor.attributes['title']!) != _key(name)) continue;
-    final path = anchor.attributes['href']!;
-    if (RegExp(r'^/Comic/comicInfo/id/\d+$').hasMatch(path)) {
-      matches.add(Uri.https(_host, path));
-    }
-  }
-  return matches.length == 1 ? matches.single : null;
-}
-
-ChatCatalog? comicDirectory(
-  String page,
-  String name,
-  Uri index, {
-  String author = '',
-}) {
-  final doc = html.parse(page);
-  if (_key(doc.querySelector('h1')?.text ?? '') != _key(name)) return null;
-  if (author.isNotEmpty &&
-      !doc
-          .querySelectorAll('.works-author-name')
-          .any((node) => _key(node.text) == _key(author))) {
-    return null;
-  }
-  final id = index.pathSegments.last;
-  final valid = RegExp('^/ComicView/index/id/$id/cid/[0-9]+\$');
-  final entries = <String, CatalogEntry>{};
-  final date = RegExp(r'\d{4}-\d{2}-\d{2}');
-  for (final item in doc.querySelectorAll('.works-chapter-item')) {
-    final link = item.querySelector('a[href]');
-    final path = link?.attributes['href'] ?? '';
-    final title = link?.text.trim() ?? '';
-    if (!valid.hasMatch(path) || title.isEmpty) continue;
-    entries[path] = CatalogEntry(
-      title,
-      url: Uri.https(_host, path),
-      locked:
-          item.querySelector('.ui-icon-pay') != null ||
-          item.querySelector('.ui-icon-free') == null,
-      date: date.firstMatch(link?.attributes['title'] ?? '')?.group(0) ?? '',
-    );
-  }
-  if (entries.isEmpty) return null;
-  final latest = doc.querySelector('.works-ft-new')?.attributes['href'];
-  if (latest != entries.keys.first && latest != entries.keys.last) return null;
-  final rows = entries.values.toList();
-  return ChatCatalog(
-    _host,
-    latest == entries.keys.first ? rows : rows.reversed.toList(),
-    index: index,
-  );
-}
-
-// This provider only needs two fixed page types. Skip the provider when the
-// site's rules change to restrict either path or require a different pace.
-bool allowsComicLookup(String rules, Uri url) {
-  var applies = false;
-  var grouped = false;
-  for (final line in const LineSplitter().convert(rules)) {
-    final row = line.split('#').first.trim();
-    final split = row.indexOf(':');
-    if (split < 1) continue;
-    final key = row.substring(0, split).trim().toLowerCase();
-    final value = row.substring(split + 1).trim();
-    if (key == 'user-agent') {
-      final agent = value.toLowerCase();
-      applies = (grouped && applies) || agent == '*' || agent == 'nreader';
-      grouped = true;
-      continue;
-    }
-    grouped = false;
-    if (!applies || value.isEmpty) continue;
-    if (key == 'crawl-delay' || key == 'request-rate') return false;
-    if (key == 'disallow' &&
-        url.path.startsWith(
-          value.split('*').first.replaceFirst(RegExp(r'\$$'), ''),
-        )) {
-      return false;
-    }
-  }
-  return true;
-}
-
-Future<ChatCatalog?> publicComic(CatalogQuery query, CancelToken token) async {
-  final book = query.book;
-  if (book.kind != 'comic') return null;
-  final name = UiLanguageText.toSimplified(book.title);
-  if (name == '.' || name == '..' || name.contains(RegExp(r'[/\\?#]'))) {
-    return null;
-  }
-  final client = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 5),
-      receiveTimeout: const Duration(seconds: 8),
-      followRedirects: false,
-      headers: {'User-Agent': 'Nreader/1.0'},
-    ),
-  );
-  Future<String> read(Uri url) async {
-    final response = await client.getUri<ResponseBody>(
-      url,
-      options: Options(responseType: ResponseType.stream),
-      cancelToken: token,
-    );
-    final bytes = BytesBuilder(copy: false);
-    await for (final block in response.data!.stream) {
-      if (bytes.length + block.length > 3000000) throw const FormatException();
-      bytes.add(block);
-    }
-    return utf8.decode(bytes.takeBytes());
-  }
-
-  try {
-    final search = Uri(
-      scheme: 'https',
-      host: _host,
-      pathSegments: ['Comic', 'searchList', 'search', name],
-    );
-    final rules = await read(Uri.https(_host, '/robots.txt'));
-    if (!allowsComicLookup(rules, search)) return null;
-    final result = await read(search);
-    final index = await compute(_parseSearch, (result, name));
-    if (index == null ||
-        token.isCancelled ||
-        !allowsComicLookup(rules, index)) {
-      return null;
-    }
-    final page = await read(index);
-    return await compute(_parseDirectory, (page, name, index, book.author));
-  } finally {
-    client.close(force: true);
-  }
-}
-
-/// Preserve a known latest number while letting the server collect page URLs.
-Future<ChatCatalog?> comicProgress(
-  CatalogQuery query,
-  CancelToken token,
-) async {
-  try {
-    final catalog = await publicComic(query, token);
-    if (catalog != null) query.accepts(catalog);
-  } on Exception {
-    if (token.isCancelled) rethrow;
-  }
-  return null;
-}
-
-Uri? _parseSearch((String, String) input) => comicIndex(input.$1, input.$2);
-ChatCatalog? _parseDirectory((String, String, Uri, String) input) =>
-    comicDirectory(input.$1, input.$2, input.$3, author: input.$4);
 
 Future<ChatCatalog?> sourceCatalog(
   CatalogQuery query,

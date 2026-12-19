@@ -11,6 +11,7 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 
 import 'chat_catalog.dart';
 import 'chat_reply.dart';
+import 'reading_tools.dart';
 
 /// Only independent search results and previously checked sources enter the reader.
 class MobileCatalog {
@@ -19,9 +20,11 @@ class MobileCatalog {
     this.endpoint,
     this.search,
     this.openPages,
+    this.services,
     this.candidates = const [],
   });
   final List<Uri> candidates;
+  final AgentServices? services;
   final AiShelf shelf;
   final String? endpoint;
   final Future<List<Uri>> Function(String, CancelToken)? search;
@@ -39,11 +42,6 @@ class MobileCatalog {
     if (token.isCancelled) return [];
     if (endpoint != null && endpoint != config.identity) {
       throw const CatalogFailure('服務已變更，請開新對話。');
-    }
-    if (config.engine != SearchEngine.disabled &&
-        comic &&
-        title.toLowerCase() == 'xkcd') {
-      return [Uri.https('xkcd.com', '/archive/')];
     }
     final client = AgentServices(config);
     try {
@@ -76,6 +74,70 @@ class MobileCatalog {
     );
     final saved = await shelf.provider.bookDao.getByUrl(book.bookUrl);
     return _find(saved ?? book, query, token);
+  }
+
+  /// 模型有時省略作者。只把已核對過、書架也有的同一章指回原書，
+  /// 不把新目錄寫到舊書，也不以書名猜測兩本書相同。
+  Future<ChatCatalog?> existingCopy(ChatCatalog found) async {
+    final copy = found.shelfCopy;
+    if (copy == null || !PublicBook.owns(copy.info) || found.entries.isEmpty) {
+      return null;
+    }
+    final info = copy.info;
+    final title = publicKey(info.name);
+    final books = await shelf.books();
+    if (title.isEmpty || books.any((b) => b.bookUrl == info.bookUrl)) {
+      return null;
+    }
+    final saved = books
+        .where(
+          (b) =>
+              PublicBook.owns(b) &&
+              b.bookKind == info.bookKind &&
+              publicKey(b.name) == title &&
+              b.author.isEmpty != info.author.isEmpty,
+        )
+        .singleOrNull;
+    if (saved == null) return null;
+    final toc = await shelf.provider.chapterDao.getByBook(saved.bookUrl);
+    final entries = <CatalogEntry>[];
+    for (final entry in found.entries) {
+      final number = entry.number;
+      if (number == null || entry.locked || entry.url == null) return null;
+      final row = toc
+          .where((r) => publicNumber(r.title) == number)
+          .singleOrNull;
+      if (row == null || row.isVip || PublicBook.primary(row) != entry.url) {
+        return null;
+      }
+      final verified = copy.toc
+          .where((r) => r.url == entry.chapterUrl)
+          .singleOrNull;
+      if (verified == null ||
+          verified.baseUrl != row.baseUrl ||
+          verified.isVip ||
+          PublicBook.primary(verified) != entry.url ||
+          publicNumber(verified.title) != number) {
+        return null;
+      }
+      if (info.bookKind == BookSourceKind.comic &&
+          !PublicBook.sameVerifiedImages(row, verified)) {
+        return null;
+      }
+      entries.add(
+        CatalogEntry(
+          entry.title,
+          url: entry.url,
+          chapterUrl: row.url,
+          pages: entry.pages,
+        ),
+      );
+    }
+    return ChatCatalog(
+      found.source,
+      entries,
+      shelfCopy: (info: saved, toc: toc),
+    );
   }
 
   Future<ChatCatalog?> _find(
@@ -132,6 +194,7 @@ class MobileCatalog {
         return ChatCatalog(
           book.originName,
           entries,
+          verifiedText: Map.unmodifiable(reader.verifiedText),
           shelfCopy: (info: book, toc: toc),
         );
       } finally {
@@ -146,6 +209,17 @@ class MobileCatalog {
     }
 
     try {
+      final agent = services;
+      if (agent != null && !updating && excludedHost == null) {
+        await ChineseUtils.initialize();
+        final tools = ReadingTools(agent, reader, query, token);
+        final initial = bingBookQuery(book.name, comic: comic);
+        return await tools.run(
+          initial,
+          candidates,
+          (index) => read([index], allowPartial: true),
+        );
+      }
       if (known.isNotEmpty) {
         try {
           final cached = await read(known);
@@ -201,6 +275,8 @@ class MobileCatalog {
           '搜尋傳回 ${{...results, ...candidates}.length} 個網頁來源，手機未能核對目標章節可免費閱讀。可指定其他章號再試。',
         );
       }
+    } on AgentFailure catch (e) {
+      throw CatalogFailure(e.message);
     } finally {
       web.close();
     }

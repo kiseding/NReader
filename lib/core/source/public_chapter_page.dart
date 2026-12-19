@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 import 'package:night_reader/core/chinese/ui_language.dart';
@@ -7,8 +5,6 @@ import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/utils/string_utils.dart';
 
 import 'public_pages.dart';
-
-part 'public_serial_page.dart';
 
 final publicRestricted = RegExp(
   r'付[费費]|[试試][读讀看]|VIP|[请請]先?登[录錄入]|登[錄录入][后後]|[购購][买買]本|[会會][员員][专專]享|解[锁鎖]本|[驗验][證证][碼码]|captcha|preview only|sign in to read|subscribe to (read|continue)',
@@ -28,23 +24,24 @@ int? publicNumber(String text) {
   return n >= 0 && n <= 999999 ? n : null;
 }
 
-const _floors =
-    '.l_post,.j_l_post,[data-floor],[data-post-no],.forum-post,.post-floor,.message--post,[data-post-number]';
+const _floors = '[data-floor],[data-post-no],[data-post-number]';
 const _noise =
-    'script,style,svg,form,iframe,noscript,footer,aside,blockquote,q,.quote,.quoted,.reply,.replies,.comment,.comments,.lzl_panel,.j_lzl_container,.lzl_single_post,.avatar,.author_avatar,.signature,.emoji,.smiley,.ad,.advertisement,[data-quote],.BDE_Smiley,.BDE_Emotion,.bbCodeBlock--quote,.post-quote,.post-signature,.reply-list,.comment-list';
+    'script,style,svg,iframe,noscript,footer,aside,blockquote,q,.quote,.quoted,.reply,.replies,.comment,.comments,.avatar,.signature,.emoji,.smiley,.ad,.advertisement,[data-quote],.post-quote,.post-signature,.reply-list,.comment-list,[hidden]';
 
 /// Parse only a static document. Forum pages never fall through to generic
 /// selectors, even if the markup changed and the first post is missing.
 class PublicChapterPage {
   PublicChapterPage(this.uri, String source) : doc = html.parse(source) {
+    if (doc.querySelector(
+          'input[type=password],.paywall,.login-wall,[data-paywall],.captcha',
+        ) !=
+        null) {
+      throw const FormatException();
+    }
     for (final node in doc.querySelectorAll(_noise)) {
       node.remove();
     }
-    if (doc.querySelector(
-              '.captcha,.paywall,.login-wall,[data-paywall],input[type=password]',
-            ) !=
-            null ||
-        publicRestricted.hasMatch(heading)) {
+    if (publicRestricted.hasMatch(heading)) {
       throw const FormatException();
     }
   }
@@ -65,26 +62,14 @@ class PublicChapterPage {
     return (index: index, total: total, owner: _thread.owner);
   }
 
-  bool get _wiki =>
-      uri.host == 'zh.wikisource.org' && uri.path.startsWith('/wiki/');
-  bool get _xkcd =>
-      uri.host == 'xkcd.com' &&
-      (doc.querySelector('title')?.text.startsWith('xkcd') ?? false);
-  static final _issue = RegExp(r'^/([1-9]\d{0,5})/$');
-  bool get _classic =>
-      const {'www.gushiwen.cn', 'www.guwendao.net'}.contains(uri.host) &&
-      uri.path.startsWith('/guwen/book');
-
+  late final headings = doc
+      .querySelectorAll('h1,h2,title,[itemprop=headline]')
+      .map((e) => e.text.trim())
+      .where((v) => v.isNotEmpty && v.length <= 200)
+      .toList();
   late final heading =
-      ((_classic ? doc.querySelector('h1 b')?.text : null) ??
-              doc.querySelector('.core_title_txt,.thread-title,h1')?.text ??
-              doc.querySelector('title')?.text ??
-              '')
-          .trim();
+      doc.querySelector('h1')?.text.trim() ?? headings.firstOrNull ?? '';
   late final forum =
-      uri.host == 'tieba.baidu.com' ||
-      uri.host.endsWith('.tieba.baidu.com') ||
-      RegExp(r'^(forum|bbs)\.').hasMatch(uri.host) ||
       RegExp(
         r'/(threads?|forums?|bbs|viewtopic)([./-]|$)',
         caseSensitive: false,
@@ -97,21 +82,19 @@ class PublicChapterPage {
 
   bool matches(String title, String author) {
     final work = publicKey(title);
-    if (_xkcd) {
-      return work == 'xkcd' &&
-          (author.isEmpty || publicKey(author) == 'randallmunroe');
-    }
+    if (work.isEmpty) return false;
     final key = publicKey(heading);
     final meta = doc
         .querySelector('meta[property="og:novel:book_name"]')
         ?.attributes['content'];
     if (meta != null && publicKey(meta) != work) return false;
+    final boundary = RegExp(
+      '(?:^|[-_：:（(/|])${RegExp.escape(work)}(?:\$|第|[0-9]|[-_：:（(/|]|目[录錄]|漫[画畫]|小[说說]|最新)',
+    );
     if (meta == null &&
-        key != work &&
-        !(_wiki && key.startsWith('$work/第')) &&
-        !heading.contains('《$title》') &&
-        !RegExp('^${RegExp.escape(work)}(?:第|[-_：:（(]|目[录錄]|漫[画畫]|小[说說]|最新)')
-            .hasMatch(key)) {
+        !headings.any(
+          (v) => boundary.hasMatch(publicKey(v)) || v.contains('《$title》'),
+        )) {
       return false;
     }
     if (!work.contains('番外') && key.contains('番外')) return false;
@@ -130,119 +113,441 @@ class PublicChapterPage {
   }
 
   bool isChapter(String title, String author, int n) {
-    if (_hongxiu) return _novelChapter(title, author, n);
-    if (_kk) return _comicChapter(title, n);
-    if (_xkcd) {
-      final image = doc.querySelector('#comic img')?.attributes['src'];
-      return matches(title, author) &&
-          uri.path == '/$n/' &&
-          doc.querySelector('a[href="https://xkcd.com/$n"]') != null &&
-          image != null &&
-          link(image).host == 'imgs.xkcd.com' &&
-          doc.querySelector('#ctitle') != null;
-    }
-    if (publicNumber(heading) != n || _number.allMatches(heading).length != 1) {
+    final by = doc.querySelector(
+      'meta[name=author],[rel=author],[itemprop=author],meta[property="og:novel:author"]',
+    );
+    if (by != null &&
+        author.isNotEmpty &&
+        publicKey(by.attributes['content'] ?? by.text) != publicKey(author)) {
       return false;
     }
-    if (forum ||
-        doc.querySelector('meta[property="og:novel:book_name"]') != null ||
-        !heading.startsWith('第')) {
-      return matches(title, author);
+    final identified = matches(title, author);
+    if (!identified &&
+        (forum ||
+            !heading.startsWith('第') ||
+            headings.any(
+              (h) => publicNumber(h) != null && !h.startsWith('第'),
+            ) ||
+            doc.querySelector('meta[property="og:novel:book_name"]') != null)) {
+      return false;
     }
-    return true;
+    for (final label in [heading, ...headings]) {
+      final number = publicNumber(label);
+      if (number != null) {
+        return number == n &&
+            _number.allMatches(label).length == 1 &&
+            !publicRestricted.hasMatch(label);
+      }
+    }
+    if (identified &&
+        _permalinkNumber(uri) == n &&
+        doc.querySelectorAll('link[rel=canonical][href],a[href]').any((e) {
+          final path = Uri.tryParse(e.attributes['href']!);
+          if (path == null) return false;
+          final target = uri.resolveUri(path);
+          return target.scheme == uri.scheme &&
+              target.host == uri.host &&
+              _permalinkNumber(target) == n;
+        })) {
+      return true;
+    }
+    return identified &&
+        headings.any(
+          (label) => RegExp(
+            '^${RegExp.escape(publicKey(title))}0*$n(?![0-9.][0-9])(?:[.、:： -]|\$)',
+          ).hasMatch(publicKey(label)),
+        );
   }
 
-  bool get hasExplicitPageCount => _kk;
+  static int? _permalinkNumber(Uri url) =>
+      int.tryParse(RegExp(r'^/(\d{1,6})/?$').firstMatch(url.path)?[1] ?? '');
 
-  bool get _paginated =>
-      doc.querySelector('a[rel=next],.pagination .next,.next-page') != null;
-
-  bool _locked(Element a) =>
-      publicRestricted.hasMatch(a.text) ||
-      a.querySelector('.lock,.vip,.pay,.ui-icon-pay,[data-paid="1"]') != null ||
-      RegExp(r'vip|lock|pay', caseSensitive: false).hasMatch(a.className) ||
-      a.attributes['data-paid'] == '1';
-
-  List<BookChapter> directory({required bool comic}) {
-    if (_hongxiu || _kk) return _paginated ? [] : _serialDirectory(comic);
-    final chapters = <int, BookChapter>{};
-    if (_xkcd) {
-      if (!comic || uri.path != '/archive/') return [];
-      for (final a in doc.querySelectorAll('#middleContainer a[href]')) {
-        final path = a.attributes['href']!;
-        final match = _issue.firstMatch(path);
-        if (match == null || a.text.trim().isEmpty) continue;
-        final n = int.parse(match[1]!);
-        if (chapters.containsKey(n) || chapters.length >= 10000) {
-          throw const FormatException();
-        }
-        chapters[n] = BookChapter(
-          title: '第$n話 ${a.text.trim()}',
-          url: link(path).toString(),
-          baseUrl: uri.toString(),
-        );
+  static final _lock = RegExp(
+    r'(?:^|[-_\s])(vip|lock(?:ed)?|pay|paid|paywall)(?:$|[-_\s])',
+    caseSensitive: false,
+  );
+  bool lockedLink(Element anchor) => _locked(anchor);
+  bool _locked(Element node) {
+    for (Element? e = node; e != null && e != doc.body; e = e.parent) {
+      if (_lock.hasMatch(e.className) ||
+          e.attributes['data-paid'] == '1' ||
+          e.attributes['data-locked'] == 'true') {
+        return true;
       }
-      return [for (final n in chapters.keys.toList()..sort()) chapters[n]!];
+      if (e == node || e.localName == 'li') {
+        if (publicRestricted.hasMatch(e.text) ||
+            e
+                .querySelectorAll('[class*=price]')
+                .any(
+                  (p) => !RegExp(
+                    r'^(?:免[費费]|free|0)$',
+                    caseSensitive: false,
+                  ).hasMatch(p.text.trim()),
+                ) ||
+            e
+                .querySelectorAll('[class]')
+                .any((c) => _lock.hasMatch(c.className))) {
+          return true;
+        }
+      }
+      if (e != node && e.children.isNotEmpty) {
+        final h = e.children.first;
+        if (const {'h2', 'h3', 'h4', 'legend'}.contains(h.localName) &&
+            (publicRestricted.hasMatch(h.text) || h.text.trim() == '未知')) {
+          return true;
+        }
+      }
     }
+    return false;
+  }
+
+  /// Link labels and targets stay paired, including when a page lists chapters
+  /// newest first. An ambiguous chapter number never picks an arbitrary URL.
+  List<BookChapter> directory({required bool comic}) {
     final single = publicNumber(heading);
     if (single != null) {
-      if (_number.allMatches(heading).length != 1 ||
-          split ||
-          (comic
-              ? _number.firstMatch(heading)![2] == '章'
-              : ['话', '話'].contains(_number.firstMatch(heading)![2]))) {
+      final unit = _number.firstMatch(heading)![2];
+      if (split ||
+          _number.allMatches(heading).length != 1 ||
+          (comic ? unit == '章' : ['話', '话'].contains(unit))) {
         return [];
       }
       return [
         BookChapter(
           title: _number.firstMatch(heading)![0]!,
-          url: uri.toString(),
-          baseUrl: uri.toString(),
+          url: '$uri',
+          baseUrl: '$uri',
         ),
       ];
     }
-    if (forum || _paginated) {
+    if (forum || _incomplete) {
       return [];
     }
-    final root =
-        (_classic ? doc.querySelector('.bookcont') : null) ??
-        (_wiki
-            ? doc.querySelector('#mw-content-text .mw-parser-output')
-            : null) ??
-        doc.querySelector(
-          '#list,.chapter-list,.chapters,#chapters,.chapterlist,.catalog,.volume-list,.novel-chapter-grid,[data-chapters]',
-        ) ??
-        doc.querySelector('main');
-    if (root == null) return [];
+    final rows = <int, BookChapter>{};
+    final volumes = <int, Map<int, BookChapter>>{};
+    final listedNumbers = <int, Set<int>>{};
+    final volumeNames = <int, String>{};
+    var volume = 0;
+    var volumeLocked = false;
     final seen = <Uri, int>{};
-    for (final a in root.querySelectorAll('a[href]')) {
-      final label = a.text.trim();
-      final match = _number.firstMatch(label);
-      if (match == null ||
-          match.start != 0 ||
-          label.length > 160 ||
-          (comic ? match[2] == '章' : ['话', '話'].contains(match[2]))) {
+    final ambiguous = <int>{};
+    for (final a in doc.querySelectorAll('h2,h3,h4,a[href]')) {
+      if (a.localName != 'a') {
+        final label = a.text.trim();
+        final v = _volume.firstMatch(label);
+        if (v != null && label.length <= 80) {
+          volume = _volumeNumber(v);
+          volumeNames[volume] = label;
+          volumeLocked = _locked(a);
+        } else if (volume > 0 && RegExp(r'^(番外|外傳|外传|相關|相关)').hasMatch(label)) {
+          volume = -1;
+        }
+        continue;
+      }
+      if (volume < 0) continue;
+      var label = (a.querySelector('strong')?.text ?? a.text).trim();
+      if (label.isEmpty) label = a.attributes['title'] ?? '';
+      if (label.length > 160 || RegExp(r'公告|休刊|停更|^\d+\.\d').hasMatch(label)) {
+        continue;
+      }
+      if (comic && !label.startsWith('第')) {
+        final m = RegExp(r'^(\d{1,6})(?:[.、\s]+(.+))?$').firstMatch(label);
+        if (a.parent?.localName == 'nav') continue;
+        if (m == null) {
+          final ref = Uri.tryParse(a.attributes['href']!);
+          final number = ref == null ? null : _permalinkNumber(ref);
+          if (number == null || label.isEmpty) continue;
+          label = '第$number話 $label';
+        } else {
+          label = '第${m[1]}話 ${m[2] ?? ''}'.trim();
+        }
+      }
+      final m = _number.firstMatch(label);
+      if (m == null ||
+          m.start != 0 ||
+          (comic ? m[2] == '章' : ['話', '话'].contains(m[2]))) {
         continue;
       }
       final n = publicNumber(label);
       if (n == null) continue;
-      final url = link(a.attributes['href']!);
-      if (url.origin != uri.origin ||
-          url == uri ||
-          seen.containsKey(url) && seen[url] != n ||
-          chapters[n] != null && chapters[n]!.url != url.toString()) {
+      // A labelled chapter with no usable href still occupies its position.
+      // Never synthesize a URL for it or renumber the following volume.
+      if (volume > 0) (listedNumbers[volume] ??= {}).add(n);
+      final href = a.attributes['href']!.trim();
+      if (href.isEmpty || href.startsWith('#')) continue;
+      final path = Uri.tryParse(href);
+      if (path == null) continue;
+      final url = uri.resolveUri(path).removeFragment();
+      if (!PublicPages.valid(url) || url.origin != uri.origin || url == uri) {
+        continue;
+      }
+      if (seen.containsKey(url) && seen[url] != n) {
         throw const FormatException();
       }
       seen[url] = n;
-      chapters[n] = BookChapter(
+      if (seen.length > 10000) throw const FormatException();
+      final bucket = volume > 0 ? volumes.putIfAbsent(volume, () => {}) : rows;
+      if (bucket[n] != null && bucket[n]!.url != '$url') ambiguous.add(n);
+      bucket[n] = BookChapter(
         title: label,
-        url: url.toString(),
-        baseUrl: uri.toString(),
-        isVip: _locked(a) || chapters[n]?.isVip == true,
+        url: '$url',
+        baseUrl: '$uri',
+        isVip: volumeLocked || _locked(a) || bucket[n]?.isVip == true,
       );
-      if (chapters.length > 10000) throw const FormatException();
     }
-    return [for (final n in chapters.keys.toList()..sort()) chapters[n]!];
+    // Numbered volumes sometimes restart at 1. Keep the local number for
+    // verification, and only compute offsets for an unbroken run of volumes.
+    final restart = listedNumbers.values.where((v) => v.contains(1)).length > 1;
+    var offset = 0;
+    var expected = 1;
+    if (restart) rows.clear();
+    for (final v in volumes.keys.toList()..sort()) {
+      final part = volumes[v]!;
+      final listed = listedNumbers[v]!;
+      if (restart &&
+          (v != expected++ || !listed.contains(1) || ambiguous.isNotEmpty)) {
+        break;
+      }
+      for (final entry in part.entries) {
+        final number = entry.key + offset;
+        var row = entry.value;
+        if (restart) {
+          row = row.copyWith(
+            title:
+                '第$number${comic ? '話' : '章'} · ${volumeNames[v]} ${row.title}',
+          );
+          row.putVariable(_volumeKey, '$v');
+          row.putVariable(_localKey, '${entry.key}');
+        }
+        if (rows[number] != null && rows[number]!.url != row.url) {
+          ambiguous.add(number);
+        }
+        rows[number] = row;
+      }
+      if (restart) {
+        if (listed.any((n) => n < 1 || n > listed.length)) {
+          break;
+        }
+        offset += listed.length;
+      }
+    }
+    return [
+      for (final n in rows.keys.toList()..sort())
+        if (!ambiguous.contains(n)) rows[n]!,
+    ];
+  }
+
+  static final _volume = RegExp(
+    r'第\s*(\d{1,5}|[零〇一二兩两三四五六七八九十百千萬万]{1,12})\s*卷',
+  );
+  static int _volumeNumber(RegExpMatch m) =>
+      int.tryParse(m[1]!) ?? StringUtils.chineseNumToInt(m[1]!);
+  static const _volumeKey = 'public.volume';
+  static const _localKey = 'public.localNumber';
+
+  bool confirms(String title, String author, BookChapter row) {
+    final volume = int.tryParse(row.getVariable(_volumeKey));
+    final local =
+        int.tryParse(row.getVariable(_localKey)) ?? publicNumber(row.title);
+    if (local == null || !isChapter(title, author, local)) return false;
+    if (volume == null) return true;
+    final numbers = headings
+        .expand(_volume.allMatches)
+        .map(_volumeNumber)
+        .toSet();
+    return numbers.singleOrNull == volume;
+  }
+
+  late final bool _incomplete =
+      doc.querySelector(
+            '.next-page,.prev-page,.pagination .next,.pagination .prev',
+          ) !=
+          null ||
+      doc
+          .querySelectorAll('a')
+          .any(
+            (a) =>
+                (a.attributes['rel'] == 'next' &&
+                    !RegExp(
+                      r'下[一個个]?[話话章回集]|next (chapter|episode)',
+                      caseSensitive: false,
+                    ).hasMatch(a.text) &&
+                    _permalinkNumber(uri) == null) ||
+                RegExp(
+                  r'^([上下]一[页頁]|next page|previous page)$',
+                  caseSensitive: false,
+                ).hasMatch(a.text.trim()),
+          );
+
+  /// Group content by its actual DOM parent, independent of domain, CSS names
+  /// or URL paths. Keep the opaque group IDs local to this document.
+  late final List<String> textBlocks = _textBlocks();
+  List<String> _textBlocks() {
+    if (_incomplete) return [];
+    final groups = <Element, List<String>>{};
+    final roots = forum ? _thread.bodies : [doc.body!];
+    for (final root in roots) {
+      final skipped = <Element>{};
+      for (final el in [root, ...root.querySelectorAll('*')]) {
+        if (skipped.contains(el.parent) ||
+            el.localName == 'a' ||
+            el.localName == 'nav' ||
+            el.localName == 'table' ||
+            el.localName == 'header' ||
+            el.localName == 'form') {
+          skipped.add(el);
+          continue;
+        }
+        if (el.localName == 'p') {
+          skipped.add(el);
+          if (el.querySelector('a') == null && el.text.trim().isNotEmpty) {
+            (groups[el.parent ?? el] ??= []).add(el.text.trim());
+          }
+          continue;
+        }
+        final direct = el.nodes
+            .whereType<Text>()
+            .map((t) => t.text)
+            .join('\n')
+            .trim();
+        if (direct.isEmpty) continue;
+        if (el.children.any((c) => c.localName == 'a') && direct.length < 100) {
+          continue;
+        }
+        final parent =
+            el == root ||
+                el.localName == 'article' ||
+                el.querySelector('br') != null
+            ? el
+            : el.parent ?? el;
+        if (el.children.isEmpty || direct.length >= 100) {
+          if (RegExp(r'^h[1-6]$').hasMatch(el.localName ?? '')) continue;
+          (groups[parent] ??= []).add(direct);
+        }
+      }
+    }
+    final blocks = <String>[];
+    for (final group in groups.entries) {
+      final text = group.value.join('\n').trim();
+      if (text.length < 100 ||
+          text.length > 300000 ||
+          _locked(group.key) ||
+          publicRestricted.hasMatch(text) ||
+          RegExp(r'[\uE000-\uF8FF]|<\s*img|\uFFFD').hasMatch(text)) {
+        continue;
+      }
+      blocks.add(text);
+    }
+    return blocks..sort((a, b) => b.length.compareTo(a.length));
+  }
+
+  String text({int block = 0}) {
+    if (block < 0 || block >= textBlocks.length) {
+      throw const FormatException('沒有完整正文');
+    }
+    return textBlocks[block];
+  }
+
+  bool get hasExplicitPageCount => !forum;
+  final imageOrder = <String>[];
+  late final List<List<Uri>> imageGroups = _imageGroups();
+  List<List<Uri>> _imageGroups() {
+    if (_incomplete) return [];
+    final groups = <Element, List<Element>>{};
+    for (final root in forum ? _thread.bodies : [doc.body!]) {
+      final images = root.querySelectorAll('img');
+      if (images.length > 1000) throw const FormatException();
+      final single = <Element, bool>{};
+      for (final img in images) {
+        var parent = img.parent!;
+        while (parent != root &&
+            parent.parent != root &&
+            parent.parent != null &&
+            (single[parent] ??=
+                parent.children.length == 1 ||
+                parent.querySelectorAll('img').length == 1)) {
+          parent = parent.parent!;
+        }
+        if (parent == doc.body || _locked(img)) continue;
+        (groups[forum ? _thread.bodies.first : parent] ??= []).add(img);
+      }
+    }
+    final valid = <(List<Uri>, String)>[];
+    final counters = doc
+        .querySelectorAll('p,span')
+        .map(
+          (e) => RegExp(r'^1\s*/\s*(\d{1,5})$').firstMatch(e.text.trim())?[1],
+        )
+        .whereType<String>()
+        .toSet();
+    for (final group in groups.values) {
+      if (group.length > 180) continue;
+      try {
+        final links = <(int?, Uri)>[];
+        for (final img in group) {
+          final attrs = img.attributes;
+          final src =
+              [
+                    'data-original',
+                    'data-original-src',
+                    'data-actualsrc',
+                    'data-lazy-src',
+                    'data-src',
+                    'src',
+                  ]
+                  .map((k) => attrs[k])
+                  .whereType<String>()
+                  .where((s) => s.isNotEmpty)
+                  .firstOrNull;
+          if (src == null) throw const FormatException();
+          final page =
+              attrs['data-page'] ??
+              attrs['data-page-number'] ??
+              img.parent?.attributes['data-index'];
+          final alt = RegExp(r'第\s*(\d+)\s*[页頁]')
+              .firstMatch(attrs['alt'] ?? '')?[1];
+          if (!forum && page != null && alt != null && page != alt) {
+            throw const FormatException();
+          }
+          links.add((
+            forum || page == null && alt == null
+                ? null
+                : int.parse(page ?? alt!),
+            link(src),
+          ));
+        }
+        if (links.any((e) => e.$1 != null)) {
+          if (links.any((e) => e.$1 == null)) continue;
+          links.sort((a, b) => a.$1!.compareTo(b.$1!));
+          final start = links.first.$1!;
+          if (start < 0 ||
+              start > 1 ||
+              links.indexed.any((e) => e.$2.$1 != start + e.$1)) {
+            continue;
+          }
+        }
+        final urls = links.map((e) => e.$2).toList();
+        if (urls.toSet().length != urls.length) continue;
+        if (!forum &&
+            counters.length == 1 &&
+            int.parse(counters.single) != urls.length) {
+          continue;
+        }
+        valid.add((urls, links.first.$1 == null ? 'document' : 'page_number'));
+      } on FormatException {
+        continue;
+      }
+    }
+    valid.sort((a, b) => b.$1.length.compareTo(a.$1.length));
+    imageOrder.addAll(valid.map((g) => g.$2));
+    return valid.map((g) => g.$1).toList();
+  }
+
+  List<Uri> images({int group = 0}) {
+    if (group < 0 || group >= imageGroups.length) {
+      throw const FormatException('沒有完整圖片');
+    }
+    return imageGroups[group];
   }
 
   late final _thread = _originalBodies();
@@ -250,15 +555,11 @@ class PublicChapterPage {
     final rows = <int, ({String author, Element node})>{};
     for (final floor in doc.querySelectorAll(_floors)) {
       final attrs = floor.attributes;
-      final data = jsonDecode(attrs['data-field'] ?? '{}');
-      if (data is! Map) throw const FormatException();
       final authors = <String>{
-        if (data['author'] case {'user_id': final Object id}) '$id',
         ?attrs['data-author-id'],
         ?attrs['data-user-id'],
       };
       final numbers = <String>{
-        if (data['content'] case {'post_no': final Object n}) '$n',
         ?attrs['data-floor'],
         ?attrs['data-post-no'],
         ?attrs['data-post-number'],
@@ -299,7 +600,7 @@ class PublicChapterPage {
       if (row.author != owner) continue;
       final body = row.node
           .querySelectorAll(
-            '.d_post_content,.j_d_post_content,.post-content,.post-body,.post_message,.message-body,.t_f,[data-post-body]',
+            '.post-content,.post-body,.message-body,[data-post-body]',
           )
           .singleOrNull;
       if (body == null ||
@@ -310,121 +611,5 @@ class PublicChapterPage {
       bodies.add(body);
     }
     return (owner: owner, bodies: bodies);
-  }
-
-  List<Element> _bodies() {
-    // On xkcd rel=next navigates to a different issue, not another page.
-    if (_xkcd) {
-      final body = doc.querySelectorAll('#comic').singleOrNull;
-      if (body == null ||
-          body.querySelectorAll('img').length != 1 ||
-          publicRestricted.hasMatch(body.text)) {
-        throw const FormatException();
-      }
-      return [body];
-    }
-    if (_wiki) {
-      final root = doc.querySelector('#mw-content-text .mw-parser-output');
-      if (root == null || root.querySelectorAll('p').length < 2) {
-        throw const FormatException();
-      }
-      for (final nav in root.querySelectorAll(
-        '#headerContainer,.noprint,.mw-editsection,.navigation-not-searchable,table',
-      )) {
-        nav.remove();
-      }
-      if (publicRestricted.hasMatch(root.text)) throw const FormatException();
-      return [root];
-    }
-    if (doc.querySelector('a[rel=next],.next-page,.pagination .next') != null) {
-      throw const FormatException();
-    }
-    final bodies = forum
-        ? _thread.bodies
-        : [
-            for (final selector in [
-              if (_classic) '.contson',
-              '#chaptercontent',
-              '#comicContent',
-              '.comic-pages',
-              '.reading-content',
-              '.chapter-content',
-              '#content',
-              '.RichText',
-              '.entry-content',
-              'article',
-            ])
-              ?doc.querySelectorAll(selector).singleOrNull,
-          ].take(1).toList();
-    if (bodies.isEmpty ||
-        bodies.any((b) => publicRestricted.hasMatch(b.text))) {
-      throw const FormatException();
-    }
-    return bodies;
-  }
-
-  String text() {
-    if (_hongxiu) return _novelText();
-    final text = _bodies()
-        .map((b) {
-          for (final tag in b.querySelectorAll('br,p,div')) {
-            tag.append(Text('\n'));
-          }
-          return b.text.trim();
-        })
-        .join('\n');
-    if (text.length < 100 ||
-        text.contains(RegExp(r'<\s*img', caseSensitive: false))) {
-      throw const FormatException();
-    }
-    return text;
-  }
-
-  List<Uri> images() {
-    if (_kk) return _comicImages();
-    final links = <Uri, int?>{};
-    for (final body in _bodies()) {
-      for (final node in body.querySelectorAll('img')) {
-        final attrs = node.attributes;
-        final src =
-            [
-                  'data-original',
-                  'data-original-src',
-                  'data-actualsrc',
-                  'data-pid-src',
-                  'data-lazy-src',
-                  'data-src',
-                  'src',
-                ]
-                .map((k) => attrs[k])
-                .whereType<String>()
-                .where((s) => s.isNotEmpty)
-                .firstOrNull;
-        if (src == null) throw const FormatException();
-        final url = link(src);
-        final number = attrs['data-page'] ?? attrs['data-page-number'];
-        if (!forum &&
-            number != null &&
-            !RegExp(r'^\d{1,4}$').hasMatch(number)) {
-          throw const FormatException();
-        }
-        final page = forum || number == null ? null : int.parse(number);
-        if (links.containsKey(url) && links[url] != page) {
-          throw const FormatException();
-        }
-        links[url] = page;
-      }
-    }
-    if (links.isEmpty || links.length > 180) throw const FormatException();
-    final urls = links.keys.toList();
-    if (links.values.any((v) => v != null)) {
-      if (links.containsValue(null)) throw const FormatException();
-      urls.sort((a, b) => links[a]!.compareTo(links[b]!));
-      final start = links[urls.first]!;
-      if (start > 1 || urls.indexed.any((e) => links[e.$2] != start + e.$1)) {
-        throw const FormatException();
-      }
-    }
-    return urls;
   }
 }

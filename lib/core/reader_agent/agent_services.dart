@@ -99,6 +99,7 @@ class AgentServices {
             ),
           );
   final AgentConfig config;
+  final searchTitles = <Uri, String>{};
   final Dio _client;
   void close() => _client.close(force: true);
 
@@ -167,7 +168,10 @@ class AgentServices {
         return {
           'results': [
             for (final item in channel.findElements('item'))
-              {'url': item.getElement('link')?.innerText.trim()},
+              {
+                'url': item.getElement('link')?.innerText.trim(),
+                'title': item.getElement('title')?.innerText.trim(),
+              },
           ],
         };
       }
@@ -249,7 +253,10 @@ class AgentServices {
     for (final row in results) {
       if (row case {'url': final String value} when value.length <= 4096) {
         final uri = Uri.tryParse(value)?.removeFragment();
-        if (uri != null && PublicPages.valid(uri)) urls.add(uri);
+        if (uri != null && PublicPages.valid(uri)) {
+          urls.add(uri);
+          if (row['title'] case final String title) searchTitles[uri] = title;
+        }
         if (urls.length == 10) break;
       }
     }
