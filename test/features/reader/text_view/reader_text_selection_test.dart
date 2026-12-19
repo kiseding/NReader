@@ -1184,7 +1184,7 @@ void main() {
           for (final path in ChineseUtils.dictionaryAssetPaths)
             File(path).readAsStringSync(),
         ]);
-        // 預設簡轉繁：正文顯示成繁體，Legado 備份裡的原文是簡體。
+        // 開啟簡轉繁：正文顯示成繁體，Legado 備份裡的原文是簡體。
         final traditional = chapterOf(['她的頭髮亂了', '風很大']);
         final shown = traditional.displayText;
         final range = ReaderMarkGeometry.highlightRangeIn(

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:night_reader/core/constant/prefer_key.dart';
 import 'package:night_reader/core/engine/reader/chinese_text_converter.dart';
 import 'package:night_reader/core/database/app_database.dart';
 import 'package:night_reader/core/database/dao/chapter_dao.dart';
@@ -57,7 +58,9 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.platformDispatcher.clearAllTestValues);
     await tester.runAsync(() async {
-      await setUpApp();
+      await setUpApp(
+        prefs: {if (longSample) PreferKey.readerChineseConvert: 1},
+      );
       if (replaceDao != null) {
         getIt
           ..unregister<ReplaceRuleDao>()
@@ -257,7 +260,7 @@ void main() {
     await openReaderOn(tester, longSample: true);
     await expectSteadyEntrance(tester, '替換規則');
     final field = tester.widget<TextField>(find.byType(TextField));
-    // 測試原文是規則看到的寫法：轉過繁簡（預設簡轉繁，ADR 0084）。
+    // 測試原文是規則看到的寫法：此案例已開啟簡轉繁（ADR 0084）。
     final converted = const ChineseTextConverter().convert(
       longParagraph,
       convertType: 1,

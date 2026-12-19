@@ -17,8 +17,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// （0：不轉換、1：簡轉繁、2：繁轉簡），由 ReaderSettingsController
 /// 在載入與變更時同步；App 啟動時由 [start] 讀出。
 abstract final class ChineseDisplay {
-  /// 沒設定過時的模式：簡轉繁（維護者自己讀書用的設定，2026-11-06）。
-  static const int defaultMode = 1;
+  /// 尚未選擇繁簡轉換時，書籍資訊與正文都保留原文。
+  static const int defaultMode = 0;
 
   static final ChineseDisplayMode mode = ChineseDisplayMode();
   static const ChineseTextConverter _converter = ChineseTextConverter();

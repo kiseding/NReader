@@ -126,6 +126,7 @@ void main() {
       );
 
       expect(readStyle.titleSpacing, 0.5);
+      expect(settings.chineseConvert, 0);
       expect(settings.keepScreenOn, isTrue);
       expect(settings.pageTurnOverlap, 1);
       expect(settings.pageTurnSpeed.duration.inMilliseconds, 400);
@@ -210,7 +211,7 @@ void main() {
     await reader.loadSettings();
     final generation = reader.contentSettingsGeneration;
 
-    // 另一個 controller（閱讀偏好頁）寫入新的繁簡轉換（預設是簡轉繁）。
+    // 另一個 controller（閱讀偏好頁）寫入新的繁簡轉換。
     final page = ReaderSettingsController()..setChineseConvert(2);
     await pumpEventQueue();
 
