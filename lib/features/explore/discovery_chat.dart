@@ -695,7 +695,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   sample,
                   endpoint: _endpoint,
                   cancelToken: request,
-                  preloadedPages: catalog?.inspectedPages,
+                  preloadedPages: catalog.inspectedPages,
                   onActivity: (a) {
                     if (ownsRequest(key)) {
                       _recordSourceGenActivity(key, a);
@@ -1056,8 +1056,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         [
           {
             'role': 'system',
-            'content':
-                '你是对话上下文压缩助手。请将已有摘要和新增对话合并浓缩为一段简洁的简体中文备忘（不超过 350 字），务必保留：讨论过的书名/作者/作品类型（小说/漫画/有声书）、用户的阅读偏好与筛选条件、已找到或已排除的来源与章节进度。只输出摘要正文，不要额外寒暄。',
+            'content': '你是对话上下文压缩助手。请将已有摘要和新增对话合并浓缩为一段简洁的简体中文备忘（不超过 350 字），务必保留：讨论过的书名/作者/作品类型（小说/漫画/有声书）、用户的阅读偏好与筛选条件、已找到或已排除的来源与章节进度。只输出摘要正文，不要额外寒暄。',
           },
           {'role': 'user', 'content': transcript.toString()},
         ],
@@ -1095,15 +1094,15 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (existingSummary.isNotEmpty) existingSummary.trim(),
     ];
     for (final turn in overflow) {
-      final q = discoveryText(turn.question).trim().replaceAll(RegExp(r'\s+'), ' ');
+      final q = discoveryText(turn.question)
+          .trim()
+          .replaceAll(RegExp(r'\s+'), ' ');
       final shortQ = q.length > 48 ? '${q.substring(0, 48)}…' : q;
       final books = turn.reply.books.map((b) => '《${b.title}》').join('、');
       lines.add(books.isNotEmpty ? '- 问：$shortQ → $books' : '- 问：$shortQ');
     }
     final joined = lines.join('\n');
-    return joined.length > 900
-        ? joined.substring(joined.length - 900)
-        : joined;
+    return joined.length > 900 ? joined.substring(joined.length - 900) : joined;
   }
 
   /// 仅当用户输入纯粹书名（无推荐/提问/章号/对话词）时，直接跳过首轮模型意图识别，
@@ -1129,11 +1128,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     ).hasMatch(stripped)) {
       return null;
     }
-    return ChatReply(
-      '',
-      [(title: stripped, author: '', kind: preferredKind.name)],
-      catalog: true,
-    );
+    return ChatReply('', [
+      (title: stripped, author: '', kind: preferredKind.name),
+    ], catalog: true);
   }
 
   Future<void> _send([String? choice, ChatReply? explicit]) async {
@@ -1310,7 +1307,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         );
         raw = await ask(messages, token);
       } else {
-        directReply = explicit == null &&
+        directReply =
+            explicit == null &&
                 _config.engine != SearchEngine.disabled &&
                 _preferredKind != _ChatWorkKind.audio
             ? _directTitleReply(text, _preferredKind)
@@ -1319,7 +1317,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           _recordActivity(
             AgentActivity(
               kind: AgentActivityKind.thinking,
-              title: '已识别直接找书：${directReply.books.single.title}（${_preferredKind.label}）',
+              title:
+                  '已识别直接找书：${directReply.books.single.title}（${_preferredKind.label}）',
               done: true,
             ),
           );

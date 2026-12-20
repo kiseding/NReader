@@ -377,6 +377,12 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     tint: AppTint.azurite,
                   ),
                   title: '跨站搜索',
+                  subtitle: _engine == SearchEngine.disabled
+                      ? null
+                      : switch (_draftConfig().nativeSearch) {
+                          NativeSearch.none => null,
+                          _ => '官方端点优先用 API 自带联网搜索，失败回退 ${_labels[_engine]}',
+                        },
                   value: _labels[_engine],
                   onTap: _pickSearchEngine,
                 ),
@@ -410,7 +416,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     (
                       heading: '跨站搜索',
                       items: [
-                        '将搜索关键词发送至所选搜索引擎，由手机直接核对章节可用性。找到的作品不会自动加入书架，由你确认后再入架。',
+                        '将搜索关键词发送至所选搜索引擎；官方 DeepSeek / OpenAI 端点会优先使用服务商自带的联网搜索，失败时回退到所选引擎。由手机直接核对章节可用性。找到的作品不会自动加入书架，由你确认后再入架。',
                       ],
                     ),
                     (

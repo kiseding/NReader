@@ -8,13 +8,19 @@ import '../chinese/chinese_utils.dart';
 import '../source/public_pages.dart';
 
 class AgentFailure implements Exception {
-  const AgentFailure(this.message, {this.transient = false});
+  const AgentFailure(this.message, {this.transient = false, this.status});
   final String message;
   final bool transient;
+  final int? status;
 }
 
 /// Kelivo search service option names. Credentials never go into catalog calls.
 enum SearchEngine { disabled, bing, searxng, tavily }
+
+/// Official model endpoints that can search the web with a server-side tool.
+/// Compatible gateways usually do not forward these tools, so they keep using
+/// the independent [SearchEngine] selected by the reader.
+enum NativeSearch { none, deepseek, openai }
 
 /// 思考等级（参考 Kelivo ReasoningLevel）。
 enum ReasoningEffort {
@@ -144,6 +150,29 @@ class AgentConfig {
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
   String get identity => jsonEncode([baseUrl, model, engine.name, searchUrl]);
 
+  /// Only official endpoints with a documented server-side search tool use it.
+  /// OpenAI-compatible relays are intentionally excluded even when they proxy
+  /// the same models, because they may drop provider tools.
+  NativeSearch get nativeSearch {
+    final uri = Uri.tryParse(baseUrl.trim());
+    if (uri == null || uri.scheme != 'https') return NativeSearch.none;
+    final host = uri.host.toLowerCase();
+    if (host == 'api.deepseek.com' &&
+        _deepSeekFlashModels.contains(model.trim().toLowerCase())) {
+      return NativeSearch.deepseek;
+    }
+    if (host == 'api.openai.com') return NativeSearch.openai;
+    return NativeSearch.none;
+  }
+
+  /// `deepseek-flash` is the documented name; the two older names still route
+  /// to the same Flash model according to DeepSeek's pricing page.
+  static const _deepSeekFlashModels = {
+    'deepseek-flash',
+    'deepseek-v4-flash',
+    'deepseek-v4-flash-vision-exp',
+  };
+
   AgentConfig copyWith({
     String? baseUrl,
     String? model,
@@ -207,6 +236,19 @@ class AgentConfig {
           ? path
           : '$path/chat/completions',
     );
+  }
+
+  /// OpenAI Responses endpoint. Official OpenAI search tools are only exposed
+  /// there; Chat Completions has no equivalent server-side tool.
+  Uri get responses {
+    final base = endpoint(baseUrl);
+    final path = base.path.replaceFirst(RegExp(r'/+$'), '');
+    if (path.endsWith('/responses')) return base.replace(path: path);
+    const chatTail = '/chat/completions';
+    final prefix = path.endsWith(chatTail)
+        ? path.substring(0, path.length - chatTail.length)
+        : path;
+    return base.replace(path: '$prefix/responses');
   }
 
   static Future<AgentConfig> load() async {
@@ -369,6 +411,7 @@ class AgentServices {
             ? '$service连接失败，请检查网络与网址。'
             : '$service响应 HTTP $status，请检查网址、密钥和服务权限。',
         transient: status == null || const {502, 503, 504}.contains(status),
+        status: status,
       );
     } on FormatException {
       /* invalid JSON */
@@ -567,7 +610,13 @@ class AgentServices {
     return first.runes.length >= 2 ? first : text;
   }
 
+  bool _nativeSearchUnsupported = false;
+
   Future<List<Uri>> search(String query, CancelToken token) async {
+    final native = config.engine == SearchEngine.disabled
+        ? null
+        : await _nativeSearch(query, token);
+    if (native != null && native.isNotEmpty) return native;
     final Map data;
     switch (config.engine) {
       case SearchEngine.disabled:
@@ -618,5 +667,163 @@ class AgentServices {
       }
     }
     return urls.toList();
+  }
+
+  /// Server-side search on an official provider endpoint. Returns null when
+  /// the endpoint or model cannot use the provider tool, so the caller falls
+  /// back to the independent engine selected by the reader.
+  Future<List<Uri>?> _nativeSearch(String query, CancelToken token) async {
+    if (_nativeSearchUnsupported) return null;
+    final provider = config.nativeSearch;
+    if (provider == NativeSearch.none) return null;
+    try {
+      return switch (provider) {
+        NativeSearch.deepseek => await _deepSeekSearch(query, token),
+        NativeSearch.openai => await _openAiSearch(query, token),
+        NativeSearch.none => null,
+      };
+    } on AgentFailure catch (error) {
+      if (token.isCancelled) rethrow;
+      // The endpoint or model does not accept the server tool. Remember it
+      // for this session and keep using the selected engine. Auth and rate
+      // limit responses stay retryable so a fixed key or later quota recovers.
+      if (const {400, 404, 405, 422}.contains(error.status)) {
+        _nativeSearchUnsupported = true;
+      }
+      return null;
+    }
+  }
+
+  Future<List<Uri>> _deepSeekSearch(String query, CancelToken token) async {
+    final data = await _request(
+      config.chat,
+      token,
+      service: 'DeepSeek 联网搜索',
+      key: config.key,
+      body: {
+        'model': config.model,
+        'messages': [
+          {
+            'role': 'system',
+            'content': '你是找书搜索助手。必须使用联网搜索查找与查询相关的公开网页，只返回搜索结果中的来源。',
+          },
+          {'role': 'user', 'content': query},
+        ],
+        'tools': [
+          {'type': 'deepseek_web_search'},
+        ],
+        // Simple search instead of multi-step deep search.
+        'thinking': {'type': 'disabled'},
+        'stream': false,
+      },
+    );
+    if (data['error'] != null) {
+      throw const AgentFailure('DeepSeek 联网搜索失败，请稍后重试。', transient: true);
+    }
+    final message = switch (data['choices']) {
+      [{'message': final Map message}, ...] => message,
+      _ => null,
+    };
+    if (message == null) return const [];
+    final urls = <Uri>{};
+    final steps = message['server_tool_calls'];
+    if (steps is List) {
+      for (final step in steps.whereType<Map>()) {
+        final calls = step['calls'];
+        if (calls is! List) continue;
+        for (final call in calls.whereType<Map>()) {
+          if (call['type'] != 'deepseek_web_search' ||
+              call['status'] != 'completed' ||
+              (call['kind'] != 'search' && call['kind'] != 'deep_search')) {
+            continue;
+          }
+          final sources = call['sources'];
+          if (sources is List) {
+            for (final source in sources.whereType<Map>()) {
+              _addSearchUrl(urls, source['url'], source['title']);
+            }
+          }
+        }
+      }
+    }
+    final notes = message['annotations'];
+    if (notes is List) {
+      for (final note in notes.whereType<Map>()) {
+        if (note['url_citation'] case final Map citation) {
+          _addSearchUrl(urls, citation['url'], citation['title']);
+        }
+      }
+    }
+    return urls.toList();
+  }
+
+  Future<List<Uri>> _openAiSearch(String query, CancelToken token) async {
+    final data = await _request(
+      config.responses,
+      token,
+      service: 'OpenAI 联网搜索',
+      key: config.key,
+      body: {
+        'model': config.model,
+        'instructions': '你是找书搜索助手。必须使用联网搜索查找与查询相关的公开网页，只返回搜索结果中的来源。',
+        'input': query,
+        'tools': [
+          {'type': 'web_search'},
+        ],
+        'tool_choice': 'required',
+        'include': ['web_search_call.action.sources'],
+        'store': false,
+        'stream': false,
+      },
+    );
+    if (data['error'] != null || data['status'] == 'failed') {
+      throw const AgentFailure('OpenAI 联网搜索失败，请稍后重试。', transient: true);
+    }
+    final urls = <Uri>{};
+    final output = data['output'];
+    if (output is List) {
+      for (final item in output.whereType<Map>()) {
+        if (item['action'] case {'sources': final List sources}) {
+          for (final source in sources.whereType<Map>()) {
+            _addSearchUrl(urls, source['url'], source['title']);
+          }
+        }
+        final parts = item['content'];
+        if (parts is List) {
+          for (final part in parts.whereType<Map>()) {
+            final notes = part['annotations'];
+            if (notes is List) {
+              for (final note in notes.whereType<Map>()) {
+                if (note['url_citation'] case final Map citation) {
+                  _addSearchUrl(urls, citation['url'], citation['title']);
+                } else if (note['type'] == 'url_citation') {
+                  _addSearchUrl(urls, note['url'], note['title']);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return urls.toList();
+  }
+
+  void _addSearchUrl(Set<Uri> urls, Object? value, [Object? title]) {
+    if (urls.length >= 10 ||
+        value is! String ||
+        value.isEmpty ||
+        value.length > 4096) {
+      return;
+    }
+    final uri = Uri.tryParse(value)?.removeFragment();
+    if (uri == null ||
+        !PublicPages.valid(uri) ||
+        isUnsupportedPublicHost(uri.host)) {
+      return;
+    }
+    urls.add(uri);
+    if (title is String && title.trim().isNotEmpty) {
+      searchTitles[uri] = title.trim();
+    }
   }
 }
