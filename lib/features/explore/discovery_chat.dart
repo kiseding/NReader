@@ -10,6 +10,7 @@ import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/source/source_site.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/reader_agent/generated_sources.dart';
+import 'package:night_reader/core/reader_agent/source_inference.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/features/about/external_url_launcher.dart';
@@ -19,6 +20,7 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'package:night_reader/features/reader/session/reader_open_target.dart';
 import 'package:night_reader/features/search/search_page.dart';
 import 'package:night_reader/features/settings/agent_settings_page.dart';
+import 'package:night_reader/features/source_login/public_verification_page.dart';
 import 'package:night_reader/shared/layout/readable_width.dart';
 import 'package:night_reader/shared/navigation/book_open_route.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
@@ -64,6 +66,7 @@ class DiscoveryChat extends StatefulWidget {
     this.ask,
     this.initialQuery = '',
     this.lookup,
+    this.generateSource,
     this.launcher,
     this.shelfMode = false,
   });
@@ -72,6 +75,8 @@ class DiscoveryChat extends StatefulWidget {
   final String initialQuery;
   final Future<String> Function(List<AgentMessage>, CancelToken)? ask;
   final CatalogLookup? lookup;
+  final Future<GeneratedSourceResult> Function(SourceSample, CancelToken)?
+  generateSource;
   final Future<bool> Function(Uri)? launcher;
 
   @override
@@ -104,7 +109,21 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   final Set<String> _addingTurnIds = {};
 
   /// 正在生成并启用书源的站点键（host|kind）。
-  final Set<String> _addingSourceKeys = {};
+  final Map<String, CancelToken> _sourceRequests = {};
+
+  void _cancelSourceRequests() {
+    for (final request in _sourceRequests.values) {
+      request.cancel();
+    }
+    _sourceRequests.clear();
+    _sourceGenTicker?.cancel();
+    _sourceGenTicker = null;
+    _sourceGenWatches.clear();
+    _sourceGenActivities.clear();
+    _sourceGenElapsedMs.clear();
+    _sourceGenFailed.clear();
+    _expandedSourceGenKeys.clear();
+  }
 
   /// 每个站点「加入源」过程中的 AI 工具调用/读写日志与计时（默认折叠）。
   final Map<String, List<AgentActivity>> _sourceGenActivities = {};
@@ -181,8 +200,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       final keys = <String>{
         for (final s in parts)
           if (s.enabled && !PublicBook.isPublicOrigin(s.bookSourceUrl))
-            if (siteHost(s.bookSourceUrl) case final host?
-                when host.isNotEmpty)
+            if (siteHost(s.bookSourceUrl) case final host? when host.isNotEmpty)
               _sourceKey(host, s.sourceKind),
       };
       if (mounted) setState(() => _enabledSourceKeys = keys);
@@ -395,9 +413,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         return;
       }
       setState(
-        () => _reading = book!.isLocal
-            ? '正在打开本地书…'
-            : '正在检查《${book.name}》最新章节…',
+        () => _reading = book!.isLocal ? '正在打开本地书…' : '正在检查《${book.name}》最新章节…',
       );
       final index = chapterUrl == null
           ? null
@@ -412,6 +428,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           : await shelf.resume(
               selected.bookUrl,
               token,
+              explicitSelection: url != null,
               check: PublicBook.owns(selected)
                   ? (b) => MobileCatalog(shelf).check(b, checking)
                   : null,
@@ -629,18 +646,34 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// 用户手动点击「加入源」：让 AI 分析当前网站并生成本软件支持的书源后启用。
   Future<void> _addSourceFromCatalog(
     AiChatTurn turn,
-    ChatCatalog catalog,
-  ) async {
+    ChatCatalog catalog, {
+    bool allowVerifyPrompt = true,
+  }) async {
+    final sessionId = _activeSession.id;
+    final request = CancelToken();
+    // A deadline also cancels the token. Keep its failure on the original
+    // card, but never show a dialog on a different page or in a new chat.
+    bool ownsRequest(String key) =>
+        mounted &&
+        _activeSession.id == sessionId &&
+        identical(_sourceRequests[key], request);
+    bool current() =>
+        mounted &&
+        !request.isCancelled &&
+        _activeSession.id == sessionId &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        TickerMode.valuesOf(context).enabled;
     final sample = MobileCatalog.sourceSample(catalog);
     if (sample == null) {
       AppNotice.of(context).show('当前结果不支持自动生成书源。');
       return;
     }
     final key = _sourceKey(sample.detail.host, sample.kind);
-    if (_addingSourceKeys.contains(key)) return;
+    if (_sourceRequests.containsKey(key)) return;
     final watch = Stopwatch()..start();
+    SourceVerificationRequired? verifyNeeded;
     setState(() {
-      _addingSourceKeys.add(key);
+      _sourceRequests[key] = request;
       _sourceGenActivities[key] = [
         AgentActivity(
           kind: AgentActivityKind.inspecting,
@@ -653,16 +686,23 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     });
     _ensureSourceGenTicker();
     try {
-      final provider = context.read<BookshelfProvider>();
-      final result = await GeneratedSources(provider.sourceDao)
-          .generateAndEnable(
-            sample,
-            endpoint: _endpoint,
-            onActivity: (a) => _recordSourceGenActivity(key, a),
-          );
+      final generate = widget.generateSource;
+      final result = generate != null
+          ? await generate(sample, request)
+          : await GeneratedSources(context.read<BookshelfProvider>().sourceDao)
+                .generateAndEnable(
+                  sample,
+                  endpoint: _endpoint,
+                  cancelToken: request,
+                  onActivity: (a) {
+                    if (ownsRequest(key)) {
+                      _recordSourceGenActivity(key, a);
+                    }
+                  },
+                );
       if (!mounted) return;
       await _reloadEnabledSources();
-      if (!mounted) return;
+      if (!mounted || !current()) return;
       final name = result.source.bookSourceName;
       final msg = switch (result.status) {
         GeneratedSourceStatus.created => '已生成并启用书源「$name」',
@@ -670,24 +710,31 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         GeneratedSourceStatus.alreadyEnabled => '书源「$name」已存在并启用',
       };
       AppNotice.of(context).show(msg);
+    } on SourceVerificationRequired catch (e) {
+      verifyNeeded = e;
+      if (ownsRequest(key)) _sourceGenFailed[key] = true;
+      if (!allowVerifyPrompt && mounted && current()) {
+        AppNotice.of(context).show(e.message);
+      }
     } on AgentFailure catch (e) {
-      if (mounted) {
-        setState(() => _sourceGenFailed[key] = true);
+      if (ownsRequest(key)) _sourceGenFailed[key] = true;
+      if (mounted && current()) {
         AppNotice.of(context).show(e.message);
       }
     } catch (_) {
-      if (mounted) {
-        setState(() => _sourceGenFailed[key] = true);
+      if (ownsRequest(key)) _sourceGenFailed[key] = true;
+      if (mounted && current()) {
         AppNotice.of(context).show('生成书源失败，请确认 AI 服务可用且目标网站可公开访问。');
       }
     } finally {
       watch.stop();
-      _sourceGenWatches.remove(key);
-      if (_sourceGenWatches.isEmpty) {
-        _sourceGenTicker?.cancel();
-        _sourceGenTicker = null;
-      }
-      if (mounted) {
+      // An old session may finish after the new one started the same site.
+      if (ownsRequest(key)) {
+        _sourceGenWatches.remove(key);
+        if (_sourceGenWatches.isEmpty) {
+          _sourceGenTicker?.cancel();
+          _sourceGenTicker = null;
+        }
         setState(() {
           _sourceGenElapsedMs[key] = watch.elapsedMilliseconds;
           final list = _sourceGenActivities[key];
@@ -696,8 +743,29 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               if (!list[i].done) list[i] = list[i].copyWith(done: true);
             }
           }
-          _addingSourceKeys.remove(key);
+          _sourceRequests.remove(key);
         });
+      }
+    }
+
+    if (verifyNeeded != null && allowVerifyPrompt && current()) {
+      final blocked = verifyNeeded;
+      final openWebView = await showAppConfirm(
+        context: context,
+        title: '需要人机验证',
+        message:
+            '${blocked.uri.host} 要求验证。要在应用内浏览器中手动完成吗？\n验证后点右上角的勾，应用会重试一次公开访问。无需登录，网站若只允许当前浏览器访问，仍可能失败。',
+        confirmLabel: '去验证',
+      );
+      if (!openWebView || !mounted || !current()) return;
+      final route = MaterialPageRoute<bool>(
+        builder: (_) => PublicVerificationPage(uri: blocked.uri),
+      );
+      final retry = await Navigator.of(context).push(route);
+      // An opaque route can keep the chat's ticker muted until its exit ends.
+      await route.completed;
+      if (retry == true && current()) {
+        await _addSourceFromCatalog(turn, catalog, allowVerifyPrompt: false);
       }
     }
   }
@@ -724,8 +792,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   @override
   void dispose() {
     _token?.cancel();
+    _cancelSourceRequests();
     _elapsedTicker?.cancel();
-    _sourceGenTicker?.cancel();
     _draft.dispose();
     _scroll.dispose();
     _library.close();
@@ -734,6 +802,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   void _newSession() {
     _token?.cancel();
+    _cancelSourceRequests();
     _stopTicker();
     _draft.clear();
     setState(() {
@@ -752,6 +821,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   void _switchToSession(AiChatSession session) {
     _token?.cancel();
+    _cancelSourceRequests();
     _stopTicker();
     setState(() {
       _activeSession = session;
@@ -769,9 +839,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   }
 
   Future<void> _page(Widget page) async {
-    await Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (_) => page));
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page));
     if (mounted) {
       await Future.wait([_reloadConfig(), _reloadEnabledSources()]);
     }
@@ -902,6 +971,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             setState(() {
               _sessions = list;
               if (_activeSession.id == session.id) {
+                _cancelSourceRequests();
                 _activeSession = _sessionStore.newSession();
                 _turns.clear();
               }
@@ -922,6 +992,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             setState(() {
               _sessions = list;
               if (!_activeSession.isPinned) {
+                _cancelSourceRequests();
                 _activeSession = _sessionStore.newSession();
                 _turns.clear();
               }
@@ -982,12 +1053,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     ReaderAgent? agent;
     try {
       final preferredKindHint = switch (_preferredKind) {
-        _ChatWorkKind.novel =>
-          '当前读者在输入框选择了「小说」模式：除非读者在消息里明确要求漫画或有声书，否则找书和推荐默认优先按小说（kind="novel"）处理。',
-        _ChatWorkKind.comic =>
-          '当前读者在输入框选择了「漫画」模式：除非读者在消息里明确要求小说或有声书，否则找书和推荐默认优先按漫画（kind="comic"）处理。',
-        _ChatWorkKind.audio =>
-          '当前读者在输入框选择了「有声书」模式：除非读者在消息里明确要求小说或漫画，否则找书和推荐默认优先按有声书（kind="audio"）处理。',
+        _ChatWorkKind.novel => '当前读者在输入框选择了「小说」模式：除非读者在消息里明确要求漫画或有声书，否则找书和推荐默认优先按小说（kind="novel"）处理。',
+        _ChatWorkKind.comic => '当前读者在输入框选择了「漫画」模式：除非读者在消息里明确要求小说或有声书，否则找书和推荐默认优先按漫画（kind="comic"）处理。',
+        _ChatWorkKind.audio => '当前读者在输入框选择了「有声书」模式：除非读者在消息里明确要求小说或漫画，否则找书和推荐默认优先按有声书（kind="audio"）处理。',
       };
       final systemPrompt =
           '''你是小说、漫画与有声书阅读助手。$preferredKindHint沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''';
@@ -1250,16 +1318,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       context: context,
       title: book.title,
       actions: const [
-        AppSheetAction(
-          label: '查找免费章节',
-          value: 'catalog',
-          icon: Icons.list_alt,
-        ),
-        AppSheetAction(
-          label: '搜索已有书源',
-          value: 'search',
-          icon: Icons.search,
-        ),
+        AppSheetAction(label: '查找免费章节', value: 'catalog', icon: Icons.list_alt),
+        AppSheetAction(label: '搜索已有书源', value: 'search', icon: Icons.search),
         AppSheetAction(
           label: '交给个人书库追更',
           value: 'subscribe',
@@ -1496,9 +1556,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           ),
           const SizedBox(height: 12),
           Text(
-            context.ui(
-              '告诉我书名、类型或想看的故事方向，找到后由你决定阅读、加入书架或生成书源。',
-            ),
+            context.ui('告诉我书名、类型或想看的故事方向，找到后由你决定阅读、加入书架或生成书源。'),
             style: TextStyle(
               fontSize: 14.5,
               height: 1.55,
@@ -1877,7 +1935,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         ? null
         : _sourceKey(sourceSample.detail.host, sourceSample.kind);
     final isAddingSource =
-        sourceKey != null && _addingSourceKeys.contains(sourceKey);
+        sourceKey != null && _sourceRequests.containsKey(sourceKey);
     final sourceEnabled =
         sourceKey != null && _enabledSourceKeys.contains(sourceKey);
     const compactButtonStyle = ButtonStyle(

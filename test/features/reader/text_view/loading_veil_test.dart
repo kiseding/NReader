@@ -646,12 +646,12 @@ void main() {
         ..rrect(),
       reason: '不突然消失',
     );
-    await advance(tester, revealTime);
+    await advance(tester, AppMotion.fade);
     expect(find.byType(LoadingVeil), noSkeleton);
     expect(veil.isVisible, isTrue, reason: '紙留著');
     await finish(tester);
   });
-  group('骨架長完停著等正文的那 0.5 秒', () {
+  group('骨架長完停著等正文的時間', () {
     Future<void> grown(WidgetTester tester) async {
       makeVeil(tester);
       await pumpVeil(tester);
@@ -664,7 +664,7 @@ void main() {
       tester,
     ) async {
       await grown(tester);
-      await advance(tester, const Duration(milliseconds: 200));
+      await advance(tester, AppMotion.readerVeilRest ~/ 2);
 
       var settled = false;
       unawaited(veil.settleBreath().then((_) => settled = true));
@@ -687,7 +687,7 @@ void main() {
       tester,
     ) async {
       await grown(tester);
-      await advance(tester, const Duration(milliseconds: 300));
+      await advance(tester, AppMotion.readerVeilRest ~/ 2);
       unawaited(veil.settleBreath());
       await tester.pump(frame);
 

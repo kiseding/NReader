@@ -66,7 +66,9 @@ dependencies:
   pointycastle: ^4.0.0
 
   # === Image Loading ===
-  cached_network_image: ^4.0.4
+  # 4.x 引入 material_ui / cupertino_ui，兩者都未處理 TargetPlatform.ohos。
+  # 3.4.1 使用 fork 自帶的 Material，保留 defaultCacheManager 和封面快取鍵。
+  cached_network_image: 3.4.1
   flutter_cache_manager: ^3.4.5
   http: ^1.6.0
 

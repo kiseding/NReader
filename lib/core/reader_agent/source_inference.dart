@@ -51,7 +51,8 @@ class SourceInference {
     Map<String, List<int>>? kept,
     int groups = 0,
   }) async {
-    if (counts.values.any((n) => n < 1) || token.isCancelled) {
+    if (token.isCancelled) throw token.cancelError!;
+    if (counts.values.any((n) => n < 1)) {
       throw const FormatException('缺少靜態規則');
     }
     final prevOnActivity = agent.onActivity;
@@ -85,7 +86,11 @@ class SourceInference {
                         'type': 'array',
                         'minItems': 1,
                         'maxItems': 8,
-                        'items': {'type': 'integer', 'minimum': 0, 'maximum': 7},
+                        'items': {
+                          'type': 'integer',
+                          'minimum': 0,
+                          'maximum': 7,
+                        },
                       },
                     },
                   if (alternatives != null && counts['other']! > 1)
@@ -355,7 +360,8 @@ class SourceInference {
       AgentActivity(
         kind: AgentActivityKind.inspecting,
         title: '已读取站点结构',
-        detail: '${seed.detail.host} · 发现 ${endpoints.length} 个搜索入口 / ${toc.length} 组目录',
+        detail:
+            '${seed.detail.host} · 发现 ${endpoints.length} 个搜索入口 / ${toc.length} 组目录',
         done: true,
       ),
     );
@@ -492,7 +498,80 @@ class SourceInference {
       ),
     );
     final found = await site.open(site.query(title));
-    final results = _menu(found, seed.detail, title: title);
+    var searchTarget = seed.detail;
+    var results = _menu(found, searchTarget, title: title);
+    if (results.isEmpty) {
+      // 许多网站的站内搜索结果指向「作品详情页」（如 /novel/xxx.html），
+      // 再由详情页的「完整目录」链接跳转到独立目录页（如 /novel/xxx/catalog）。
+      final probeUrls = <Uri>{};
+      for (final item in StaticSource.links(found, 'a').take(200)) {
+        if (!item.locked &&
+            item.url != seed.detail &&
+            publicKey(item.name) == publicKey(title)) {
+          probeUrls.add(item.url);
+          if (probeUrls.length >= 3) break;
+        }
+      }
+      for (final candidateUrl in probeUrls) {
+        if (token.isCancelled) throw token.cancelError!;
+        try {
+          final candidatePage = await site.open(candidateUrl);
+          String? bestTocSelector;
+          // Prefer a dedicated link to a whole navigation bar whose other
+          // entries may be locked or absent on just this one work.
+          final selectors = _selectors(candidatePage, seed.detail);
+          for (final sel in [
+            ...selectors.where((s) => s.startsWith('a.')),
+            ...selectors.where((s) => !s.startsWith('a.')),
+          ]) {
+            if (sel == 'a') continue;
+            final matched = StaticSource.links(
+              candidatePage,
+              sel,
+            ).where((r) => !r.locked).take(2);
+            if (matched.singleOrNull?.url == seed.detail) {
+              bestTocSelector = sel;
+              break;
+            }
+          }
+          if (bestTocSelector == null) continue;
+          final candidateResults = _menu(found, candidateUrl, title: title);
+          if (candidateResults.isEmpty) continue;
+          final detailTitles =
+              {
+                'h1': candidatePage.doc.querySelector('h1')?.text.trim(),
+                'meta': candidatePage.doc
+                    .querySelector('meta[property="og:novel:book_name"]')
+                    ?.attributes['content'],
+              }..removeWhere(
+                (_, v) => v == null || publicKey(v) != publicKey(title),
+              );
+          if (detailTitles.isEmpty) continue;
+          final headingRule =
+              detailTitles.containsKey(source.ruleBookInfo?.name)
+              ? source.ruleBookInfo!.name!
+              : detailTitles.keys.first;
+          searchTarget = candidateUrl;
+          results = candidateResults;
+          source.ruleBookInfo = BookInfoRule(
+            name: headingRule,
+            init: source.ruleBookInfo?.init,
+            tocUrl: bestTocSelector,
+          );
+          onActivity?.call(
+            AgentActivity(
+              kind: AgentActivityKind.inspecting,
+              title: '识别到独立详情页与目录入口',
+              detail: '$bestTocSelector → ${seed.detail.path}',
+              done: true,
+            ),
+          );
+          break;
+        } on FormatException {
+          continue;
+        }
+      }
+    }
     onActivity?.call(
       AgentActivity(
         kind: AgentActivityKind.searching,
@@ -500,6 +579,9 @@ class SourceInference {
         done: true,
       ),
     );
+    if (results.isEmpty) {
+      throw const FormatException('站內搜尋未找到與樣本相符的作品或完整目錄入口');
+    }
     final links = StaticSource.links(
       detail,
       toc[choice['toc']!]['selector'] as String,
@@ -532,6 +614,7 @@ class SourceInference {
         ...StaticSource.links(found, option['selector'] as String).take(30),
     ]) {
       if (!item.locked &&
+          item.url != searchTarget &&
           item.url != seed.detail &&
           publicKey(item.name) != publicKey(title) &&
           item.name.length <= 120) {
@@ -539,7 +622,7 @@ class SourceInference {
       }
     }
     final similar = candidates.keys.where(
-      (name) => pathShape(candidates[name]!) == pathShape(seed.detail),
+      (name) => pathShape(candidates[name]!) == pathShape(searchTarget),
     );
     final others = (similar.isEmpty ? candidates.keys : similar)
         .take(20)
@@ -638,7 +721,7 @@ class SourceInference {
         detail: '对比《$title》与《${others[picks['other']!]}》',
       ),
     );
-    await _validate(site, seed, title, {
+    await _validate(site, seed, searchTarget, title, {
       for (final i in {picks['other']!, ...alternatives})
         others[i]: candidates[others[i]]!,
     });
@@ -656,6 +739,7 @@ class SourceInference {
   Future<void> _validate(
     StaticSource site,
     SourceSample seed,
+    Uri searchTarget,
     String title,
     Map<String, Uri> candidates,
   ) async {
@@ -668,7 +752,7 @@ class SourceInference {
             )
             .singleOrNull ??
         (throw const FormatException('找不到正確作品'));
-    final first = exact(a, title, seed.detail).toBook();
+    final first = exact(a, title, searchTarget).toBook();
     final original = await site.chapters(first);
     final urls = original.map((r) => r.url).toSet();
     final row =
@@ -677,8 +761,10 @@ class SourceInference {
     final content = await site.content(first, row, persist: false);
     final hits = a.map((h) => h.bookUrl).toSet();
     for (final MapEntry(key: other, value: otherUrl) in candidates.entries) {
-      if (token.isCancelled) break;
-      if (publicKey(other) == publicKey(title) || otherUrl == seed.detail) {
+      if (token.isCancelled) throw token.cancelError!;
+      if (publicKey(other) == publicKey(title) ||
+          otherUrl == searchTarget ||
+          otherUrl == seed.detail) {
         continue;
       }
       try {
@@ -692,17 +778,17 @@ class SourceInference {
         if (different.any((r) => urls.contains(r.url))) continue;
         final samples = different.reversed.where((r) => !r.isVip);
         for (final BookChapter r in samples.take(2)) {
-          if (token.isCancelled) break;
+          if (token.isCancelled) throw token.cancelError!;
           try {
             final next = await site.content(second, r, persist: false);
             if (next != content && !PublicBook.sameVerifiedImages(row, r)) {
               return;
             }
-          } on Exception {
+          } on FormatException {
             continue;
           }
         }
-      } on Exception {
+      } on FormatException {
         continue;
       }
     }

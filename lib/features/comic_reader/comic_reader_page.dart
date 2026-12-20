@@ -1097,8 +1097,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     unawaited(_openWeb(url));
   }
 
-  /// 離開：和文字閱讀器同一套（[ReaderPageExitCoordinator]）——沒加入
-  /// 書架的書照「離開時詢問加入書架」問，不留的書清掉它的目錄與暫存。
+  /// 和文字閱讀器共用 [ReaderPageExitCoordinator]，直接離開，清理未保留的暫存。
   Future<void> _exit() => _exitCoordinator.handleExitIntent(
     context: context,
     provider: this,
@@ -1112,8 +1111,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   Book get book => _book;
 
   @override
-  bool shouldPromptAddToBookshelfOnExit() =>
-      !_book.isInBookshelf && _settings.showAddToShelfAlert;
+  bool shouldPromptAddToBookshelfOnExit() => false;
 
   @override
   Future<void> persistExitProgress() => _flush();
@@ -1241,7 +1239,12 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     return _paperLines = [
       if (height > 0)
         for (var top = 0.0; top < size.height; top += height)
-          Rect.fromLTWH(0, top, size.width, height),
+          Rect.fromLTWH(
+            0,
+            top,
+            size.width,
+            height,
+          ).deflate((size.shortestSide * .025).clamp(0.0, 12.0)),
     ];
   }
 

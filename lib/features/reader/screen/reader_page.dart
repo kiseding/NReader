@@ -1030,9 +1030,7 @@ class _ReaderPageState extends State<ReaderPage>
   Book get book => widget.book;
 
   @override
-  bool shouldPromptAddToBookshelfOnExit() {
-    return !widget.book.isInBookshelf && _host.settings.showAddToShelfAlert;
-  }
+  bool shouldPromptAddToBookshelfOnExit() => false;
 
   /// 離開前（返回動畫還沒開始、畫面靜止）存好進度，也記下畫面上這一頁給
   /// 下次開書的骨架；拆閱讀頁落在返回動畫的最後一幀，那時只剩拆元件。

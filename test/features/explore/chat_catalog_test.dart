@@ -100,8 +100,8 @@ void main() {
     await t.enterText(find.byType(TextField), '帮我整理《星河》第10话图片链接');
     await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
-    expect(find.text('打開完整目錄'), findsNothing);
-    for (final action in ['第 2 頁', '複製整話圖片連結']) {
+    expect(find.text('打开完整目录'), findsNothing);
+    for (final action in ['第 2 页', '复制整话图片链接']) {
       await t.tap(find.text('第10話'));
       await t.pumpAndSettle();
       await t.tap(find.text(action));
@@ -269,7 +269,7 @@ void main() {
     await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
     expect(find.textContaining('沒有回傳可用的網頁來源'), findsOneWidget);
-    await t.tap(find.text('重試查詢'));
+    await t.tap(find.text('重试查询'));
     await t.pumpAndSettle();
     expect(find.text('第10話'), findsOneWidget);
     expect(asks, 1);
@@ -367,7 +367,7 @@ void main() {
     await t.enterText(find.byType(TextField), '上一篇');
     await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
-    await t.tap(find.text('重試查詢'));
+    await t.tap(find.text('重试查询'));
     await t.pumpAndSettle();
     expect(find.text('9 啟程'), findsOneWidget);
     expect(find.text('10 重逢'), findsNothing);

@@ -5,12 +5,32 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/network/local_network.dart';
 import 'package:night_reader/core/utils/encoding_detect.dart';
 import 'package:night_reader/core/utils/illustration_markers.dart';
 
+/// 公開網頁請求收到 HTTP 403 / 429 / 503 等拒絕或人機驗證回應。
+class PublicPageHttpException implements Exception {
+  const PublicPageHttpException({
+    required this.uri,
+    required this.statusCode,
+    required this.blocked,
+  });
+
+  final Uri uri;
+  final int statusCode;
+  final BlockedPage blocked;
+
+  bool get isChallenge => blocked == BlockedPage.challenge;
+
+  @override
+  String toString() =>
+      'PublicPageHttpException($statusCode, blocked: ${blocked.name}, host: ${uri.host})';
+}
+
 /// Public HTML and comic pages have a separate client. No source rules,
-/// redirects, stored cookies, login headers or model credentials.
+/// automatic redirects, stored cookies, login headers or model credentials.
 class PublicPages {
   PublicPages(this.token, {Dio? client, this.respectRobots = false})
     : _client = client ?? _create();
@@ -19,6 +39,9 @@ class PublicPages {
   final bool respectRobots;
   final _rules = <String, Future<String>>{};
 
+  static const _defaultUserAgent =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
   static Dio _create() =>
       Dio(
           BaseOptions(
@@ -26,8 +49,7 @@ class PublicPages {
             receiveTimeout: const Duration(seconds: 12),
             followRedirects: false,
             headers: {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+              'User-Agent': _defaultUserAgent,
               'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
             },
           ),
@@ -67,7 +89,8 @@ class PublicPages {
     bool robots = false,
     bool image = false,
   }) async {
-    if (!valid(uri) || token?.isCancelled == true) {
+    if (token?.isCancelled == true) throw token!.cancelError!;
+    if (!valid(uri)) {
       throw const FormatException();
     }
     if (respectRobots && !robots) {
@@ -106,6 +129,8 @@ class PublicPages {
   }
 
   static bool _interrupted(Exception error) => switch (error) {
+    PublicPageHttpException(:final statusCode, :final blocked) =>
+      statusCode == 503 && blocked == BlockedPage.none,
     DioException e => switch (e.type) {
       DioExceptionType.connectionTimeout ||
       DioExceptionType.receiveTimeout ||
@@ -127,6 +152,7 @@ class PublicPages {
       a == b || a == 'www.$b' || b == 'www.$a';
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
+  static const _inspectErrorCodes = {403, 429, 503};
 
   Future<Uint8List> _transfer(
     Uri uri,
@@ -137,21 +163,24 @@ class PublicPages {
     var current = uri;
     late Response<ResponseBody> response;
     for (var hop = 0; ; hop++) {
+      final headers = <String, Object>{};
+      if (image && document != null && valid(document)) {
+        // Same information a browser sends for a cross-origin image. Never
+        // disclose the document path, query, user info or fragment.
+        headers['Referer'] = '${document.origin}/';
+      }
       response = await _client.getUri<ResponseBody>(
         current,
         cancelToken: token,
         options: Options(
-          // Same information a browser sends for a cross-origin image. Never
-          // disclose the document path, query, user info or fragment.
-          headers: image && document != null && valid(document)
-              ? {'Referer': '${document.origin}/'}
-              : null,
+          headers: headers.isEmpty ? null : headers,
           responseType: ResponseType.stream,
           receiveTimeout: image ? const Duration(seconds: 20) : null,
           followRedirects: false,
           validateStatus: (s) =>
               s == 200 ||
               (s != null && _redirectCodes.contains(s)) ||
+              (!robots && s != null && _inspectErrorCodes.contains(s)) ||
               (robots && s != null && s >= 400 && s < 500 && s != 429),
         ),
       );
@@ -163,10 +192,51 @@ class PublicPages {
         throw const FormatException('网页跳转次数过多');
       }
       final next = current.resolve(loc);
-      if (!valid(next) || (!image && !_sameSiteHost(current.host, next.host))) {
+      if (!valid(next) || (!image && !_sameSiteHost(uri.host, next.host))) {
         throw const FormatException('网页跳转目标不受支持');
       }
+      if (respectRobots &&
+          !robots &&
+          !allowed(await _robots(next.origin), next)) {
+        throw const FormatException('網站不開放自動存取');
+      }
       current = next;
+    }
+    final status = response.statusCode ?? 0;
+    if (!robots && status != 200) {
+      final previewBytes = BytesBuilder(copy: false);
+      const previewCap = 32768;
+      final stream = response.data?.stream;
+      if (stream != null) {
+        try {
+          await for (final chunk in stream) {
+            if (previewBytes.length < previewCap) {
+              final remaining = previewCap - previewBytes.length;
+              previewBytes.add(
+                chunk.length <= remaining ? chunk : chunk.sublist(0, remaining),
+              );
+            }
+            if (previewBytes.length >= previewCap ||
+                token?.isCancelled == true) {
+              break;
+            }
+          }
+        } on Exception {
+          // Even when the body is interrupted, status and headers are useful.
+        }
+      }
+      if (token?.isCancelled == true) throw token!.cancelError!;
+      final body = utf8.decode(previewBytes.takeBytes(), allowMalformed: true);
+      final blocked = classifyBlockedPage(
+        statusCode: status,
+        headers: response.headers.map,
+        body: body,
+      );
+      throw PublicPageHttpException(
+        uri: current,
+        statusCode: status,
+        blocked: blocked,
+      );
     }
     final bytes = BytesBuilder(copy: false);
     final max = robots
@@ -175,7 +245,8 @@ class PublicPages {
         ? 16000000
         : 3000000;
     await for (final chunk in response.data!.stream) {
-      if (bytes.length + chunk.length > max || token?.isCancelled == true) {
+      if (token?.isCancelled == true) throw token!.cancelError!;
+      if (bytes.length + chunk.length > max) {
         throw const FormatException();
       }
       bytes.add(chunk);

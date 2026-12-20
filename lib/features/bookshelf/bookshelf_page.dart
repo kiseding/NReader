@@ -453,6 +453,13 @@ class _BookshelfPageState extends State<BookshelfPage>
         builder: (buttonContext) => GlassMenuButton<Object>(
           icon: Icons.swap_vert_rounded,
           tooltip: '整理書架',
+          // 留出前置圖示的欄寬，常用三種排序在一般字級下仍可並排。
+          style: GlassMenuStyle.standard.copyWith(
+            width:
+                GlassMenuStyle.standard.width +
+                GlassMenuStyle.standard.iconSize +
+                GlassMenuStyle.standard.iconGap,
+          ),
           entriesBuilder: (_) => _arrangeMenuEntries(provider),
           onSelected: (value) => switch (value) {
             _ShelfMenuAction.sortFilter => _openSortFilterMenu(

@@ -4,7 +4,7 @@ import 'package:night_reader/core/chinese/chinese_display.dart';
 
 /// App 固定介面文字使用的繁簡，不影響書籍正文的繁簡轉換。
 ///
-/// [locale] 是使用者選的介面語言，null 表示跟隨系統；非中文系統用繁體。
+/// [locale] 是使用者選的介面語言，null 表示跟隨系統；非中文系統用簡體。
 /// 跟隨系統時自己聽系統語言的變更：App 沒有宣告中文語系，Flutter 把繁體、
 /// 簡體都解析成預設的英文，MaterialApp 不會因為系統改繁簡而重建。介面文字
 /// 只在繁簡真的變了時重建。

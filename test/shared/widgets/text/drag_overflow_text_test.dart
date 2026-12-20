@@ -713,11 +713,14 @@ void main() {
             fontSize: 18,
             letterSpacing: 0,
           );
-          for (final label in [
-            'السلام عليكم ورحمة الله',
-            'ABCالسلام عليكمABC وبركاته',
+          // Windows 的 Arial 短句僅寬 133.89，保留連字邊界的測試，
+          // 更寬的欄位用長句確保文字仍溢出、可拖曳。
+          for (final (label, limit) in [
+            ('السلام عليكم ورحمة الله', 132),
+            ('السلام عليكم ورحمة الله وبركاته', 160),
+            ('ABCالسلام عليكمABC وبركاته', 160),
           ]) {
-            for (var width = 30.0; width <= 160; width += 1) {
+            for (var width = 30.0; width <= limit; width += 1) {
               await tester.pumpWidget(
                 wholeGlyphPage(
                   label,

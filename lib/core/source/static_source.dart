@@ -168,6 +168,7 @@ class StaticSource {
         final book = hit.toBook();
         await detail(book);
         hit.author = book.author;
+        hit.tocUrl = book.tocUrl;
       }
       if (filter?.call(item.name, hit.author ?? '') == false) continue;
       results.add(hit);
@@ -199,7 +200,16 @@ class StaticSource {
         !page.matches(name, book.author)) {
       throw const FormatException('無法確認作品與完整目錄');
     }
-    book.tocUrl = book.bookUrl;
+    final tocRule = source.ruleBookInfo?.tocUrl?.trim();
+    if (tocRule != null && tocRule.isNotEmpty && tocRule != 'self') {
+      final tocLink = links(page, tocRule).where((r) => !r.locked).singleOrNull;
+      if (tocLink == null) {
+        throw const FormatException('找不到目錄連結');
+      }
+      book.tocUrl = '${tocLink.url}';
+    } else {
+      book.tocUrl = book.bookUrl;
+    }
     final author = page.doc.querySelector(
       'meta[property="og:novel:author"],[rel=author],[itemprop=author]',
     );
@@ -340,7 +350,16 @@ class StaticSource {
   }
 
   Future<List<BookChapter>> chapters(Book book, {int? limit}) async {
-    final page = await detail(book);
+    final detailPage = await detail(book);
+    final page = book.tocUrl.isNotEmpty && book.tocUrl != book.bookUrl
+        ? await open(Uri.parse(book.tocUrl))
+        : detailPage;
+    if (page != detailPage &&
+        (page.forum ||
+            page.incomplete ||
+            !page.matches(book.name, book.author))) {
+      throw const FormatException('無法確認完整目錄');
+    }
     final rule = source.ruleToc?.chapterList ?? '';
     final reverse = rule.startsWith('-');
     final items = links(

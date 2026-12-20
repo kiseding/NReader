@@ -200,6 +200,7 @@ void main() {
     final pages = PublicPages(
       CancelToken(),
       client: Dio()..httpClientAdapter = network,
+      respectRobots: true,
     );
     expect(await pages.read(uri), contains('公開頁面'));
     expect(network.paths.first, 'https://images.example/robots.txt');
@@ -208,6 +209,7 @@ void main() {
       final denied = PublicPages(
         CancelToken(),
         client: Dio()..httpClientAdapter = failed,
+        respectRobots: true,
       );
       await expectLater(denied.read(uri), throwsA(isA<DioException>()));
       expect(failed.paths, ['https://images.example/robots.txt']);

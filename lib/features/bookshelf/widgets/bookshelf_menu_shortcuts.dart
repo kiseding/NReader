@@ -24,7 +24,13 @@ class BookshelfMenuShortcuts extends StatelessWidget {
   /// 分組換頁時把「全部」留在左側。
   final bool pinFirst;
 
-  static const _start = AppGlass.menuShortcutInset;
+  static const _style = GlassMenuStyle.standard;
+  static final _start =
+      AppGlass.menuShortcutInset -
+      _style.contentPadding.left +
+      (_style.iconPosition == GlassMenuIconPosition.leading
+          ? _style.iconSize + _style.iconGap
+          : 0);
   // 右側圖示的筆畫比圖示框內縮 2。
   static const _end = AppGrouped.rowPadding + 2;
   static const _gap = AppSpacing.sm;
@@ -49,6 +55,7 @@ class BookshelfMenuShortcuts extends StatelessWidget {
         translate: item.translate,
         maxLines: 1,
         style: AppTextStyles.bodyBase.copyWith(
+          fontSize: _style.labelFontSize,
           height: 1.25,
           letterSpacing: 0,
           color: selected ? ink : muted,

@@ -225,7 +225,7 @@ void main() {
       );
       expect(
         tester.widget<LoadingVeil>(find.byType(LoadingVeil)).lines,
-        isNull,
+        allOf(isNotEmpty, isNot(page.lines)),
       );
     });
 
@@ -2623,7 +2623,7 @@ void main() {
     });
   });
 
-  group('沒有可用的紀錄時，正文區只有紙', () {
+  group('開書與跳章的正文骨架', () {
     const bookUrl = 'http://interaction.test';
     late ReaderSkeletonPageStore store;
     setUp(() async {
@@ -2665,11 +2665,22 @@ void main() {
       ),
     );
 
-    testWidgets('opening without a record draws no text skeleton', (
+    testWidgets('cold opening shows paragraph lines immediately until reveal', (
       tester,
     ) async {
       await pumpReader(tester, skeletonPages: store, waitForOpen: false);
-      expect(await bodySkeletonUntilVeilGone(tester), isFalse);
+      final veil = veilWidget(tester)!;
+      expect(veil.controller.hasSkeleton, isTrue);
+      final lines = veil.lines!;
+      expect(lines.length, greaterThan(4));
+      expect(lines[3].width, lessThan(lines[2].width));
+      for (final rect in lines) {
+        expect(rect.left, greaterThanOrEqualTo(readerTestStyle.paddingLeft));
+        expect(rect.right, lessThanOrEqualTo(readerTestSize.width));
+        expect(rect.bottom, lessThanOrEqualTo(readerTestSize.height));
+      }
+      expect(store.read(bookUrl), isNull);
+      expect(await bodySkeletonUntilVeilGone(tester), isTrue);
     });
 
     testWidgets('a jump draws no text skeleton', (tester) async {

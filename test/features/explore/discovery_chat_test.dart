@@ -3,19 +3,153 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/core/comic/local_comic_library.dart';
+import 'package:night_reader/core/models/book/book_chapter.dart';
+import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/generated_sources.dart';
+import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/features/explore/chat_catalog.dart';
 import 'package:night_reader/features/explore/chat_reply.dart';
+import 'package:night_reader/features/explore/chat_session_store.dart';
 import 'package:night_reader/features/explore/discovery_chat.dart';
 import 'package:night_reader/features/explore/personal_library.dart';
+import 'package:night_reader/features/source_login/public_verification_page.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _reply = '''```json
 {"text":"試試這部","books":[{"title":"星河","author":"小雨","kind":"comic"},{"title":"星河","author":"小雨","kind":"comic"},{"title":"錯誤","kind":"other"}]}
 ```''';
 
 void main() {
+  group('从已保存的对话加入源', () {
+    final uri = Uri.parse('https://books.example/novel');
+    final blocked = SourceVerificationRequired(uri: uri, statusCode: 403);
+    Future<void> start(
+      WidgetTester t,
+      Future<GeneratedSourceResult> Function(CancelToken) generate,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = ChatSessionStore();
+      final book = PublicBook.create('星河', '', false)..originName = uri.host;
+      final link = uri.resolve('/novel/1');
+      final row = BookChapter(
+        url: '$link',
+        title: '第1章',
+        baseUrl: '$uri',
+        bookUrl: book.bookUrl,
+      );
+      PublicBook.mapChapter(row, 1, null);
+      final catalog = ChatCatalog(
+        uri.host,
+        [CatalogEntry(row.title, url: link, chapterUrl: row.url)],
+        shelfCopy: (info: book, toc: [row]),
+      );
+      const reply = ChatReply('', [
+        (title: '星河', author: '', kind: 'novel'),
+      ], catalog: true);
+      await t.runAsync(
+        () => store.saveSession(
+          store.newSession().copyWith(
+            turns: [
+              AiChatTurn(
+                id: 'verification',
+                question: '星河',
+                raw: reply.catalogHistory(),
+                reply: reply,
+                catalog: catalog,
+              ),
+            ],
+          ),
+        ),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          home: DiscoveryChat(
+            generateSource: (sample, token) => generate(token),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('加入源'));
+      await t.pump();
+    }
+
+    for (final action in ['取消', '返回', '完成']) {
+      testWidgets('$action：仅明确完成后重试一次', (t) async {
+        var calls = 0;
+        await start(t, (token) async {
+          calls++;
+          throw blocked;
+        });
+        await t.pumpAndSettle();
+        expect(find.byType(PublicVerificationPage), findsNothing);
+        expect(find.text('去验证'), findsOneWidget);
+        await t.tap(find.text(action == '取消' ? '取消' : '去验证'));
+        await t.pumpAndSettle();
+        if (action != '取消') {
+          final page = find.byType(PublicVerificationPage);
+          expect(t.widget<PublicVerificationPage>(page).uri, uri);
+          expect(find.textContaining('无法打开验证页面'), findsOneWidget);
+          expect(find.byTooltip('已验证，重试'), findsNothing);
+          if (action == '返回') {
+            await t.binding.handlePopRoute();
+          } else {
+            // 模拟具备 WebView 的平台从验证页明确返回 true。
+            Navigator.of(t.element(page)).pop(true);
+          }
+          await t.pumpAndSettle();
+        }
+        expect(calls, action == '完成' ? 2 : 1);
+        expect(find.text('去验证'), findsNothing);
+        expect(find.byType(PublicVerificationPage), findsNothing);
+      });
+    }
+    testWidgets('AI 服务拒绝访问不会打开网站验证', (t) async {
+      await start(t, (_) async => throw const AgentFailure('AI 服务 HTTP 403'));
+      await t.pumpAndSettle();
+      expect(find.text('去验证'), findsNothing);
+      expect(find.byType(PublicVerificationPage), findsNothing);
+    });
+    testWidgets('请求超时保留失败状态，迟到的验证响应不弹窗', (t) async {
+      await start(t, (token) async {
+        token.cancel();
+        throw blocked;
+      });
+      await t.pumpAndSettle();
+      expect(find.textContaining('生成书源失败 ·'), findsWidgets);
+      expect(find.text('去验证'), findsNothing);
+    });
+    testWidgets('退出页面取消生成请求，迟到的响应不打开验证页', (t) async {
+      late CancelToken request;
+      await start(t, (token) async {
+        request = token;
+        await token.whenCancel;
+        throw blocked;
+      });
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      expect(request.isCancelled, isTrue);
+      expect(t.takeException(), isNull);
+    });
+    testWidgets('切换会话后旧请求被取消，即使迟到也不弹验证', (t) async {
+      late CancelToken request;
+      await start(t, (token) async {
+        request = token;
+        await token.whenCancel;
+        throw blocked;
+      });
+      expect(request.isCancelled, isFalse);
+      await t.tap(find.byTooltip('新对话'));
+      await t.pumpAndSettle();
+      expect(request.isCancelled, isTrue);
+      expect(find.text('去验证'), findsNothing);
+      expect(find.text('加入源'), findsNothing);
+    });
+  });
   test('推薦理由還原多跳脫的換行，保留書名和一般對話原文', () {
     const title = r'星河\night';
     const text = '輕鬆的小說：\\n\\n- 《$title》\\r\\n- 《夜航》\n試試看。';
@@ -55,19 +189,22 @@ void main() {
     await t.enterText(find.byType(TextField), '找漫畫');
     await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
-    expect(find.text('漫畫 · 小雨'), findsOneWidget);
+    expect(find.text('漫画'), findsWidgets);
+    expect(find.text('小雨'), findsWidgets);
     await t.tap(find.text('星河'));
     await t.pumpAndSettle();
-    expect(find.text('交給個人書庫找書並追更'), findsOneWidget);
-    expect(find.text('搜尋已有書源'), findsOneWidget);
-    await t.tap(find.text('取消'));
+    expect(find.text('交给个人书库追更'), findsOneWidget);
+    expect(find.text('搜索已有书源'), findsOneWidget);
+    await t.binding.handlePopRoute();
     await t.pumpAndSettle();
-    await t.tap(find.text('換一本'));
+    await t.enterText(find.byType(TextField), '換一本');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
     expect(calls.last, ['找漫畫', _reply, '換一本']);
     await t.tap(find.byIcon(Icons.add_rounded));
     await t.pumpAndSettle();
-    await t.tap(find.text('懸疑漫畫'));
+    await t.enterText(find.byType(TextField), '懸疑漫畫');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
     expect(calls.last, ['懸疑漫畫']);
   });

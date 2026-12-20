@@ -121,11 +121,11 @@ class AgentConfig {
     this.showProcessDetails = false,
   });
 
-  /// 默认上下文长度（单位 K tokens；32 = 32K = 32768 tokens；0 表示不限）。
-  static const int defaultContextLengthK = 32;
+  /// 默认上下文长度（单位 K tokens；128 = 128K = 131072 tokens；0 表示不限）。
+  static const int defaultContextLengthK = 128;
 
   /// 常用上下文长度预设（单位 K tokens；0 表示不限）。
-  static const List<int> contextLengthPresets = [4, 8, 16, 32, 64, 128, 0];
+  static const List<int> contextLengthPresets = [4, 8, 16, 32, 64, 128, 256, 0];
 
   final String baseUrl, model, key, searchUrl, searchKey;
   final SearchEngine engine;
@@ -431,8 +431,9 @@ class AgentServices {
       }
     }
     if (data['choices'] case [{'message': final Map message}, ...]) {
-      final reasoning =
-          (message['reasoning_content'] ?? message['reasoning'])?.toString().trim();
+      final reasoning = (message['reasoning_content'] ?? message['reasoning'])
+          ?.toString()
+          .trim();
       if (reasoning != null && reasoning.isNotEmpty) {
         onActivity?.call(
           AgentActivity(

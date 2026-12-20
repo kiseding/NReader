@@ -347,10 +347,17 @@ class AiShelf {
   Future<({Book book, String notice})?> resume(
     String url,
     CancelToken token, {
+    bool explicitSelection = false,
     Future<BookUpdateCheckResult> Function(Book)? check,
   }) async {
-    Future<Book?> current() async =>
-        (await books()).where((b) => b.bookUrl == url).firstOrNull;
+    Future<Book?> current() async {
+      if (explicitSelection) {
+        final book = await provider.bookDao.getByUrl(url);
+        return book != null && book.isInBookshelf ? book : null;
+      }
+      return (await books()).where((b) => b.bookUrl == url).firstOrNull;
+    }
+
     final book = await current();
     if (book == null || token.isCancelled) return null;
     var notice = '繼續閱讀《${book.name}》';

@@ -259,7 +259,7 @@ class _ReaderTextViewState extends State<ReaderTextView>
   /// 開書的位置與版面都和上次記下的那一頁相同時，開書的紙照它畫骨架。
   ReaderSkeletonPage? _openingPage;
 
-  /// 紙上的骨架照這一頁畫：開書時上次記下的那一頁。紙重新蓋上時留著，
+  /// 開書時上次記下的那一頁，或按版面估計的段落。紙重新蓋上時留著，
   /// 畫著的骨架照原樣淡完。
   PageLines? _veilPage;
 
@@ -313,7 +313,8 @@ class _ReaderTextViewState extends State<ReaderTextView>
       );
       _veil.cover();
     } else {
-      _coverUntilFirstPage();
+      _veilPage = _openingPlaceholder(widget.runtime.state.layoutSpec);
+      _veil.cover();
     }
     _lifecycle = AppLifecycleListener(onHide: _rememberPage);
     widget.controlsVisible?.addListener(_onControlsVisibleChanged);
@@ -708,7 +709,14 @@ class _ReaderTextViewState extends State<ReaderTextView>
           opening != null &&
           opening.contentHash == blocks.contentHash &&
           opening.layout == ReaderSkeletonPage.layoutKeyOf(pipeline.layoutSpec);
-      if (!keepsOpeningPage) _coverUntilFirstPage();
+      if (!keepsOpeningPage) {
+        if (operationKind == ReaderOperationKind.open && opening == null) {
+          _veilPage = _openingPlaceholder(pipeline.layoutSpec);
+          _veil.cover();
+        } else {
+          _coverUntilFirstPage();
+        }
+      }
       _setRestoreBudget(isCurrent, PumpState.loading);
       _scheduleRebuild();
       pipeline.resetDocument(anchor.blockKey);
@@ -1450,6 +1458,40 @@ class _ReaderTextViewState extends State<ReaderTextView>
     if (controller == null || !controller.hasClients) return false;
     return controller.position.isScrollingNotifier.value &&
         _finger != _FingerScroll.none;
+  }
+
+  /// 只用排版尺寸，首幀不用讀章節或量字。短行與縮排標出段落邊界。
+  PageLines _openingPlaceholder(ReaderLayoutSpec spec) {
+    final style = spec.style;
+    final height = (style.fontSize * style.effectiveLineHeight).clamp(
+      1.0,
+      double.infinity,
+    );
+    final width = spec.textLayoutFrame.width;
+    final indent = ((spec.cellWidth ?? style.fontSize) * style.textIndent)
+        .clamp(0.0, width * .45);
+    final lines = <Rect>[];
+    var y = style.paddingTop;
+    const ends = [.62, .81, .47];
+    for (
+      var i = 0;
+      i < 128 && y + height <= style.paddingTop + spec.contentHeight;
+      i++
+    ) {
+      final start = i % 4 == 0 ? indent : 0.0;
+      final last = i % 4 == 3;
+      final end = last ? width * ends[(i ~/ 4) % ends.length] : width;
+      lines.add(
+        Rect.fromLTWH(spec.textPaddingLeft + start, y, end - start, height),
+      );
+      y += height * (last ? 1 + style.paragraphSpacing : 1);
+    }
+    return (
+      spec: spec,
+      lines: lines,
+      titleLines: const <int>{},
+      blockLines: const <int>{},
+    );
   }
 
   Widget _buildVeil(ReaderState state) {

@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/database/app_database.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/database/dao/chapter_dao.dart';
@@ -73,9 +75,11 @@ class _Web extends PublicPages {
       '<meta property="og:site_name" content="月光書屋"><form action="/search"><input type="search" name="q"></form><a href="/b">青山</a>';
   String css = 'toc';
   final overrides = <String, String>{};
+  final errors = <String, Exception>{};
   @override
   Future<String> read(Uri uri) async {
     calls.add(uri);
+    if (errors[uri.path] case final error?) throw error;
     if (overrides[uri.path] case final body?) return body;
     if (uri.path == '/') return home;
     if (uri.path == '/search') {
@@ -146,6 +150,93 @@ void main() {
     inference = SourceInference(model, web, token);
     addTearDown(web.close);
     addTearDown(model.close);
+  });
+
+  test('預設 128K；保留已存的 4K、32K 和不限', () async {
+    expect(const AgentConfig().contextTokenBudget, 131072);
+    for (final length in [null, 4, 32, 0]) {
+      FlutterSecureStorage.setMockInitialValues({
+        AgentConfig.preference: jsonEncode({'contextLengthK': ?length}),
+      });
+      final config = await AgentConfig.load();
+      expect(config.contextLengthK, length ?? 128);
+      expect(AgentConfig.contextLengthPresets, contains(config.contextLengthK));
+    }
+  });
+
+  final splitSeed = (
+    title: seed.title,
+    kind: seed.kind,
+    detail: seed.detail.resolve('/a/list'),
+    chapter: seed.chapter,
+  );
+  void splitPages() {
+    for (final (id, title) in [('a', '星河'), ('b', '青山')]) {
+      web.overrides['/$id'] =
+          '<h1>$title</h1><nav><a href="/$id/1">試讀</a>'
+          '<a class="list" href="/$id/list">完整目錄</a></nav>';
+      web.overrides['/$id/list'] =
+          '<h1>$title</h1><section class="toc">'
+          '<a href="/$id/1">第一回</a><a href="/$id/2">第二回</a></section>';
+    }
+  }
+
+  test('搜尋連到詳情、完整目錄另頁：雙作品驗證並保留詳情網址', () async {
+    splitPages();
+    final source = (await manager.ensure(splitSeed, inference))!;
+    expect(source.ruleBookInfo!.tocUrl, 'a.list');
+    expect(GeneratedSources.sampleOf(source), splitSeed);
+    expect(web.calls.map((u) => u.path), containsAll(['/b/list', '/b/2']));
+    final site = StaticSource(BookSource.fromJson(source.toJson()), web);
+    final book = (await site.search('星河')).single.toBook();
+    expect(book.bookUrl, '${seed.detail}');
+    expect(book.tocUrl, '${splitSeed.detail}');
+    expect(await site.chapters(book), hasLength(2));
+  });
+  test('第二部目錄書名不符、入口不唯一時不寫入', () async {
+    splitPages();
+    web.overrides['/b/list'] = web.overrides['/b/list']!.replaceFirst(
+      '青山',
+      '星河',
+    );
+    await expectLater(
+      manager.ensure(splitSeed, inference),
+      throwsFormatException,
+    );
+    splitPages();
+    web.overrides['/b'] =
+        '${web.overrides['/b']}<a class="list" href="/c/list">另一部</a>';
+    await expectLater(
+      manager.ensure(splitSeed, inference),
+      throwsFormatException,
+    );
+    expect(await dao.getAll(), isEmpty);
+  });
+  test('探測詳情與驗證第二部時保留驗證例外', () async {
+    splitPages();
+    for (final path in ['/a', '/b', '/b/2']) {
+      final error = PublicPageHttpException(
+        uri: seed.detail.resolve(path),
+        statusCode: 403,
+        blocked: BlockedPage.challenge,
+      );
+      web.errors
+        ..clear()
+        ..[path] = error;
+      await expectLater(inference.generate(splitSeed), throwsA(same(error)));
+    }
+    expect(await dao.getAll(), isEmpty);
+  });
+  test('第二部試讀取消，不再換章重試或儲存', () async {
+    splitPages();
+    final token = CancelToken()..cancel();
+    web.errors['/b/2'] = token.cancelError!;
+    await expectLater(
+      manager.ensure(splitSeed, inference),
+      throwsA(same(token.cancelError)),
+    );
+    expect(web.calls.last.path, '/b/2');
+    expect(await dao.getAll(), isEmpty);
   });
 
   test('兩本小說驗證後存入正式書源，重新載入可搜尋、換源、更新與閱讀', () async {

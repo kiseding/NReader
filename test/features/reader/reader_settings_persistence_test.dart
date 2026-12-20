@@ -125,7 +125,15 @@ void main() {
         viewportWidth: 393,
       );
 
-      expect(readStyle.titleSpacing, 0.5);
+      expect(readStyle.fontSize, 19);
+      expect(readStyle.lineHeight, 1.7);
+      expect(readStyle.paragraphSpacing, 0.7);
+      expect(readStyle.titleSpacing, 0.9);
+      expect(readStyle.letterSpacing, 0.5);
+      expect(settings.paddingHorizontal, 20);
+      expect(settings.paddingTop, 8);
+      expect(settings.paddingBottom, 10);
+      expect(settings.showAddToShelfAlert, isFalse);
       expect(settings.chineseConvert, 0);
       expect(settings.keepScreenOn, isTrue);
       expect(settings.pageTurnOverlap, 1);

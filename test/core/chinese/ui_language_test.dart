@@ -16,7 +16,9 @@ void main() {
     ]);
   });
 
-  test('繁簡預設依系統語言判斷，非中文保持繁體', () {
+  test('介面預設簡體，跟隨系統時依中文地區選擇', () {
+    expect(languagePrefIsSimplified(null), isTrue);
+    expect(languagePrefIsSimplified('zh_TW'), isFalse);
     expect(prefersSimplified(const Locale('zh', 'CN')), isTrue);
     expect(prefersSimplified(const Locale('zh', 'SG')), isTrue);
     expect(
@@ -33,7 +35,7 @@ void main() {
       ),
       isFalse,
     );
-    expect(prefersSimplified(const Locale('en', 'US')), isFalse);
+    expect(prefersSimplified(const Locale('en', 'US')), isTrue);
   });
 
   testWidgets('介面字串隨選擇切換，沒有更改原文', (tester) async {

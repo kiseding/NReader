@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/shared/widgets/lists/press_ink.dart';
 import 'package:night_reader/core/constant/book_type.dart';
 import 'package:night_reader/core/database/app_database.dart';
@@ -77,6 +78,8 @@ void main() {
   Future<void> pumpShelf(WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
+        builder: (_, child) =>
+            UiLanguageScope(locale: const Locale('zh', 'TW'), child: child!),
         theme: buildAppTheme(AppStyle.paper, Brightness.light),
         home: ChangeNotifierProvider<BookshelfProvider>.value(
           value: provider,
@@ -116,6 +119,15 @@ void main() {
     expect((await AiShelf.matches(rows, '')).single.name, '星河');
     expect((await AiShelf.matches(rows, '未读')).single.name, '未讀');
     expect(await AiShelf.matches(rows, '普通'), isEmpty);
+    expect(await shelf.resume(outside.bookUrl, CancelToken()), isNull);
+    final selected = await shelf.resume(
+      outside.bookUrl,
+      CancelToken(),
+      explicitSelection: true,
+      check: (book) async =>
+          BookUpdateCheckResult(bookUrl: book.bookUrl, newChapterCount: 0),
+    );
+    expect(selected?.book.bookUrl, outside.bookUrl);
     expect(await shelf.resume(outside.bookUrl, CancelToken()), isNull);
     final result = await shelf.resume(
       recent.bookUrl,
@@ -207,17 +219,18 @@ void main() {
     expect(await AiShelf.matches([book('星河'), book('星河')], '星河'), hasLength(2));
   });
 
-  testWidgets('書架可直接進入 AI 書架，普通書不混入，續讀不需要模型', (t) async {
+  testWidgets('分組選單可進入 AI 書架，普通書不混入續讀，續讀不需要模型', (t) async {
     await setUpShelf([book('普通書')]);
     await pumpShelf(t);
-    await t.tap(find.byTooltip('AI 書架'));
+    await openGroupsMenu(t);
+    await t.tap(find.text('AI 書架'));
     await t.pumpAndSettle();
     expect(find.byType(DiscoveryChat), findsOneWidget);
-    expect(find.text('普通書'), findsNothing);
+    expect(find.text('普通書'), findsOneWidget);
     await t.enterText(find.byType(TextField), '继续阅读');
     await t.tap(find.byIcon(Icons.arrow_upward_rounded));
     await t.pumpAndSettle();
-    expect(find.textContaining('AI 書架還沒有書'), findsOneWidget);
+    expect(find.textContaining('书架中还没有相关书籍'), findsOneWidget);
   });
 
   testWidgets('驗證的目錄連卷標題與鎖頭入架，重查不複製，對話不夾帶續讀紀錄', (t) async {
@@ -249,10 +262,15 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    for (final text in ['继续阅读', '找《星河》小說', '换源', '找《星河》小說']) {
+    for (final (index, text) in ['继续阅读', '找《星河》小說', '换源', '找《星河》小說'].indexed) {
       await t.enterText(find.byType(TextField), text);
       await t.tap(find.byIcon(Icons.arrow_upward_rounded));
       await t.pumpAndSettle();
+      if (index == 1) {
+        expect(await AiShelf(provider).books(), isEmpty);
+        await t.tap(find.text('加入书架'));
+        await t.pumpAndSettle();
+      }
     }
     expect(calls, hasLength(2));
     expect(calls.join(), isNot(contains('继续阅读')));
@@ -264,7 +282,8 @@ void main() {
     expect(stored.first.isVolume, isTrue);
     expect(stored[1].isLocked, isTrue);
     expect(stored.last.index, 2);
-    expect(find.text('繼續閱讀'), findsOneWidget);
+    expect(find.text('已在书架'), findsWidgets);
+    expect(find.text('阅读'), findsWidgets);
   });
 
   test('建立、改名、刪分組：刪掉分組後書還在，歸屬一起拿掉', () async {

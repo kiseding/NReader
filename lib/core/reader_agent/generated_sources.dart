@@ -7,6 +7,7 @@ import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/source/source_site.dart';
+import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_pages.dart';
 import 'package:night_reader/core/source/static_source.dart';
@@ -15,6 +16,34 @@ import 'agent_services.dart';
 import 'source_inference.dart';
 
 enum GeneratedSourceStatus { created, enabledExisting, alreadyEnabled }
+
+/// 只有明确的验证页才提示用户打开浏览器。
+class SourceVerificationRequired extends AgentFailure {
+  const SourceVerificationRequired({
+    required this.uri,
+    required this.statusCode,
+  }) : super('目标网站需要人机验证（HTTP $statusCode）。仅支持可公开访问的静态网页。');
+
+  final Uri uri;
+  final int statusCode;
+}
+
+AgentFailure publicPageFailure(PublicPageHttpException error) {
+  final code = error.statusCode;
+  if (error.isChallenge && PublicPages.valid(error.uri)) {
+    return SourceVerificationRequired(uri: error.uri, statusCode: code);
+  }
+  final host = error.uri.host;
+  if (error.blocked == BlockedPage.blocked) {
+    return AgentFailure('$host 已限制当前网络访问（HTTP $code）。请检查网站的访问限制。');
+  }
+  return AgentFailure(switch (code) {
+    403 => '$host 拒绝访问（HTTP 403）。请确认该页面无需登录即可公开阅读。',
+    429 => '$host 请求过于频繁（HTTP 429），请稍后重试。',
+    503 => '$host 暂时不可用（HTTP 503），请稍后重试。',
+    _ => '访问 $host 失败（HTTP $code）。',
+  });
+}
 
 class GeneratedSourceResult {
   const GeneratedSourceResult({required this.source, required this.status});
@@ -159,6 +188,7 @@ class GeneratedSources {
           )
           .toList();
 
+      if (token.isCancelled) throw token.cancelError!;
       if (matches.isNotEmpty) {
         final enabledMatch = matches.where((s) => s.enabled).firstOrNull;
         if (enabledMatch != null) {
@@ -183,6 +213,7 @@ class GeneratedSources {
           if (existing != null &&
               (!StaticSource.handles(existing) ||
                   existing.runtimeHealth == SourceRuntimeHealth.healthy)) {
+            if (token.isCancelled) throw token.cancelError!;
             existing
               ..enabled = true
               ..lastUpdateTime = DateTime.now().millisecondsSinceEpoch;
@@ -237,8 +268,8 @@ class GeneratedSources {
         ),
       );
       final saved = await dao.transaction(() async {
-        if (token.isCancelled) throw const FormatException('已取消生成书源');
         final current = await dao.getByUrl(fresh.bookSourceUrl);
+        if (token.isCancelled) throw token.cancelError!;
         final target = current ?? fresh;
         target
           ..bookSourceName = current == null
@@ -254,6 +285,7 @@ class GeneratedSources {
           ..removeErrorComment()
           ..lastUpdateTime = DateTime.now().millisecondsSinceEpoch;
         await dao.upsert(target);
+        if (token.isCancelled) throw token.cancelError!;
         return target;
       });
 
@@ -291,10 +323,25 @@ class GeneratedSources {
         ),
       );
       throw AgentFailure(readable);
+    } on PublicPageHttpException catch (e) {
+      final failure = publicPageFailure(e);
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.error,
+          title: failure.message,
+          detail: e.uri.host,
+          done: true,
+        ),
+      );
+      throw failure;
     } on DioException catch (e) {
+      final code = e.response?.statusCode;
       final readable = CancelToken.isCancel(e)
           ? '生成书源已取消或超时，请稍后重试。'
-          : '访问目标网站或 AI 服务失败，请检查网络后重试。';
+          : switch (code) {
+              final c? => '访问目标网站失败（HTTP $c），请稍后重试。',
+              null => '访问目标网站失败，请检查网络后重试。',
+            };
       onActivity?.call(
         AgentActivity(
           kind: AgentActivityKind.error,
@@ -373,7 +420,7 @@ class GeneratedSources {
         ..removeErrorComment()
         ..lastUpdateTime = DateTime.now().millisecondsSinceEpoch;
       await dao.upsert(saved);
-      if (inference.token.isCancelled) throw const FormatException();
+      if (inference.token.isCancelled) throw inference.token.cancelError!;
       return saved;
     });
     if (result != null) applied.value++;

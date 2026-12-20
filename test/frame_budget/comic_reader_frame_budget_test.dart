@@ -141,7 +141,7 @@ void main() {
       await measureNavigation(
         tester,
         '$round 按下一話跳章',
-        action: () => tester.tap(find.text('下一話')),
+        action: () => tester.tap(find.text('下一話').last),
         settled: () => !_scrolling(),
         note: () => '跳章',
       );

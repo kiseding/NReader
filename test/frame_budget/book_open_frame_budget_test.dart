@@ -40,7 +40,7 @@ void main() {
       await measureNavigation(
         tester,
         '$round 詳情「繼續閱讀」→閱讀器',
-        action: () => tester.tap(find.text('繼續閱讀')),
+        action: () => tester.tap(find.text('繼續閱讀').last),
         settled: readerShown,
       );
       await rest(tester);

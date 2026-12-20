@@ -62,8 +62,10 @@ class UiText extends Text {
         ? null
         : UiLanguageText.toSimplified(semanticsLabel!);
     if (dataValue != null) {
+      final translated = UiLanguageText.toSimplified(dataValue);
+      if (translated == dataValue && semantics == semanticsLabel) return this;
       return Text(
-        UiLanguageText.toSimplified(dataValue),
+        translated,
         style: style,
         strutStyle: strutStyle,
         textAlign: textAlign,

@@ -100,11 +100,14 @@ void main() {
     bool untilPaperOpens = true,
     Book? initial,
   }) async {
+    tester.platformDispatcher.localeTestValue = const Locale('zh', 'TW');
+    addTearDown(tester.platformDispatcher.clearLocaleTestValue);
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
+        key: UniqueKey(),
         theme: ThemeData(brightness: brightness),
         home: ComicReaderPage(
           book: (initial ?? book).copyWith(),

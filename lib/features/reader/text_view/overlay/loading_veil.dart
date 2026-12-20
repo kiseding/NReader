@@ -13,7 +13,7 @@ import 'package:night_reader/shared/widgets/skeleton/skeleton_reveal.dart';
 /// 重載內容時舊正文還在畫面上，紙以 [AppMotion.fade] 淡入蓋過它
 /// （[cover] 的 `fade`），蓋滿（[covered]）才拿掉舊正文、開始排版
 /// （ADR 0018）。紙上的骨架照一頁真正的每一行畫：閱讀器開書有上次記下的
-/// 那一頁時照它畫，其他時候正文區只有紙（ADR 0016、0024、0097）；漫畫閱讀器
+/// 那一頁時照它畫，首次開書依版面估計段落（ADR 0016、0024、0097）；漫畫閱讀器
 /// 照圖畫方塊（[showSkeleton]）。
 /// 掀紙照骨架換場（[SkeletonReveal] 的方式與時長），骨架跟著紙一起淡掉、
 /// 露出正文。骨架長不長出來、等字時呼不呼吸照 [rhythm]。

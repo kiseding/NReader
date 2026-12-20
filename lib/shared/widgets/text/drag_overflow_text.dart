@@ -177,18 +177,35 @@ class DragOverflowText extends StatelessWidget {
       final text = painter.plainText;
       Rect? cut;
       TextRange? cutRange;
-      for (final candidate in {
-        range,
-        _graphemeBefore(text, range.start),
-        _graphemeAfter(text, range.end),
-        _graphemeBefore(text, caret),
-        _graphemeAfter(text, caret),
-      }) {
+      // 同一個連字可能涵蓋四個字素，插入點落在連字開頭時也要查到末端。
+      Iterable<TextRange> candidates() sync* {
+        yield range;
+        yield _graphemeBefore(text, caret);
+        yield _graphemeAfter(text, caret);
+        var left = range.start;
+        var right = range.end;
+        for (var i = 0; i < 3; i++) {
+          if (left > 0) {
+            final before = _graphemeBefore(text, left);
+            yield before;
+            left = before.start;
+          }
+          if (right < text.length) {
+            final after = _graphemeAfter(text, right);
+            yield after;
+            right = after.end;
+          }
+        }
+      }
+
+      for (final candidate in candidates()) {
         if (candidate.isCollapsed) continue;
         final bounds = _bounds(painter, candidate);
-        if (bounds != null &&
-            bounds.left < clip - _edgeTolerance &&
-            bounds.right > clip + _edgeTolerance) {
+        if (bounds == null) continue;
+        // 只容許完整字的遠端稍微超出；下一個字只露出一點也要收到字首。
+        final near = fromLeft ? bounds.left : painter.width - bounds.right;
+        final far = fromLeft ? bounds.right : painter.width - bounds.left;
+        if (near < maxWidth && far > maxWidth + _edgeTolerance) {
           cut = bounds;
           cutRange = candidate;
           break;

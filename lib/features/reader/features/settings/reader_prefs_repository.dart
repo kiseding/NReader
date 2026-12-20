@@ -151,13 +151,12 @@ ReaderSetting<double> _pagePadding(String key, double fallback) {
   );
 }
 
-// 閱讀設定的預設照維護者自己讀書用的設定（2026-10-15 首次對齊，2026-11-06
-// 照手機備份的設定再對一次）。
-const double _defaultFontSize = 18.0;
-const double _defaultLineHeight = 1.2;
-const double _defaultParagraphSpacing = 0.2;
-const double _defaultChapterSpacing = 1.0;
-const double _defaultTitleSpacing = 0.5;
+// 閱讀設定預設：兼顧中文長文閱讀的呼吸感與單頁資訊量（行高 1.7、段距 0.7、左右留白 20）。
+const double _defaultFontSize = 19.0;
+const double _defaultLineHeight = 1.7;
+const double _defaultParagraphSpacing = 0.7;
+const double _defaultChapterSpacing = 1.5;
+const double _defaultTitleSpacing = 0.9;
 const int _defaultLineChars = 60;
 
 /// 自動翻頁速度（每秒滾動畫面高的比例）。舊版存的是整數百分比，超過 1 就除以 100。
@@ -237,7 +236,7 @@ abstract final class ReaderSettings {
       _defaultChapterSpacing,
     ),
   );
-  static final letterSpacing = _double(PreferKey.readerLetterSpacing, 0.2);
+  static final letterSpacing = _double(PreferKey.readerLetterSpacing, 0.5);
   static final textIndent = _int(PreferKey.readerTextIndent, 2);
 
   /// 自動翻頁速度（每秒滾動畫面高的比例）；還讀得到舊版的整數百分比。
@@ -258,7 +257,10 @@ abstract final class ReaderSettings {
     PreferKey.readerShowIllustrations,
     false,
   );
-  static final showAddToShelfAlert = _bool(PreferKey.showAddToShelfAlert, true);
+  static final showAddToShelfAlert = _bool(
+    PreferKey.showAddToShelfAlert,
+    false,
+  );
   static final clickActions = _text<List<int>>(
     PreferKey.readerClickActions,
     ReaderTapAction.defaultGrid,
@@ -269,7 +271,7 @@ abstract final class ReaderSettings {
   /// 正文兩側最少留白；實際的左右邊距照每行字數算。
   static final paddingHorizontal = _pagePadding(
     PreferKey.readerPaddingHorizontal,
-    12.0,
+    20.0,
   );
 
   /// 每行最多幾個字；畫面放得下更多時正文欄收窄置中。
@@ -285,10 +287,13 @@ abstract final class ReaderSettings {
   static final justifyText = _bool(PreferKey.readerJustifyText, true);
 
   /// 正文與頁首之間的距離（px）；隱藏狀態列時從鏡頭挖孔下緣算起。
-  static final paddingTop = _pagePadding(PreferKey.readerPaddingTop, 0.0);
+  static final paddingTop = _pagePadding(PreferKey.readerPaddingTop, 8.0);
 
   /// 正文與頁尾資訊列之間的距離（px）；沒有頁尾時與畫面底部之間。
-  static final paddingBottom = _pagePadding(PreferKey.readerPaddingBottom, 4.0);
+  static final paddingBottom = _pagePadding(
+    PreferKey.readerPaddingBottom,
+    10.0,
+  );
 
   /// 頁尾資訊列底部到畫面底部的距離（px）。
   static final footerOffset = _pagePadding(PreferKey.readerFooterOffset, 4.0);
