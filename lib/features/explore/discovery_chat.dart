@@ -2516,6 +2516,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                       onSubmitted: (_) => _send(),
                       decoration: InputDecoration.collapsed(
                         hintText: context.ui(_preferredKind.hint),
+                        hintMaxLines: 1,
                       ).copyWith(counterText: ''),
                     ),
                   ),

@@ -208,7 +208,7 @@ void main() {
     await t.pumpAndSettle();
     expect(calls.last, ['懸疑漫畫']);
   });
-  testWidgets('小螢幕叫出鍵盤，輸入三行後仍能送出', (t) async {
+  testWidgets('小螢幕提示只佔一行，輸入三行後仍能在鍵盤上方送出', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 568);
     addTearDown(t.view.resetDevicePixelRatio);
@@ -223,9 +223,15 @@ void main() {
         ),
       ),
     );
-    await t.enterText(find.byType(TextField), '想找漫畫\n已完結\n冒險');
+    final field = find.byType(TextField);
+    final bar = find
+        .ancestor(of: field, matching: find.byType(Container))
+        .first;
+    expect(t.getSize(bar).height, 50);
+    await t.enterText(field, '想找漫畫\n已完結\n冒險');
     t.view.viewInsets = const FakeViewPadding(bottom: 300);
     await t.pumpAndSettle();
+    expect(t.getSize(bar).height, greaterThan(50));
     final send = find.byIcon(Icons.arrow_upward_rounded);
     expect(t.getBottomLeft(send).dy, lessThan(268));
     await t.tap(send);
