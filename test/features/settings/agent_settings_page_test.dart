@@ -60,14 +60,18 @@ void main() {
     expect(find.text('只使用 API 自带搜索'), findsOneWidget);
   });
 
-  testWidgets('聚合閘道可看見預設檔與限制，點選不會改掉 Bing', (tester) async {
+  testWidgets('聚合閘道可以選擇並儲存 API 自帶搜尋', (tester) async {
     await open(tester, 'https://api.relaycore.cn/v1');
-    expect(find.textContaining('需官方'), findsOneWidget);
-    await tester.tap(find.text('默认'), warnIfMissed: false);
+    expect(find.textContaining('支持兼容网关'), findsOneWidget);
+    await tester.tap(find.text('默认'));
     await tester.pumpAndSettle();
-    expect(find.text('SearXNG'), findsOneWidget);
-    await tester.tap(find.text('取消'));
+    expect(find.text('只使用 API 自带搜索'), findsOneWidget);
+    await tester.ensureVisible(find.text('保存设置'));
     await tester.pumpAndSettle();
-    expect(find.text('Bing（免密钥）'), findsOneWidget);
+    await tester.tap(find.text('保存设置'));
+    await tester.pumpAndSettle();
+    final config = await AgentConfig.load();
+    expect(config.engine, SearchEngine.native);
+    expect(config.baseUrl, 'https://api.relaycore.cn/v1');
   });
 }

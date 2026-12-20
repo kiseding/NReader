@@ -114,7 +114,6 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   );
 
   Future<void> _pickSearchEngine() async {
-    final supported = _draftConfig().nativeSearch != NativeSearch.none;
     final selected = await showAppActionSheet<SearchEngine>(
       context: context,
       title: '跨站搜索',
@@ -123,12 +122,9 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
           AppSheetAction(
             value: e.key,
             label: e.value,
-            enabled: e.key != SearchEngine.native || supported,
-            subtitle: e.key != SearchEngine.native
-                ? null
-                : supported
-                ? '只使用 API 自带搜索'
-                : '使用 API 自带搜索，需官方 DeepSeek Flash 或 OpenAI',
+            subtitle: e.key == SearchEngine.native
+                ? '只使用 API 自带搜索，支持兼容网关'
+                : null,
             selected: e.key == _engine,
           ),
       ],
@@ -387,10 +383,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                   title: '跨站搜索',
                   subtitle: switch (_engine) {
                     SearchEngine.disabled => null,
-                    SearchEngine.native =>
-                      _draftConfig().nativeSearch == NativeSearch.none
-                          ? AgentConfig.nativeUnavailable
-                          : '只使用 API 自带搜索',
+                    SearchEngine.native => '只使用 API 自带搜索',
                     _ =>
                       _draftConfig().nativeSearch == NativeSearch.none
                           ? null
@@ -429,7 +422,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     (
                       heading: '跨站搜索',
                       items: [
-                        '「默认」只把搜索关键词发送给支持联网搜索的官方 DeepSeek Flash 或 OpenAI 服务。选择其他引擎时，支持的官方端点优先用 API 搜索，失败或无结果才转给所选引擎；聚合网关直接用所选引擎。由手机直接核对章节可用性。找到的作品不会自动加入书架，由你确认后再入架。',
+                        '「默认」只把搜索关键词发给你配置的 AI 服务或网关。服务需要支持联网搜索并返回来源，自动匹配接口时可能请求两次并产生费用。选择独立引擎时，支持的官方 DeepSeek 和 OpenAI 端点优先用 API 搜索，失败或无结果才转给所选引擎；聚合网关直接用所选引擎。手机直接核对章节，确认后才加入书架。',
                       ],
                     ),
                     (

@@ -33,7 +33,7 @@ ResponseBody _json(Object value, [int status = 200]) => ResponseBody.fromString(
 );
 
 void main() {
-  test('只在官方端點與支援的模型啟用 API 自帶搜尋', () {
+  test('未選預設檔時，僅官方端點與支援的模型可優先使用 API 自帶搜尋', () {
     expect(
       const AgentConfig(
         baseUrl: 'https://api.deepseek.com/v1',
@@ -372,7 +372,17 @@ void main() {
     var calls = 0;
     final adapter = _Network((options) {
       expect(options.uri.toString(), 'https://api.openai.com/v1/responses');
-      if (++calls == 1) return _json({'output': []});
+      if (++calls == 1) {
+        return _json({
+          'output': [
+            {
+              'type': 'web_search_call',
+              'status': 'completed',
+              'action': {'sources': []},
+            },
+          ],
+        });
+      }
       return _json({'error': 'rate limited'}, 429);
     });
     final services = AgentServices(
@@ -392,13 +402,216 @@ void main() {
     expect(adapter.requests, hasLength(2));
   });
 
-  test('聚合閘道不接受預設檔，也不會送出搜尋請求', () async {
+  test('RelayCore 以完整模型名呼叫 DeepSeek 工具，不轉往官方站', () async {
     const config = AgentConfig(
       baseUrl: 'https://api.relaycore.cn/v1',
-      model: 'deepseek-flash',
+      model: 'deepseek-v4.1-flash-1214',
       engine: SearchEngine.native,
     );
-    final adapter = _Network((_) => fail('不應發出請求'));
+    final adapter = _Network((options) {
+      expect(
+        options.uri.toString(),
+        'https://api.relaycore.cn/v1/chat/completions',
+      );
+      expect(options.followRedirects, isFalse);
+      final body = options.data as Map;
+      expect(body['model'], config.model);
+      expect(body['tools'], [
+        {'type': 'deepseek_web_search'},
+      ]);
+      return _json({
+        'choices': [
+          {
+            'message': {
+              'annotations': [
+                {'type': 'url_citation', 'url': 'https://book.example/gateway'},
+              ],
+            },
+          },
+        ],
+      });
+    });
+    final services = AgentServices(
+      config,
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    expect(
+      (await services.search('星河', CancelToken())).single.path,
+      '/gateway',
+    );
+    expect(adapter.requests, hasLength(1));
+  });
+
+  test('自訂模型嘗試 Responses 後改用 Chat，保留路徑前綴並記住成功協議', () async {
+    const config = AgentConfig(
+      baseUrl: 'https://proxy.example/tenant/v1/chat/completions/',
+      model: 'custom-model',
+      engine: SearchEngine.native,
+    );
+    final adapter = _Network((request) {
+      expect(request.uri.host, 'proxy.example');
+      if (request.uri.path == '/tenant/v1/responses') return _json({}, 404);
+      expect(request.uri.path, '/tenant/v1/chat/completions');
+      expect(request.data, contains('web_search_options'));
+      return _json({
+        'citations': [
+          'https://book.example/chat#part',
+          'https://127.0.0.1/private',
+        ],
+      });
+    });
+    final service = AgentServices(
+      config,
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(service.close);
+    for (final query in ['星河', '星河 第二章']) {
+      expect(
+        (await service.search(query, CancelToken())).single.toString(),
+        'https://book.example/chat',
+      );
+    }
+    expect(adapter.requests, hasLength(3));
+  });
+
+  test('閘道忽略工具只回文字時改試同站 Responses，絕不採用文字網址', () async {
+    const config = AgentConfig(
+      baseUrl: 'https://gateway.example/v1',
+      model: 'deepseek-custom',
+      engine: SearchEngine.native,
+    );
+    final adapter = _Network((request) {
+      expect(request.uri.host, 'gateway.example');
+      if (request.uri.path == '/v1/chat/completions') {
+        return _json({
+          'choices': [
+            {
+              'message': {'content': 'https://invented.example/'},
+            },
+          ],
+        });
+      }
+      expect(request.uri.path, '/v1/responses');
+      return _json({
+        'output': [
+          {
+            'type': 'web_search_call',
+            'action': {
+              'sources': [
+                {'url': 'https://book.example/verified'},
+              ],
+            },
+          },
+        ],
+      });
+    });
+    final service = AgentServices(
+      config,
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(service.close);
+    expect(
+      (await service.search('星河', CancelToken())).single.path,
+      '/verified',
+    );
+    expect(adapter.requests, hasLength(2));
+  });
+
+  test('Gemini 以同站 generateContent 搜尋並解析 groundingChunks', () async {
+    const config = AgentConfig(
+      baseUrl: 'https://proxy.example/team/v1beta/openai/',
+      model: 'gemini-2.5-flash',
+      key: 'test',
+      engine: SearchEngine.native,
+    );
+    final adapter = _Network((request) {
+      expect(
+        request.uri.toString(),
+        'https://proxy.example/team/v1beta/models/gemini-2.5-flash:generateContent',
+      );
+      expect(request.headers['x-goog-api-key'], 'test');
+      expect(request.headers, isNot(contains('Authorization')));
+      expect(request.data['tools'], [
+        {'google_search': {}},
+      ]);
+      return _json({
+        'candidates': [
+          {
+            'groundingMetadata': {
+              'groundingChunks': [
+                {
+                  'web': {'uri': 'https://book.example/g', 'title': '星河'},
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+    final service = AgentServices(
+      config,
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(service.close);
+    final uri = (await service.search('星河', CancelToken())).single;
+    expect(uri.path, '/g');
+    expect(service.searchTitles[uri], '星河');
+  });
+
+  test('Claude 以同站 Messages 搜尋並合併去重結構化引用', () async {
+    const config = AgentConfig(
+      baseUrl: 'https://proxy.example/team/v1',
+      model: 'claude-sonnet-4',
+      key: 'test',
+      engine: SearchEngine.native,
+    );
+    final adapter = _Network((request) {
+      expect(request.uri.toString(), 'https://proxy.example/team/v1/messages');
+      expect(request.headers['x-api-key'], 'test');
+      expect(request.headers['anthropic-version'], '2023-06-01');
+      expect(request.data['tools'].single['name'], 'web_search');
+      return _json({
+        'content': [
+          {
+            'type': 'web_search_tool_result',
+            'content': [
+              {'type': 'web_search_result', 'url': 'https://book.example/c'},
+            ],
+          },
+          {
+            'type': 'text',
+            'citations': [
+              {
+                'type': 'web_search_result_location',
+                'url': 'https://book.example/c#ref',
+              },
+            ],
+          },
+        ],
+      });
+    });
+    final service = AgentServices(
+      config,
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(service.close);
+    expect((await service.search('星河', CancelToken())).single.path, '/c');
+  });
+
+  test('聚合閘道拒絕兩種搜尋協議時明確提示，不外送或重複嘗試', () async {
+    const config = AgentConfig(
+      baseUrl: 'https://proxy.example/v1',
+      model: 'qwen-plus',
+      engine: SearchEngine.native,
+    );
+    final adapter = _Network((r) {
+      expect(r.uri.host, 'proxy.example');
+      if (r.uri.path.endsWith('/completions')) {
+        expect(r.data['enable_search'], isTrue);
+      }
+      return _json({}, 400);
+    });
     final services = AgentServices(
       config,
       client: Dio()..httpClientAdapter = adapter,
@@ -411,9 +624,29 @@ void main() {
         AgentConfig.nativeUnavailable,
       ),
     );
-    await expectLater(config.save(), unsupported);
     await expectLater(services.search('星河', CancelToken()), unsupported);
-    expect(adapter.requests, isEmpty);
+    await expectLater(services.search('星河 别名', CancelToken()), unsupported);
+    expect(adapter.requests, hasLength(2));
+  });
+
+  test('閘道已選 Bing 時不會嘗試任何 API 搜尋協議', () async {
+    final adapter = _Network((request) {
+      expect(request.uri.host, 'www.bing.com');
+      expect(request.headers, isNot(contains('Authorization')));
+      return ResponseBody.fromString('<rss><channel/></rss>', 200);
+    });
+    final services = AgentServices(
+      const AgentConfig(
+        baseUrl: 'https://api.relaycore.cn/v1',
+        model: 'deepseek-v4.1-flash-1214',
+        key: 'model-test',
+        engine: SearchEngine.bing,
+      ),
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    expect(await services.search('novel', CancelToken()), isEmpty);
+    expect(adapter.requests, hasLength(1));
   });
 
   test('跨站搜尋關閉時不呼叫原生工具', () async {

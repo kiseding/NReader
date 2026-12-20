@@ -17,10 +17,8 @@ class AgentFailure implements Exception {
 /// Kelivo search service option names. Credentials never go into catalog calls.
 enum SearchEngine { disabled, native, bing, searxng, tavily }
 
-/// Official model endpoints that can search the web with a server-side tool.
-/// Compatible gateways usually do not forward these tools, so they keep using
-/// the independent [SearchEngine] selected by the reader.
-enum NativeSearch { none, deepseek, openai }
+/// Server-side search protocols. The configured service owns every request.
+enum NativeSearch { none, deepseek, openai, chat, gemini, claude }
 
 /// 思考等级（参考 Kelivo ReasoningLevel）。
 enum ReasoningEffort {
@@ -147,20 +145,35 @@ class AgentConfig {
 
   static const preference = 'reader_agent.config';
   static const nativeUnavailable =
-      '当前服务或模型不支持 API 自带搜索，请选择 Bing、SearXNG 或 Tavily。';
+      '当前 API 未提供可用的联网搜索或来源引用。请检查模型和网关支持，或改选 Bing、SearXNG 或 Tavily。';
   static const _storage = FlutterSecureStorage();
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
   String get identity => jsonEncode([baseUrl, model, engine.name, searchUrl]);
 
-  /// Only official endpoints with a documented server-side search tool use it.
-  /// OpenAI-compatible relays are intentionally excluded even when they proxy
-  /// the same models, because they may drop provider tools.
+  /// Explicit API search works on any compatible endpoint. Keep the original
+  /// opt-in boundary for people who selected an independent search engine.
   NativeSearch get nativeSearch {
     final uri = Uri.tryParse(baseUrl.trim());
     if (uri == null || uri.scheme != 'https') return NativeSearch.none;
+    final name = model.trim().toLowerCase();
+    if (engine == SearchEngine.native) {
+      if (!configured) return NativeSearch.none;
+      if (uri.path.replaceFirst(RegExp(r'/+$'), '').endsWith('/responses')) {
+        return NativeSearch.openai;
+      }
+      if (name.contains('deepseek')) return NativeSearch.deepseek;
+      if (name.contains('gemini')) return NativeSearch.gemini;
+      if (name.contains('claude')) return NativeSearch.claude;
+      if (name.contains('search-preview') ||
+          name.contains('search-api') ||
+          name.contains('sonar') ||
+          name.contains('qwen')) {
+        return NativeSearch.chat;
+      }
+      return NativeSearch.openai;
+    }
     final host = uri.host.toLowerCase();
-    if (host == 'api.deepseek.com' &&
-        _deepSeekFlashModels.contains(model.trim().toLowerCase())) {
+    if (host == 'api.deepseek.com' && _deepSeekFlashModels.contains(name)) {
       return NativeSearch.deepseek;
     }
     if (host == 'api.openai.com') return NativeSearch.openai;
@@ -230,27 +243,29 @@ class AgentConfig {
     return uri;
   }
 
-  Uri get chat {
+  /// Preserve gateway tenant prefixes, including for fully specified endpoints.
+  Uri get _apiBase {
     final base = endpoint(baseUrl);
-    final path = base.path.replaceFirst(RegExp(r'/+$'), '');
-    return base.replace(
-      path: path.endsWith('/chat/completions')
-          ? path
-          : '$path/chat/completions',
-    );
+    final path = base.path
+        .replaceFirst(RegExp(r'/+$'), '')
+        .replaceFirst(RegExp(r'/(chat/completions|responses)$'), '');
+    return base.replace(path: path);
   }
 
-  /// OpenAI Responses endpoint. Official OpenAI search tools are only exposed
-  /// there; Chat Completions has no equivalent server-side tool.
-  Uri get responses {
-    final base = endpoint(baseUrl);
-    final path = base.path.replaceFirst(RegExp(r'/+$'), '');
-    if (path.endsWith('/responses')) return base.replace(path: path);
-    const chatTail = '/chat/completions';
-    final prefix = path.endsWith(chatTail)
-        ? path.substring(0, path.length - chatTail.length)
-        : path;
-    return base.replace(path: '$prefix/responses');
+  Uri _apiPath(String suffix) {
+    final base = _apiBase;
+    return base.replace(path: '${base.path}/$suffix');
+  }
+
+  Uri get chat => _apiPath('chat/completions');
+  Uri get responses => _apiPath('responses');
+
+  Uri? get _geminiSearchUri {
+    final id = model.trim().split('/').last;
+    if (!RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]*$').hasMatch(id)) return null;
+    final base = _apiBase;
+    final prefix = base.path.replaceFirst(RegExp(r'/v1(beta)?(/openai)?$'), '');
+    return base.replace(path: '$prefix/v1beta/models/$id:generateContent');
   }
 
   static Future<AgentConfig> load() async {
@@ -289,8 +304,8 @@ class AgentConfig {
 
   Future<void> save() async {
     if (baseUrl.isNotEmpty) endpoint(baseUrl);
-    if (engine == SearchEngine.native && nativeSearch == NativeSearch.none) {
-      throw const AgentFailure(nativeUnavailable);
+    if (engine == SearchEngine.native && !configured) {
+      throw const AgentFailure('请填写服务地址和模型名称。');
     }
     if (engine == SearchEngine.searxng) endpoint(searchUrl);
     if (engine == SearchEngine.tavily && searchKey.isEmpty) {
@@ -334,6 +349,7 @@ class AgentServices {
     CancelToken token, {
     Map<String, dynamic>? body,
     String key = '',
+    Map<String, String> headers = const {},
     required String service,
     bool rss = false,
     Duration? receiveTimeout,
@@ -356,6 +372,7 @@ class AgentServices {
                 ? 'application/rss+xml, application/xml'
                 : 'application/json',
             if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+            ...headers,
           },
         ),
       );
@@ -615,7 +632,8 @@ class AgentServices {
     return first.runes.length >= 2 ? first : text;
   }
 
-  bool _nativeSearchUnsupported = false;
+  final _unsupportedSearch = <NativeSearch>{};
+  NativeSearch? _workingSearch;
 
   Future<List<Uri>> search(String query, CancelToken token) async {
     final native = config.engine == SearchEngine.disabled
@@ -679,62 +697,186 @@ class AgentServices {
     return urls.toList();
   }
 
-  /// Only an explicitly selected independent engine can receive a fallback.
+  /// Try at most two formats on the same origin. Never retry auth errors,
+  /// throttling or transient failures with another protocol.
   Future<List<Uri>?> _nativeSearch(String query, CancelToken token) async {
-    if (_nativeSearchUnsupported) return null;
-    final provider = config.nativeSearch;
-    if (provider == NativeSearch.none) return null;
-    try {
-      return switch (provider) {
-        NativeSearch.deepseek => await _deepSeekSearch(query, token),
-        NativeSearch.openai => await _openAiSearch(query, token),
-        NativeSearch.none => null,
-      };
-    } on AgentFailure catch (error) {
-      if (token.isCancelled) rethrow;
-      // The endpoint or model does not accept the server tool. Remember it
-      // for this session and keep using the selected engine. Auth and rate
-      // limit responses stay retryable so a fixed key or later quota recovers.
-      if (const {400, 404, 405, 422}.contains(error.status)) {
-        _nativeSearchUnsupported = true;
+    final first = config.nativeSearch;
+    if (first == NativeSearch.none) return null;
+    final apiOnly = config.engine == SearchEngine.native;
+    final protocols = <NativeSearch>{
+      ?_workingSearch,
+      first,
+      if (apiOnly)
+        first == NativeSearch.openai ? NativeSearch.chat : NativeSearch.openai,
+    };
+    for (final protocol in protocols) {
+      if (token.isCancelled) throw token.cancelError!;
+      if (_unsupportedSearch.contains(protocol)) continue;
+      try {
+        final data = await _searchRequest(protocol, query, token);
+        if (data == null) continue;
+        if (data['error'] != null || data['status'] == 'failed') {
+          throw const AgentFailure('API 联网搜索失败，请检查模型和服务权限。');
+        }
+        final urls = _searchSources(data);
+        // Some relays silently ignore the tool and only return model prose.
+        if (urls == null) continue;
+        _workingSearch = protocol;
+        return urls;
+      } on AgentFailure catch (error) {
+        if (token.isCancelled) rethrow;
+        if (const {400, 404, 405, 422}.contains(error.status)) {
+          _unsupportedSearch.add(protocol);
+          continue;
+        }
+        if (apiOnly) rethrow;
+        return null;
       }
-      if (config.engine == SearchEngine.native) rethrow;
-      return null;
     }
+    return null;
   }
 
-  Future<List<Uri>> _deepSeekSearch(String query, CancelToken token) async {
-    final data = await _request(
+  static const _searchPrompt = '你是找书搜索助手。必须使用联网搜索查找与查询相关的公开网页，只返回搜索结果中的来源。';
+
+  Future<Map?> _searchRequest(
+    NativeSearch protocol,
+    String query,
+    CancelToken token,
+  ) async {
+    const service = 'API 联网搜索';
+    final model = config.model;
+    if (protocol == NativeSearch.openai) {
+      return _request(
+        config.responses,
+        token,
+        service: service,
+        key: config.key,
+        body: {
+          'model': model,
+          'instructions': _searchPrompt,
+          'input': query,
+          'tools': [
+            {'type': 'web_search'},
+          ],
+          'tool_choice': 'required',
+          'include': ['web_search_call.action.sources'],
+          'store': false,
+          'stream': false,
+        },
+      );
+    }
+    if (protocol == NativeSearch.gemini) {
+      final uri = config._geminiSearchUri;
+      if (uri == null) return null;
+      return _request(
+        uri,
+        token,
+        service: service,
+        headers: {if (config.key.isNotEmpty) 'x-goog-api-key': config.key},
+        body: {
+          'contents': [
+            {
+              'role': 'user',
+              'parts': [
+                {'text': '$_searchPrompt\n$query'},
+              ],
+            },
+          ],
+          'tools': [
+            {'google_search': <String, dynamic>{}},
+          ],
+        },
+      );
+    }
+    if (protocol == NativeSearch.claude) {
+      return _request(
+        config._apiPath('messages'),
+        token,
+        service: service,
+        headers: {
+          if (config.key.isNotEmpty) 'x-api-key': config.key,
+          'anthropic-version': '2023-06-01',
+        },
+        body: {
+          'model': model,
+          'max_tokens': 1024,
+          'system': _searchPrompt,
+          'messages': [
+            {'role': 'user', 'content': query},
+          ],
+          'tools': [
+            {
+              'type': 'web_search_20250305',
+              'name': 'web_search',
+              'max_uses': 1,
+            },
+          ],
+        },
+      );
+    }
+    return _request(
       config.chat,
       token,
-      service: 'DeepSeek 联网搜索',
+      service: service,
       key: config.key,
       body: {
-        'model': config.model,
+        'model': model,
         'messages': [
-          {
-            'role': 'system',
-            'content': '你是找书搜索助手。必须使用联网搜索查找与查询相关的公开网页，只返回搜索结果中的来源。',
-          },
+          {'role': 'system', 'content': _searchPrompt},
           {'role': 'user', 'content': query},
         ],
-        'tools': [
-          {'type': 'deepseek_web_search'},
-        ],
-        // Simple search instead of multi-step deep search.
-        'thinking': {'type': 'disabled'},
+        if (protocol == NativeSearch.deepseek) ...{
+          'tools': [
+            {'type': 'deepseek_web_search'},
+          ],
+          'thinking': {'type': 'disabled'},
+        } else if (model.toLowerCase().contains('qwen')) ...{
+          'enable_search': true,
+          'search_options': {'forced_search': true},
+        } else if (!model.toLowerCase().contains('sonar'))
+          'web_search_options': <String, dynamic>{},
         'stream': false,
       },
     );
-    if (data['error'] != null) {
-      throw const AgentFailure('DeepSeek 联网搜索失败，请稍后重试。', transient: true);
+  }
+
+  /// A completed search may have zero usable URLs. A reply with no search
+  /// metadata at all is different: the gateway may have ignored the tool.
+  List<Uri>? _searchSources(Map data) {
+    final urls = <Uri>{};
+    var searched = false;
+    void sources(Object? rows) {
+      if (rows is! List) return;
+      searched = true;
+      for (final row in rows) {
+        if (row is Map) {
+          _addSearchUrl(urls, row['url'], row['title']);
+        } else if (row is String) {
+          _addSearchUrl(urls, row, null);
+        }
+      }
     }
+
+    void annotations(Object? notes) {
+      if (notes is! List) return;
+      for (final note in notes.whereType<Map>()) {
+        if (note['url_citation'] case final Map citation) {
+          sources([citation]);
+        } else if (note['type'] == 'url_citation' ||
+            note['type'] == 'web_search_result_location') {
+          sources([note]);
+        }
+      }
+    }
+
+    sources(data['search_results']);
+    sources(data['citations']);
     final message = switch (data['choices']) {
       [{'message': final Map message}, ...] => message,
-      _ => null,
+      _ => const {},
     };
-    if (message == null) return const [];
-    final urls = <Uri>{};
+    sources(message['search_results']);
+    sources(message['citations']);
     final steps = message['server_tool_calls'];
     if (steps is List) {
       for (final step in steps.whereType<Map>()) {
@@ -746,75 +888,55 @@ class AgentServices {
               (call['kind'] != 'search' && call['kind'] != 'deep_search')) {
             continue;
           }
-          final sources = call['sources'];
-          if (sources is List) {
-            for (final source in sources.whereType<Map>()) {
-              _addSearchUrl(urls, source['url'], source['title']);
+          searched = true;
+          sources(call['sources']);
+        }
+      }
+    }
+    // Keep the search engine's ranking before appending inline citations.
+    annotations(message['annotations']);
+    if (data['candidates'] case final List candidates) {
+      for (final candidate in candidates.whereType<Map>()) {
+        if (candidate['groundingMetadata'] case {
+          'groundingChunks': final List chunks,
+        }) {
+          searched = true;
+          for (final chunk in chunks.whereType<Map>()) {
+            if (chunk['web'] case final Map web) {
+              _addSearchUrl(urls, web['uri'], web['title']);
             }
           }
         }
       }
     }
-    final notes = message['annotations'];
-    if (notes is List) {
-      for (final note in notes.whereType<Map>()) {
-        if (note['url_citation'] case final Map citation) {
-          _addSearchUrl(urls, citation['url'], citation['title']);
+    if (data['content'] case final List blocks) {
+      for (final block in blocks.whereType<Map>()) {
+        if (block['type'] == 'web_search_tool_result') {
+          if (block['content'] case {'type': 'web_search_tool_result_error'}) {
+            throw const AgentFailure('API 联网搜索工具调用失败，请检查服务权限或稍后重试。');
+          }
+          sources(block['content']);
         }
+        annotations(block['citations']);
       }
     }
-    return urls.toList();
-  }
-
-  Future<List<Uri>> _openAiSearch(String query, CancelToken token) async {
-    final data = await _request(
-      config.responses,
-      token,
-      service: 'OpenAI 联网搜索',
-      key: config.key,
-      body: {
-        'model': config.model,
-        'instructions': '你是找书搜索助手。必须使用联网搜索查找与查询相关的公开网页，只返回搜索结果中的来源。',
-        'input': query,
-        'tools': [
-          {'type': 'web_search'},
-        ],
-        'tool_choice': 'required',
-        'include': ['web_search_call.action.sources'],
-        'store': false,
-        'stream': false,
-      },
-    );
-    if (data['error'] != null || data['status'] == 'failed') {
-      throw const AgentFailure('OpenAI 联网搜索失败，请稍后重试。', transient: true);
-    }
-    final urls = <Uri>{};
     final output = data['output'];
     if (output is List) {
       for (final item in output.whereType<Map>()) {
-        if (item['action'] case {'sources': final List sources}) {
-          for (final source in sources.whereType<Map>()) {
-            _addSearchUrl(urls, source['url'], source['title']);
-          }
+        if (item['type'] == 'web_search_call' &&
+            (item['status'] == null || item['status'] == 'completed')) {
+          searched = true;
+          if (item['action'] case final Map action) sources(action['sources']);
         }
         final parts = item['content'];
         if (parts is List) {
           for (final part in parts.whereType<Map>()) {
-            final notes = part['annotations'];
-            if (notes is List) {
-              for (final note in notes.whereType<Map>()) {
-                if (note['url_citation'] case final Map citation) {
-                  _addSearchUrl(urls, citation['url'], citation['title']);
-                } else if (note['type'] == 'url_citation') {
-                  _addSearchUrl(urls, note['url'], note['title']);
-                }
-              }
-            }
+            annotations(part['annotations']);
           }
         }
       }
     }
-    return urls.toList();
+    return searched ? urls.toList() : null;
   }
 
   void _addSearchUrl(Set<Uri> urls, Object? value, [Object? title]) {

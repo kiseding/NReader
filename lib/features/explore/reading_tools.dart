@@ -583,9 +583,10 @@ class ReadingTools {
       final hasAlternate =
           alternate != null && !token.isCancelled && searches.add(alternate);
       // 主查詢與備選別名查詢並行發起，省去一次完整網路往返。
-      final directFuture = _retryTransient(() => services.search(initial, token))
-          .then<List<Uri>>((v) => v)
-          .catchError((Object e) {
+      final directFuture =
+          _retryTransient(
+            () => services.search(initial, token),
+          ).then<List<Uri>>((v) => v).catchError((Object e) {
             if (e is AgentFailure && !token.isCancelled && preferred != null) {
               return const <Uri>[];
             }
@@ -601,14 +602,21 @@ class ReadingTools {
                   throw e;
                 })
           : Future<List<Uri>>.value(const <Uri>[]);
-      final (directRes, relatedRes) = await (directFuture, relatedFuture).wait;
+      // Future.wait keeps the original AgentFailure for MobileCatalog.
+      final [directRes, relatedRes] = await Future.wait([
+        directFuture,
+        relatedFuture,
+      ]);
       direct.addAll(directRes);
       related.addAll(relatedRes);
       onActivity?.call(
         AgentActivity(
           kind: AgentActivityKind.searching,
           title: 'search_web 返回 ${direct.length + related.length} 个候选网页',
-          detail: {...direct, ...related}.take(5).map((u) => u.host).join(' · '),
+          detail: {
+            ...direct,
+            ...related,
+          }.take(5).map((u) => u.host).join(' · '),
           done: true,
         ),
       );
@@ -619,9 +627,8 @@ class ReadingTools {
     if (prewarmTop && results.isNotEmpty && !token.isCancelled) {
       // 在首輪模型思考的同時於背景預抓前 4 個候選頁，讓後續 inspect_pages 命中快取 0ms 返回。
       unawaited(
-        _inspectIds(
-          results.take(4).map((r) => r['id'] as int),
-        ).catchError((Object _) => const <Map>[]),
+        _inspectIds(results.take(4).map((r) => r['id'] as int))
+            .catchError((Object _) => const <Map>[]),
       );
     }
     final messages = <Map<String, dynamic>>[
@@ -750,8 +757,7 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
             }
           case 'browse_links':
             final pageId = args['page'];
-            final host =
-                pageId is int && pageId >= 0 && pageId < _urls.length
+            final host = pageId is int && pageId >= 0 && pageId < _urls.length
                 ? _urls[pageId].host
                 : null;
             onActivity?.call(

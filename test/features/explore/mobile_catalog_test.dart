@@ -322,6 +322,31 @@ Disallow: /users/*/private''';
         count: 1,
       ),
     );
+    for (final fast in [true, false]) {
+      test('沒有其他候選時保留搜尋服務錯誤（fastPath: $fast）', () async {
+        final model = _OfflineSearch([], []);
+        addTearDown(model.close);
+        final catalog = MobileCatalog(
+          shelf,
+          services: model,
+          fastPath: fast,
+          openPages: (t) => _Pages(t, html, calls),
+        );
+        await expectLater(
+          catalog.lookup(query('novel'), CancelToken()),
+          throwsA(
+            isA<CatalogFailure>().having(
+              (e) => e.message,
+              'message',
+              '搜尋暫時無法使用',
+            ),
+          ),
+        );
+        expect(model.messagesSeen, isEmpty);
+        expect(calls, isEmpty);
+      });
+    }
+
     test('工具清單固定可見，尚未編排就送入時回覆清楚狀態', () async {
       const base = 'https://tools.example';
       final model = _Model(

@@ -274,8 +274,9 @@ class MobileCatalog {
         await ChineseUtils.initialize();
         final initial = bingBookQuery(book.name, comic: comic);
         final hint = query.reply.searchTitle;
-        final alternate =
-            hint == null ? null : bingBookQuery(hint, comic: comic);
+        final alternate = hint == null
+            ? null
+            : bingBookQuery(hint, comic: comic);
         List<Uri>? preloadedResults;
         if (fastPath && !token.isCancelled) {
           onActivity?.call(
@@ -285,21 +286,30 @@ class MobileCatalog {
               detail: initial,
             ),
           );
+          AgentFailure? searchFailure;
+          Future<List<Uri>> searchFor(String text) async {
+            try {
+              return await agent.search(text, token);
+            } on AgentFailure catch (error) {
+              searchFailure ??= error;
+              return const [];
+            }
+          }
+
           final searches = <Future<List<Uri>>>[
-            agent
-                .search(initial, token)
-                .catchError((Object _) => const <Uri>[]),
-            if (alternate != null && alternate != initial)
-              agent
-                  .search(alternate, token)
-                  .catchError((Object _) => const <Uri>[]),
+            searchFor(initial),
+            if (alternate != null && alternate != initial) searchFor(alternate),
           ];
           final batches = await Future.wait(searches);
-          final merged = <Uri>{
-            ...known,
-            ...candidates,
-            for (final batch in batches) ...batch,
-          }.where((u) => u.host != excludedHost && PublicPages.valid(u)).toList();
+          final merged =
+              <Uri>{
+                    ...known,
+                    ...candidates,
+                    for (final batch in batches) ...batch,
+                  }
+                  .where((u) => u.host != excludedHost && PublicPages.valid(u))
+                  .toList();
+          if (merged.isEmpty && searchFailure != null) throw searchFailure!;
           preloadedResults = merged;
           if (merged.isNotEmpty && !token.isCancelled) {
             try {
