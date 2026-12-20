@@ -103,7 +103,7 @@ dependencies:
   uuid: ^4.6.0
 
   # === Intl & Encodings ===
-  intl: ^0.20.3
+  intl: 0.20.2 # Flutter 3.44 的 flutter_localizations 固定版本
   fast_gbk: ^1.0.0
   archive: ^4.3.0
   webview_flutter_wkwebview: 3.26.2
