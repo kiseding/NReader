@@ -25,7 +25,7 @@ import '../support/screenshot.dart';
 const _pages = <(String, Type, List<String>)>[
   ('閱讀偏好', ReadingSettingsPage, ['閱讀偏好']),
   ('外觀與主題', AppearanceSettingsPage, ['外觀與主題']),
-  ('關於 Nreader', AboutPage, ['關於 Nreader']),
+  ('關於 NReader', AboutPage, ['關於 NReader']),
   ('書源編輯', SourceEditorPage, ['書源管理', kSiteName]),
 ];
 

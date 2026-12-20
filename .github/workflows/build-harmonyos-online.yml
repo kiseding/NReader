@@ -332,7 +332,7 @@ jobs:
               printf '%s\n' "${haps[@]}"
               exit 1
             fi
-            dst="$out/Nreader-${version}-ohos-$arch-unsigned.hap"
+            dst="$out/NReader-${version}-ohos-$arch-unsigned.hap"
             cp "${haps[0]}" "$dst"
             echo "ohos-$arch HAP："
             ls -lh "$dst"
@@ -482,7 +482,7 @@ jobs:
       - name: Upload HarmonyOS HAPs
         uses: actions/upload-artifact@v7
         with:
-          name: Nreader-HarmonyOS-HAPs-${{ github.sha }}
+          name: NReader-HarmonyOS-HAPs-${{ github.sha }}
           path: build/harmonyos-${{ env.HAP_BUILD_MODE }}/*
           if-no-files-found: error
           retention-days: 7

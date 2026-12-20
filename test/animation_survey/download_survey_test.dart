@@ -105,8 +105,8 @@ void main() {
           tester,
           area: _area,
           key: 'download02',
-          label: '點「關於 Nreader」',
-          action: () => tester.tap(find.text('關於 Nreader')),
+          label: '點「關於 NReader」',
+          action: () => tester.tap(find.text('關於 NReader')),
         );
         final queue = find.text('背景下載佇列');
         await showSurveyTarget(tester, queue);
@@ -274,7 +274,7 @@ void main() {
           tester,
           area: _area,
           key: 'download15',
-          label: '返回「關於 Nreader」',
+          label: '返回「關於 NReader」',
           action: () => goBack(tester),
         );
         expect(pageSettled(find.byType(AboutPage)), isTrue);

@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "Nreader entry module"
+      "value": "NReader entry module"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "Nreader"
+      "value": "NReader"
     },
     {
       "name": "EntryAbility_label",
-      "value": "Nreader"
+      "value": "NReader"
     }
   ]
 }

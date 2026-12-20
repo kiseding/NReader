@@ -121,7 +121,7 @@ _prepare(SyncService sync) async {
       session: null,
       plan: null,
       error: error is FormatException
-          ? '$message。同步空間裡的紀錄不是 Nreader 寫的，沒有動它'
+          ? '$message。同步空間裡的紀錄不是 NReader 寫的，沒有動它'
           : message,
     );
   }

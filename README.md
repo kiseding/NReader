@@ -1,109 +1,103 @@
-# Nreader
+# NReader
 
-> Nreader 以夜讀為基礎。在書架點星光進入獨立的「AI 書架」，從「更多 → AI 服務」設定找書模型。說出作品名，手機會找免費章節，驗證成功後自動入架。輸入「繼續閱讀」或「繼續看《書名》」即可按需檢查更新並回到上次的位置，無需自架伺服器。也可以在普通書架長按書籍加入。下方網站與下載連結指向夜讀上游發行版，未包含此功能。
+一款基于 Flutter 构建的现代化跨平台阅读器，支持**小说、漫画、有声书**与本地电子书，兼容 [Legado](https://github.com/gedoor/legado) 书源生态，并内置 **AI 智能找书、自动生成书源与 Cloudflare Workers 云同步**。免费、开源、无广告。
 
-在「AI 服務」填入支援工具呼叫的 OpenAI 相容服務網址（例如 `https://api.openai.com/v1`）、金鑰和模型名稱。跨站搜尋預設關閉，可選 Bing（免搜尋金鑰）、SearXNG（須支援 JSON）或 Tavily（另填搜尋金鑰）。服務可能計費。模型與搜尋各自設定，手機只從已啟用書源、結構化搜尋結果和可辨認的公開目錄驗證章節。目錄進度不代表每一章都能免費閱讀。
-
-手機只解析允許自動存取的公開 HTTPS 靜態網頁，跳過需登入、驗證、付費或無法確認的內容。漫畫按頁序整理，論壇只收樓主正文，全程不用辨識圖片。離線前請先下載。原「發現」頁另有選用的[個人書庫](server/README.md)。
-
-在 AI 書架試試「看《西遊記》第一回」「繼續閱讀」「檢查更新《西遊記》」或「換源《西遊記》第一回」。換源會為公開網頁書核對另一站的同一章，成功才替換該章快取。未指定章號時，接續剛查詢的章節或上次閱讀的位置。一般書源的書仍可在詳情頁換源。新加入的書預設於續讀或收到指令時檢查更新。
-
-開啟跨站搜尋後，入架成功還會嘗試將公開靜態網站存成可重用的書源。兩部不同作品都能搜尋、開目錄並試讀後，才會在「書源管理 → AI 自動生成」啟用。一般搜尋、換源和追更可直接使用。失效時會嘗試重新驗證及修復，模型呼叫可能另計費。停用書源會保留原規則，關閉跨站搜尋可停止新的生成與修復。只靠腳本載入、需要登入或無法交叉驗證的網站，仍可能只加入單本書。
+> 基于上游 [bennytsai1234/night-reader](https://github.com/bennytsai1234/night-reader) 持续演进，面向简体中文体验、AI 辅助阅读、全平台构建与现代化视觉交互深度定制。
 
 <p align="center">
-  <a href="https://bennytsai1234.github.io/Night-Reader/"><img src="docs/readme/hero.webp" width="100%" alt="夜讀：讀網路小說、漫畫、有聲書與 TXT、EPUB，書源相容 Legado。免費、開源、沒有廣告"></a>
+  <a href="https://github.com/kiseding/Night-Reader/actions/workflows/android-release.yml"><b>Android APK</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/kiseding/Night-Reader/actions/workflows/ios-ipa.yml"><b>iOS IPA</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/kiseding/Night-Reader/actions/workflows/build-harmonyos-online.yml"><b>HarmonyOS HAP</b></a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">更新日志</a>
+  &nbsp;·&nbsp;
+  <a href="PRIVACY.md">隐私说明</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/bennytsai1234/Night-Reader/releases/latest"><b>下載 Android 版</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://bennytsai1234.github.io/Night-Reader/">網站</a>
-  &nbsp;·&nbsp;
-  <a href="CHANGELOG.md">更新說明</a>
-</p>
+---
 
-<br>
+## 核心特性
 
-<p align="center"><img src="docs/readme/reading.webp" width="100%" alt="流暢：開書、換頁都不掉幀；六種風格：白天、晚上各選一個，正文可以另選，晚上可以純黑；朗讀：標出正在讀的那句，從選到的地方開始念，可以定時停"></p>
+### 1. 全品类阅读体验
+- **小说阅读**：支持仿真/平移/上下滚动等多种翻页模式、舒适排版预设、多套日/夜间与纯黑配色、插图显示、正序/倒序章节目录记忆、书签与划线批注、TTS 语音朗读与定时停止。
+- **漫画阅读**：流畅条漫纵向滚动、双指缩放、自动预加载，支持本地 `CBZ` / `ZIP` / 图片文件夹导入；内置按需 WebView 动态渲染引擎，兼容前端 JS 解密类漫画站。
+- **有声书播放**：支持后台播放、系统媒体通知控制、断点续听与分集缓存下载。
+- **本地书籍**：支持导入 `TXT`、`EPUB`、`CBZ`、`ZIP`，自动分章解析，离线可用。
 
-<p align="center"><img src="docs/readme/kinds.webp" width="100%" alt="漫畫：漫畫書源一路往下捲，CBZ 與圖片資料夾也能匯入；有聲書：一集一集聽，離開播放器也能從書架暫停、繼續，要離線聽可以選範圍下載；插圖：打開「顯示插圖」，正文與 EPUB 的圖夾在字中間"></p>
+### 2. AI 找书与自动生成书源
+- **多会话 AI 助手**：支持独立会话列表、新建/切换/删除会话、上下文长度设置（默认 `128K`）与超出上限自动压缩、思考等级（自动/低/中/高）与工具调用过程折叠展示。
+- **可控的找书流程**：支持按小说 / 漫画 / 有声书切换检索，核对可阅读章节后呈现结果卡片，由用户手动选择 **加入源 / 加入书架 / 直接阅读**。
+- **一键加入书源**：复用检索阶段已获取的站点页面，并发分析站点结构与交叉验证，自动生成兼容 Legado 规则的书源（支持静态页面与按需 WebView 渲染）并启用；遇到 Cloudflare 等人机校验时可弹窗在应用内 WebView 手动通过。
+- **灵活的模型与搜索配置**：支持任意 OpenAI 兼容接口（自定义 Base URL / API Key / 模型名），跨站搜索可选 Bing、SearXNG 或 Tavily，密钥仅保存在本机安全存储区。
 
-<p align="center"><img src="docs/readme/library.webp" width="100%" alt="多書源搜尋：繁簡一起找，同一本書合成一筆；換源：照章名與章號找回讀到的那一章，書籤和標註都還在。某一章抓不到時，可以只向別的書源借這一章，不用整本換源；整本下載：小說與漫畫放上書架就整本下載，沒網路也能讀；本地書：TXT、EPUB 匯入自動分章；多台同步：經 WebDAV，Android 也能用 Google 雲端硬碟"></p>
+### 3. 书源生态与个人云同步
+- **Legado 兼容**：完整兼容 Legado 书源导入（链接 / 文件 / 剪贴板 / 二维码）、书源分组管理、批量校验与备份还原。
+- **多端云同步**：支持自建 **Cloudflare Workers + D1** 同步服务（详见 [workers/](workers/)），同步书架、阅读进度、书源、书签、批注与阅读统计；同时也支持 WebDAV 与本地备份导入导出。
 
-<p align="center"><img src="docs/readme/records.webp" width="100%" alt="閱讀統計：今天、本週、總計，有聲書的收聽也算；書籤：留一句記號，換源、同步後換手機也還在；標註與備忘：選字畫上底色或底線，旁邊寫一段自己的備忘；書架分組：自己建分組，一本書可以同時在好幾組"></p>
+### 4. 现代化视觉与顺滑交互
+- **毛玻璃视觉体系**：顶部标题栏、底部悬浮导航岛与 AI 悬浮输入区统一采用磨砂玻璃质感，支持在设置中自由调节界面质感与色彩主题。
+- **极速响应**：移除冗余首帧阻塞与逐帧排队延迟，页面切换与打开书籍即刻加载，保留干脆利落的原生转场。
 
-<p align="center"><a href="https://github.com/bennytsai1234/Night-Reader/releases/latest"><img src="docs/readme/download.webp" width="100%" alt="下載夜讀"></a></p>
+---
 
-<details>
-<summary><b>iOS 怎麼裝</b></summary>
-<br>
+## 平台与获取方式
 
-同一個 [Release](https://github.com/bennytsai1234/Night-Reader/releases/latest) 附未簽章的 `.ipa`，用 AltStore 或 Sideloadly 以自己的 Apple ID 簽章安裝，免費帳號每 7 天重簽一次。iOS 版可以用夜讀開啟 TXT、EPUB 與書源 JSON，但沒有 App 內更新與分享進 App，也沒在 iPhone 上試過。
+本项目通过 GitHub Actions 自动构建三端产物：
 
-</details>
+| 平台 | 产物格式 | 构建工作流 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Android** | `arm64-v8a` `.apk` | [Android APK](.github/workflows/android-release.yml) | 直接下载安装 |
+| **iOS** | 未签名 `.ipa` | [iOS IPA](.github/workflows/ios-ipa.yml) | 使用 AltStore / Sideloadly / 自签证书安装 |
+| **HarmonyOS** | 未签名 `.hap` | [HarmonyOS HAP](.github/workflows/build-harmonyos-online.yml) | 基于 Flutter OHOS 构建，签名后安装 |
 
-<details>
-<summary><b>書源與本地書</b></summary>
-<br>
+---
 
-夜讀不附書源，剛安裝時書架與搜尋都是空的。在 Android 上從書源網站點「一鍵導入」，或在「我的 → 書源管理」用網址、檔案、剪貼簿匯入；書源格式相容 [Legado](https://github.com/gedoor/legado)，要登入的書源照 Legado 的方式登入；Legado 的備份還原得了，書架、書源與替換規則也能和 Legado 互相匯入匯出。手邊的 TXT、EPUB 與漫畫不用書源：在書架選「加入本地書籍」，可以一次選多個 TXT、EPUB、CBZ、ZIP；漫畫資料夾（一話一個 CBZ、ZIP 或圖片資料夾）選「加入本地漫畫」。Android 與 iOS 都能貼書的網址加進書架、用夜讀開啟 TXT、EPUB；Android 上還能把別的 App 的文字分享進夜讀搜尋。
+## 快速开始（开发者）
 
-</details>
+### 环境要求
+- Flutter `3.47+`（Dart `3.13+`）
+- JDK 17 & Android SDK（构建 Android）
+- Xcode（构建 iOS）
 
-<details>
-<summary><b>建置、執行與發布</b></summary>
-<br>
-
-**是什麼**：Flutter／Dart 專案 `night_reader`，App 名稱「Nreader」，套件名 `com.inkpage.reader`。Android 只發布 `arm64-v8a` APK，另附未簽章的 iOS IPA（[ADR 0003](docs/adr/0003-android-arm64-only.md)）。本機只用來寫程式與跑測試，發布用的 APK 與 IPA 都由 GitHub Actions 建置（[ADR 0002](docs/adr/0002-build-and-release-only-in-github-actions.md)）。
-
-**環境**：Flutter 3.47.2（stable，Dart 3.13）、JDK 17。Android 要有 Android SDK，`android/local.properties` 的 `sdk.dir` 與 `flutter.sdk` 由 Flutter 自動產生。CI 檢查 `.github/workflows/*.yml` 的 `flutter-version` 設定一致。
-
-**測試建置**：在 Actions 選 **Android APK**（`channel=test`）或 **iOS IPA**，各自選分支執行。沒有設定簽章的測試 APK 用臨時簽章，不能覆蓋不同簽章的版本。iOS 預設用 Intel Mac，建好從 `ios-ipa` 下載未簽章的 IPA，自行簽章後安裝。
-
-**第一次設定與執行**
-
-```sh
-git clone https://github.com/bennytsai1234/Night-Reader.git
+### 本地运行
+```bash
+git clone https://github.com/kiseding/Night-Reader.git
 cd Night-Reader
-git config core.hooksPath .githooks   # commit 前檢查格式、push 前跑 flutter analyze、簽出後補 sqlite3.dll
 flutter pub get
-flutter run                            # 接上手機或模擬器；開發版套件名 com.inkpage.reader.debug，和正式版並存
+flutter run
 ```
 
-`lib/**/*.g.dart`（Drift 產生的程式）已進版控，不手改；改了資料表或 DAO 用 `dart run build_runner build` 重新產生，CI 會檢查產生的結果和提交一致。
+> 调试版包名为 `com.inkpage.reader.debug`，可与正式版 `com.inkpage.reader` 共存。
 
-**測試與檢查**：`tool/flutter_test.sh <測試檔或資料夾>` 只跑受影響的測試；`flutter analyze` 與 `dart format` 要乾淨。全套測試只在 CI 跑（`.github/workflows/ci.yml`，開 PR、PR 有新推送、推上 `beta` 時觸發）。
+### 常用命令
+```bash
+# 静态分析
+flutter analyze
 
-**本機建 APK（只做驗證，不是發布）**：`flutter build apk --release --split-per-abi --target-platform android-arm64`。沒有簽章金鑰時，release 會退回用 debug 金鑰簽，不能當正式版發。
+# 运行单元测试
+flutter test
 
-**分支**：日常改動從 `beta`（預設分支）開分支、開 PR 回 `beta`，PR 標題用 Conventional Commits（`fix(reader): …`）；`main` 只快轉到 `beta` 上用過沒問題的提交，用來發正式版。
+# 数据库代码生成（修改 Drift 表结构或 DAO 后执行）
+dart run build_runner build --delete-conflicting-outputs
 
-**發布到哪裡**：都發在 [GitHub Releases](https://github.com/bennytsai1234/Night-Reader/releases)，流程寫在 `.github/workflows/android-release.yml`，細節見 [`docs/agents/release.md`](docs/agents/release.md)。
+# 本地构建 Android 调试包
+flutter build apk --debug
+```
 
-- 測試版：`beta` 的 CI 通過後，`gh workflow run android-release.yml --ref beta -f channel=beta`，CI 把上一次發布之後 App 的改動發成預發布版（tag 形如 `v0.3.4-beta.2`）；沒有 App 改動時照常結束、不發。`-f channel=test` 只建測試 APK，不打 tag、不發布。
-- 正式版：在 `beta` 推一個只改版號的提交（`pubspec.yaml` 的 `version` 升到還沒發布的版本、`CHANGELOG.md` 最上面加 `## X.Y.Z`），CI 通過後 `git push origin <這個提交>:main` 快轉 `main`，CI 建簽章 APK、打 `vX.Y.Z` tag 並以 `CHANGELOG.md` 的段落當說明發 Release。`v*` tag 只由 CI 建。
-- 簽章：release APK 用 GitHub 倉庫 Secrets 裡的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 簽章；本機要簽章時把金鑰資訊放在 `android/key.properties`（已被 git 忽略）或同名環境變數，不進版控。金鑰與密碼由倉庫擁有者保管。
-- iOS：同一個 Release 附未簽章 `.ipa`，要先過 iPhone 模擬器上的開 App 檢查才會附。
-- 網站：`website/` 推上 `beta` 時由 `website-deploy.yml` 部署到 GitHub Pages。
+---
 
-更多開發規則：[AGENTS.md](AGENTS.md)（工作默契與開發設定）、[DESIGN.md](DESIGN.md)、[GLOSSARY.md](GLOSSARY.md)、`docs/agents/`（環境、模擬器、發版、合併）。
+## 自建 Cloudflare Workers 同步服务
 
-</details>
+项目内置轻量化同步服务端（位于 `workers/`），可部署到 Cloudflare Workers 免费额度：
+- 支持账号口令鉴权与多设备增量同步
+- 仅在 `workers/` 目录发生变更时触发自动部署工作流（[deploy-workers.yml](.github/workflows/deploy-workers.yml)）
 
-<br>
+---
 
-<p align="center">
-  <sub>
-    <a href="https://github.com/bennytsai1234/Night-Reader/issues">回報問題</a>
-    &nbsp;·&nbsp;
-    開發文件：<a href="AGENTS.md">AGENTS</a>、<a href="DESIGN.md">DESIGN</a>、<a href="docs/adr/">ADR</a>
-    &nbsp;·&nbsp;
-    <a href="LICENSE">GPL-3.0</a>
-  </sub>
-  <br>
-  <sub>
-    書源規則來自 <a href="https://github.com/gedoor/legado">Legado</a>，介面參考 <a href="https://github.com/TelegramMessenger/Telegram-iOS">Telegram iOS</a>，由 Claude 與 GPT 協助開發
-  </sub>
-  <br>
-  <sub>夜讀不提供任何小說內容或書源，取得與使用是否合法由使用者自行確認</sub>
-</p>
+## 致谢与许可
+
+- 感谢上游项目 [Night-Reader](https://github.com/bennytsai1234/night-reader) 奠定的优秀架构基础。
+- 书源规则体系兼容 [Legado](https://github.com/gedoor/legado)。
+- 请遵守当地法律法规，仅用于合法来源的个人阅读与学习研究。

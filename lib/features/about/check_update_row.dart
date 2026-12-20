@@ -25,7 +25,7 @@ class CheckUpdateRow extends StatefulWidget
           tint: AppTint.moss,
         ),
         title: '檢查更新',
-        // 目前版本寫在「關於 Nreader」頁頂，這裡只在檢查時顯示狀態。
+        // 目前版本寫在「關於 NReader」頁頂，這裡只在檢查時顯示狀態。
         value: checking ? '檢查中…' : null,
         trailing: checking
             ? const LoadingSpinner(size: 18, strokeWidth: 2)

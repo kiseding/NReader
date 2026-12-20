@@ -1,6 +1,6 @@
 # 0101 找書對話與獨立搜尋
 
-Nreader 分支取代 ADR 0054、0060、0065、0082、0091 的模型功能與設定。保留歷史報告、改前書源還原及手動替換。參考 [Kelivo 的搜尋工具協議](https://github.com/Chevey339/kelivo/blob/f4d25d0593f196917a363644040993c1a71a8dfc/lib/core/services/search/search_tool_service.dart)，在本專案獨立實作 `search_web`、`recommend_books`、`find_chapters`，沒有複製 Kelivo 原始碼。模型供應商只需支援 OpenAI 相容的工具呼叫。
+NReader 分支取代 ADR 0054、0060、0065、0082、0091 的模型功能與設定。保留歷史報告、改前書源還原及手動替換。參考 [Kelivo 的搜尋工具協議](https://github.com/Chevey339/kelivo/blob/f4d25d0593f196917a363644040993c1a71a8dfc/lib/core/services/search/search_tool_service.dart)，在本專案獨立實作 `search_web`、`recommend_books`、`find_chapters`，沒有複製 Kelivo 原始碼。模型供應商只需支援 OpenAI 相容的工具呼叫。
 
 ## 觸點
 

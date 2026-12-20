@@ -1,5 +1,5 @@
 // 全 App 動畫巡檢的「我的」區（下半）：閱讀偏好、朗讀與語音、閱讀
-// 紀錄（含統計）、備份與同步、關於 Nreader（含背景下載佇列）。上半（外觀與主題）在
+// 紀錄（含統計）、備份與同步、關於 NReader（含背景下載佇列）。上半（外觀與主題）在
 // `mine_survey_test.dart`。不碰會連網、會開系統分享或選檔、會刪資料的項目。
 @Tags(['animation_survey'])
 library;
@@ -165,25 +165,25 @@ void main() {
         await survey.row('進入備份與同步', '備份與同步');
         await step('返回我的（離開備份與同步）', () => goBack(tester));
 
-        // ---------- 關於 Nreader ----------
-        await survey.row('進入關於 Nreader', '關於 Nreader');
+        // ---------- 關於 NReader ----------
+        await survey.row('進入關於 NReader', '關於 NReader');
         await survey.row('開源許可證', '開源許可證');
-        await step('返回關於 Nreader（許可證）', () => goBack(tester));
+        await step('返回關於 NReader（許可證）', () => goBack(tester));
         await survey.row('免責聲明：開', '免責聲明');
         await survey.top('免責聲明：我已閱讀並知曉', '我已閱讀並知曉');
         await survey.row('隱私說明', '隱私說明');
-        await step('返回關於 Nreader（隱私）', () => goBack(tester));
+        await step('返回關於 NReader（隱私）', () => goBack(tester));
         await survey.row('權限', '權限');
-        await step('返回關於 Nreader（權限）', () => goBack(tester));
+        await step('返回關於 NReader（權限）', () => goBack(tester));
         await survey.row('更新紀錄', '更新紀錄');
-        await step('返回關於 Nreader（更新紀錄）', () => goBack(tester));
+        await step('返回關於 NReader（更新紀錄）', () => goBack(tester));
         await survey.row('崩潰日誌', '崩潰日誌');
         // 清除日誌的確認框沒有日誌時開不出來（那顆鈕停用），這裡不列。
-        await step('返回關於 Nreader（崩潰日誌）', () => goBack(tester));
+        await step('返回關於 NReader（崩潰日誌）', () => goBack(tester));
         await survey.row('App 日誌', 'App 日誌');
-        await step('返回關於 Nreader（App 日誌）', () => goBack(tester));
+        await step('返回關於 NReader（App 日誌）', () => goBack(tester));
         await survey.row('進入背景下載佇列', '背景下載佇列');
-        await step('返回關於 Nreader（下載佇列）', () => goBack(tester));
+        await step('返回關於 NReader（下載佇列）', () => goBack(tester));
         // 自動更新：三種模式各選一次，最後選回自動檢查。
         for (final mode in const ['不自動', 'Wi-Fi 下自動下載', '自動檢查']) {
           await survey.row('自動更新：開選單', '自動更新');
@@ -193,7 +193,7 @@ void main() {
         await survey.row('啟動時檢查書架更新：切換', '啟動時檢查書架更新');
         await survey.row('清除網頁資料：開確認', '清除網頁資料');
         await survey.top('清除網頁資料：取消', '取消');
-        await step('返回我的（離開關於 Nreader）', () => goBack(tester));
+        await step('返回我的（離開關於 NReader）', () => goBack(tester));
       },
     );
   });

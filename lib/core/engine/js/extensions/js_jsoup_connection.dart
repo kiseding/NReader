@@ -154,7 +154,7 @@ const String jsoupConnectionJs = r'''
         return self;
       },
       hasInputStream: function() { return false; },
-      inputStream: function() { throw new Error('Nreader 的 Jsoup 不支援上傳檔案'); },
+      inputStream: function() { throw new Error('NReader 的 Jsoup 不支援上傳檔案'); },
       toString: function() { return key + '=' + value; }
     };
     return self;
@@ -342,7 +342,7 @@ const String jsoupConnectionJs = r'''
         return self;
       }
       if ((args.length === 3 || args.length === 4) && typeof args[2] === 'object' && args[2] != null) {
-        throw new Error('Nreader 的 Jsoup 不支援上傳檔案');
+        throw new Error('NReader 的 Jsoup 不支援上傳檔案');
       }
       if (args.length % 2 !== 0) throw new Error('Must supply an even number of key value pairs');
       for (var j = 0; j < args.length; j += 2) {

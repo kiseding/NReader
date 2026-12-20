@@ -240,7 +240,7 @@ void main() {
       isFalse,
     );
     expect(
-      PublicPages.allowed('User-agent: Nreader\nDisallow: /', uri),
+      PublicPages.allowed('User-agent: NReader\nDisallow: /', uri),
       isFalse,
     );
     expect(PublicPages.allowed('User-agent: *\nDisallow: /paid', uri), isTrue);

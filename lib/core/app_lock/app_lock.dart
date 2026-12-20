@@ -149,7 +149,7 @@ class AppLock with WidgetsBindingObserver {
     AppLockState.open,
   );
 
-  /// 設定改了時通知（「關於 Nreader」的「離開時」聽它）。
+  /// 設定改了時通知（「關於 NReader」的「離開時」聽它）。
   final ValueNotifier<int> settingsVersion = ValueNotifier(0);
 
   bool _cover = false;
@@ -274,7 +274,7 @@ class AppLock with WidgetsBindingObserver {
     try {
       await _platform.markOwnExcursion();
     } catch (error) {
-      AppLog.w('解鎖：記下 Nreader 自己打開的畫面失敗：$error');
+      AppLog.w('解鎖：記下 NReader 自己打開的畫面失敗：$error');
     }
   }
 
@@ -284,7 +284,7 @@ class AppLock with WidgetsBindingObserver {
     try {
       await _platform.clearOwnExcursion();
     } catch (error) {
-      AppLog.w('解鎖：清掉 Nreader 自己打開的畫面的記號失敗：$error');
+      AppLog.w('解鎖：清掉 NReader 自己打開的畫面的記號失敗：$error');
     }
   }
 
@@ -362,7 +362,7 @@ class AppLock with WidgetsBindingObserver {
       excused.then((ok) {
         // 還在外面就先拿掉，回來時不閃一下鎖的畫面。
         if (ok && _excused == excused && _outside && trip == _trip) {
-          AppLog.d('解鎖：Nreader 自己打開的畫面或關螢幕，回來不鎖');
+          AppLog.d('解鎖：NReader 自己打開的畫面或關螢幕，回來不鎖');
           _openWithoutPrompt();
         }
       }),
@@ -579,7 +579,7 @@ class MethodChannelAppLockPlatform implements AppLockPlatform {
   @override
   Future<AppLockAuthResult> authenticate() async {
     try {
-      final passed = await _auth.authenticate(localizedReason: '解鎖 Nreader');
+      final passed = await _auth.authenticate(localizedReason: '解鎖 NReader');
       return passed ? AppLockAuthResult.passed : AppLockAuthResult.failed;
     } on LocalAuthException catch (error) {
       AppLog.d('解鎖：辨識沒過：${error.code.name}');

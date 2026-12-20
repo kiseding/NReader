@@ -67,7 +67,7 @@ class SyncDocument {
   static SyncDocument decode(String content) {
     final json = jsonDecode(content);
     if (json is! Map || json['records'] is! Map) {
-      throw const FormatException('不是 Nreader 的同步檔');
+      throw const FormatException('不是 NReader 的同步檔');
     }
     final records = <String, SyncRecord>{};
     for (final entry in (json['records'] as Map).entries) {

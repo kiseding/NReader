@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "Nreader 主模块"
+      "value": "NReader 主模块"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "Nreader"
+      "value": "NReader"
     },
     {
       "name": "EntryAbility_label",
-      "value": "Nreader"
+      "value": "NReader"
     }
   ]
 }

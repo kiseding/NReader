@@ -164,7 +164,7 @@ final scenarios = <String, (Map<String, Object>, Steps)>{
   's13_downloads': (
     const {},
     (t) async {
-      await openMine(t, '關於 Nreader');
+      await openMine(t, '關於 NReader');
       await t.ensureVisible(find.text('背景下載佇列'));
       await settle(t, const Duration(milliseconds: 300));
       await tapText(t, '背景下載佇列');
@@ -182,12 +182,12 @@ final scenarios = <String, (Map<String, Object>, Steps)>{
   's15_appearance': (const {}, (t) async => openMine(t, '外觀與主題')),
   's16_tts': (const {}, (t) async => openMine(t, '朗讀與語音')),
   's17_backup': (const {}, (t) async => openMine(t, '備份與同步')),
-  's18_about': (const {}, (t) async => openMine(t, '關於 Nreader')),
+  's18_about': (const {}, (t) async => openMine(t, '關於 NReader')),
   's18b_ai_service': (const {}, (t) async => openMine(t, 'AI 服務')),
   's18c_about_tools': (
     const {},
     (t) async {
-      await openMine(t, '關於 Nreader');
+      await openMine(t, '關於 NReader');
       await t.ensureVisible(find.text('背景下載佇列'));
       await settle(t, const Duration(milliseconds: 300));
     },
@@ -195,7 +195,7 @@ final scenarios = <String, (Map<String, Object>, Steps)>{
   's19b_app_log': (
     const {},
     (t) async {
-      await openMine(t, '關於 Nreader');
+      await openMine(t, '關於 NReader');
       await t.ensureVisible(find.text('App 日誌'));
       await settle(t, const Duration(milliseconds: 300));
       await tapText(t, 'App 日誌');
@@ -205,7 +205,7 @@ final scenarios = <String, (Map<String, Object>, Steps)>{
   's19_release_notes': (
     const {},
     (t) async {
-      await openMine(t, '關於 Nreader');
+      await openMine(t, '關於 NReader');
       await tapText(t, '更新紀錄');
     },
   ),

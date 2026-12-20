@@ -49,27 +49,27 @@ abstract final class ResponseLimits {
   static ResponseLimit get text => ResponseLimit(
     maxBytes: maxTextBytes,
     message:
-        '這一頁的內容太大，超過 Nreader 的大小上限'
+        '這一頁的內容太大，超過 NReader 的大小上限'
         '（${sizeLabel(maxTextBytes)}），沒有載入',
   );
 
   static ResponseLimit get bytes => ResponseLimit(
     maxBytes: maxByteBytes,
     message:
-        '這張圖或檔案太大，超過 Nreader 的大小上限'
+        '這張圖或檔案太大，超過 NReader 的大小上限'
         '（${sizeLabel(maxByteBytes)}），沒有載入',
   );
 
   static ResponseLimit get file => ResponseLimit(
     maxBytes: maxFileBytes,
     message:
-        '這個下載檔太大，超過 Nreader 的大小上限'
+        '這個下載檔太大，超過 NReader 的大小上限'
         '（${sizeLabel(maxFileBytes)}），沒有下載',
   );
 
   /// 超過一批上限時的原因。
   static String batchTooLargeMessage(int maxBytes) =>
-      '書源一次抓的內容太大，超過 Nreader 的大小上限'
+      '書源一次抓的內容太大，超過 NReader 的大小上限'
       '（${sizeLabel(maxBytes)}），這條規則沒有跑完';
 
   /// 串流回應的「放掉」函式放在 [ResponseBody.extra] 的鍵（[ResponseType.stream]）：

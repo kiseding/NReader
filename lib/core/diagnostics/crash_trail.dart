@@ -7,7 +7,7 @@ import 'package:intl/intl.dart';
 
 /// 最近的紀錄：最近的動作（開始、停止、做完、App 進出背景）、最近的錯誤
 /// （`AppLog.e` 與帶錯誤的日誌）與最近的一般日誌，隨時存進 [fileName]。
-/// 「關於 Nreader → App 日誌」顯示這次與上次開啟的整份。
+/// 「關於 NReader → App 日誌」顯示這次與上次開啟的整份。
 ///
 /// 崩潰日誌只附動作與錯誤（[renderForCrash]）：Dart 的錯誤當場附上這次的；
 /// 夜讀在系統層崩潰時自己來不及寫，下次開啟時把上次留下的這份連同系統記的
@@ -106,7 +106,7 @@ abstract final class CrashTrail {
 
   static String _render({required bool withLogs}) {
     final buffer = StringBuffer()
-      ..writeln('開啟 Nreader：${_format(_sessionStart, full: true)}');
+      ..writeln('開啟 NReader：${_format(_sessionStart, full: true)}');
     void section(String header, ListQueue<String> lines) {
       buffer.writeln('\n$header');
       lines.forEach(buffer.writeln);
@@ -265,7 +265,7 @@ abstract final class CrashTrail {
     final trimmed = line.trim();
     return trimmed.isNotEmpty &&
         trimmed != '（沒有）' &&
-        !trimmed.startsWith('開啟 Nreader：') &&
+        !trimmed.startsWith('開啟 NReader：') &&
         !trimmed.startsWith('開啟夜讀：') &&
         !trimmed.startsWith('--- ');
   });

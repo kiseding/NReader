@@ -93,7 +93,7 @@ final class DownloadFailure implements Exception {
   static const codeRequired = DownloadFailure('要輸入驗證碼', '書源要輸入驗證碼，登入書源後重試');
   static const humanCheck = DownloadFailure(
     '網站要真人驗證',
-    '網站要求真人驗證、Nreader 不能自動通過，換源',
+    '網站要求真人驗證、NReader 不能自動通過，換源',
   );
   static const siteBlocked = DownloadFailure('網站封鎖', '網站封鎖了目前的網路，換個網路後重試或換源');
   static const challengeFailed = DownloadFailure(
@@ -103,7 +103,7 @@ final class DownloadFailure implements Exception {
   static const sourceDeleted = DownloadFailure('書源已刪除', '這本書的書源已經刪除，換源');
   static const bookRemoved = DownloadFailure(
     '書已移除',
-    '這本書已經從 Nreader 移除，刪除這個任務',
+    '這本書已經從 NReader 移除，刪除這個任務',
   );
   static const rangeGone = DownloadFailure('範圍失效', '選的章節已不在目錄裡，重新選擇範圍');
   static const illustrationsMissing = DownloadFailure(
@@ -114,11 +114,11 @@ final class DownloadFailure implements Exception {
   static const saveFailed = DownloadFailure('存檔失敗', '存進手機時出錯，重試');
   static const tooLarge = DownloadFailure(
     '內容太大',
-    '抓到的內容超過 Nreader 的大小上限，這一章沒有下載',
+    '抓到的內容超過 NReader 的大小上限，這一章沒有下載',
   );
   static const appError = DownloadFailure(
-    'Nreader 出錯',
-    'Nreader 處理時出錯，重試；一直失敗請到「App 日誌」分享給開發者',
+    'NReader 出錯',
+    'NReader 處理時出錯，重試；一直失敗請到「App 日誌」分享給開發者',
   );
 
   static DownloadFailure sourceBroken(DownloadPart part) =>
@@ -154,7 +154,7 @@ final class DownloadFailure implements Exception {
 
   static DownloadFailure _status(int code, DownloadPart part) => switch (code) {
     401 => DownloadFailure('要登入', '網站要登入（$code），登入書源後重試'),
-    403 => DownloadFailure('網站拒絕', '網站拒絕了 Nreader（$code），稍後重試或換源'),
+    403 => DownloadFailure('網站拒絕', '網站拒絕了 NReader（$code），稍後重試或換源'),
     404 || 410 => DownloadFailure(
       '網站找不到',
       '網站上找不到這個${part == DownloadPart.toc ? '目錄' : '章節'}（$code），'
@@ -200,7 +200,7 @@ final class DownloadFailure implements Exception {
     verificationRequired: [SourceVerificationException.marker],
     codeRequired: ['需要輸入驗證碼'],
     noSpace: ['No space left', 'ENOSPC'],
-    tooLarge: ['超過 Nreader 的大小上限', '超過夜讀的大小上限'],
+    tooLarge: ['超過 NReader 的大小上限', '超過夜讀的大小上限'],
     badCertificate: ['HandshakeException', 'CERTIFICATE_VERIFY_FAILED'],
     slow: ['TimeoutException', 'timed out'],
     unreachable: [

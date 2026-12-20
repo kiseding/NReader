@@ -284,7 +284,7 @@ final _shots = <_Shot>[
               sortOrder: i,
             ),
         ]);
-      await _openMine(t, '關於 Nreader');
+      await _openMine(t, '關於 NReader');
       await _tapText(t, '背景下載佇列');
       await _waitSkeletons(t);
     },

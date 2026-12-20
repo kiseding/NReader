@@ -83,9 +83,9 @@ void main() {
       );
     }
 
-    await _open(tester, '關於 Nreader', find.byType(AboutPage));
+    await _open(tester, '關於 NReader', find.byType(AboutPage));
     for (final round in ['第一次', '第二次']) {
-      await toggle('關於 Nreader $round 切換「啟動時檢查書架更新」', '啟動時檢查書架更新');
+      await toggle('關於 NReader $round 切換「啟動時檢查書架更新」', '啟動時檢查書架更新');
     }
     await goBack(tester);
     await rest(tester);

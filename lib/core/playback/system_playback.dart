@@ -172,7 +172,7 @@ class SystemPlayback {
           // 「重要」就改不回來。舊的頻道在使用者手機上被改成重要、每次更新
           // 都跳橫幅，換一個新的，舊的由 MainActivity 刪掉。
           androidNotificationChannelId: 'com.night_reader.playback',
-          androidNotificationChannelName: 'Nreader 播放',
+          androidNotificationChannelName: 'NReader 播放',
           // 狀態列只畫圖示的形狀：App 圖示整張不透明，會變成一塊白色方塊。
           androidNotificationIcon: notificationIcon,
           androidNotificationOngoing: true,

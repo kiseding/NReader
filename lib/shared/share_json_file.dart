@@ -17,7 +17,7 @@ Future<void> shareJsonFile(
   await SharePlus.instance.share(
     ShareParams(
       files: [XFile(file.path)],
-      text: '分享 Nreader $what ($baseName.json)',
+      text: '分享 NReader $what ($baseName.json)',
     ),
   );
 }

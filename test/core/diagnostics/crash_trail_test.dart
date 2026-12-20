@@ -73,7 +73,7 @@ void main() {
 
   test('the logs section is cut from what was stored, old or new layout', () {
     const stored =
-        '開啟 Nreader：2026-11-18 10:00:00\n\n'
+        '開啟 NReader：2026-11-18 10:00:00\n\n'
         '--- 最近的動作 ---\n10:00:01 回到前景\n\n'
         '--- 最近的錯誤 ---\n10:00:02 讀快取失敗\n\n'
         '--- 最近的日誌 ---\n10:00:03 書源訊息';

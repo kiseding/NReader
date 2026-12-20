@@ -843,7 +843,7 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
       if (!mounted) return;
       if (file != null && await file.exists()) {
         await SharePlus.instance.share(
-          ShareParams(files: [XFile(file.path)], text: 'Nreader 备份档'),
+          ShareParams(files: [XFile(file.path)], text: 'NReader 备份档'),
         );
       } else if (mounted) {
         AppNotice.of(context).show(failureMessage('建立备份', '没有产生备份档'));
@@ -879,7 +879,7 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
       if (!mounted) return;
       final failed = result.failedFiles.join('、');
       final message = result.invalidArchive
-          ? failureMessage('还原', '这不是可用的 Nreader 备份档')
+          ? failureMessage('还原', '这不是可用的 NReader 备份档')
           : result.failedFiles.isEmpty && result.restoredAny
           ? '还原完成，重新启动 App 后生效'
           : result.failedFiles.isEmpty

@@ -888,7 +888,7 @@ class SyncService {
 
   static String _messageOf(Object error) => switch (error) {
     SyncStoreException(:final message) => message,
-    FormatException() => '同步空間裡的檔案不是 Nreader 寫的，沒有動它',
+    FormatException() => '同步空間裡的檔案不是 NReader 寫的，沒有動它',
     _ => '同步失敗',
   };
 

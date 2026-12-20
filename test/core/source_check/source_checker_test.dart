@@ -325,7 +325,7 @@ void main() {
     expect(checked.runtimeHealth.allowsReading, isFalse);
   });
 
-  // #693：回應超過 Nreader 的大小上限不是網站一時的問題，重試只會再抓一次大的；
+  // #693：回應超過 NReader 的大小上限不是網站一時的問題，重試只會再抓一次大的；
   // 標成異常、隔離，說明寫出上限。
   test(
     'a response over the size limit quarantines the source without retry',
@@ -342,7 +342,7 @@ void main() {
                 ),
                 type: DioExceptionType.unknown,
                 error: ResourceLimitException(
-                  '這一頁的內容太大，超過 Nreader 的大小上限（24 MiB），沒有載入',
+                  '這一頁的內容太大，超過 NReader 的大小上限（24 MiB），沒有載入',
                 ),
               ),
             );
@@ -353,7 +353,7 @@ void main() {
       expect(searches, 1, reason: '超過大小上限不重試');
       expect(checked.groupTags, contains(quarantineSourceGroupTag));
       expect(checked.isQuarantined, isTrue);
-      expect(result.message, contains('超過 Nreader 的大小上限'));
+      expect(result.message, contains('超過 NReader 的大小上限'));
     },
   );
 

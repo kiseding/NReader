@@ -513,7 +513,7 @@ jobs:
         if: needs.plan-release.outputs.publish != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.build-release-apk.outputs.temporary == 'true' && 'Nreader-test-temporary-arm64-v8a' || 'night-reader-test-arm64-v8a' }}
+          name: ${{ needs.build-release-apk.outputs.temporary == 'true' && 'NReader-test-temporary-arm64-v8a' || 'night-reader-test-arm64-v8a' }}
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 7
 

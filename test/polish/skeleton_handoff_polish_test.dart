@@ -246,7 +246,7 @@ const _missBookUrl = '$kSiteOrigin/missing/';
 /// 這次執行加進書架的書（重設時整本寫回去，回到剛加入的樣子）。
 final _extraBooks = <Book>[];
 
-/// 「我的」與「關於 Nreader」裡說好的例外（`docs/design/loading.md`「骨架換場」）。
+/// 「我的」與「關於 NReader」裡說好的例外（`docs/design/loading.md`「骨架換場」）。
 const _mineExempt = {
   '閱讀紀錄': '閱讀紀錄沒有骨架，資料當下就有',
   '崩潰日誌': '崩潰日誌沒有骨架，資料當下就有',
@@ -382,7 +382,7 @@ final scenarios = <String, _Scenario>{
     '書源管理',
     'AI 服務',
     '備份與同步',
-    '關於 Nreader',
+    '關於 NReader',
   ])
     'mine-$row': _Scenario(
       '「我的」點「$row」',
@@ -410,17 +410,17 @@ final scenarios = <String, _Scenario>{
     '背景下載佇列',
   ])
     'about-$row': _Scenario(
-      '「關於 Nreader」點「$row」',
+      '「關於 NReader」點「$row」',
       _tapMineRow(row),
       before: row == '背景下載佇列'
-          ? _pauseDownloadsThen(_through(['關於 Nreader']))
-          : _through(['關於 Nreader']),
+          ? _pauseDownloadsThen(_through(['關於 NReader']))
+          : _through(['關於 NReader']),
       exempt: _mineExempt[row],
     ),
   'about-license-text': _Scenario(
     '「開源許可證」點一個套件（授權全文）',
     _tapMineRow('collection'),
-    before: _through(['關於 Nreader', '開源許可證']),
+    before: _through(['關於 NReader', '開源許可證']),
   ),
   'sync-space': _Scenario(
     '「備份與同步」點「同步空間」',

@@ -61,14 +61,14 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R build/ios/iphoneos/Runner.app "$RUNNER_TEMP/ipa/Payload/"
-          (cd "$RUNNER_TEMP/ipa" && zip -qry Nreader-unsigned.ipa Payload)
-          test -s "$RUNNER_TEMP/ipa/Nreader-unsigned.ipa"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry NReader-unsigned.ipa Payload)
+          test -s "$RUNNER_TEMP/ipa/NReader-unsigned.ipa"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v7
         with:
           name: ios-ipa
-          path: ${{ runner.temp }}/ipa/Nreader-unsigned.ipa
+          path: ${{ runner.temp }}/ipa/NReader-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
 
@@ -91,4 +91,4 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: >-
           gh release upload "$TAG_NAME"
-          "Nreader-unsigned.ipa#night-reader-${TAG_NAME}-ios-unsigned.ipa" --clobber
+          "NReader-unsigned.ipa#night-reader-${TAG_NAME}-ios-unsigned.ipa" --clobber

@@ -16,10 +16,10 @@ Future<bool> confirmRemoveFromShelf(BuildContext context, List<Book> books) {
     message: local == 0
         ? '下載的正文與封面一起刪除。'
         : books.length == 1
-        ? 'Nreader 裡的這份原檔與封面一起刪除。'
+        ? 'NReader 裡的這份原檔與封面一起刪除。'
         : local == books.length
-        ? 'Nreader 裡的原檔與封面一起刪除。'
-        : '下載的正文、封面與本地書在 Nreader 裡的原檔一起刪除。',
+        ? 'NReader 裡的原檔與封面一起刪除。'
+        : '下載的正文、封面與本地書在 NReader 裡的原檔一起刪除。',
     confirmLabel: '移出',
     irreversible: true,
   );

@@ -811,7 +811,7 @@ extension JsJavaObject on JsExtensionsBase {
         },
         refreshTocUrl: function() { __lrWait('ruleRefreshTocUrl', null); },
         reGetBook: function() {
-          throw new Error('Nreader 還不支援 java.reGetBook()（換成搜尋到的同名書再讀詳情）');
+          throw new Error('NReader 還不支援 java.reGetBook()（換成搜尋到的同名書再讀詳情）');
         },
 
         // ─── sync: TTF query/replace (sync helpers) ──────────────
@@ -874,12 +874,12 @@ extension JsJavaObject on JsExtensionsBase {
         // 打開，其他地方記在日誌（ADR 0038）。
         openUrl: function(url) { java.startBrowser(String(url), ''); },
         getSource: function() { return source; },
-        get7zByteArrayContent: function() { throw new Error('Nreader 不支援 7z 壓縮檔'); },
-        get7zStringContent: function() { throw new Error('Nreader 不支援 7z 壓縮檔'); },
-        un7zFile: function() { throw new Error('Nreader 不支援 7z 壓縮檔'); },
-        getRarByteArrayContent: function() { throw new Error('Nreader 不支援 rar 壓縮檔'); },
-        getRarStringContent: function() { throw new Error('Nreader 不支援 rar 壓縮檔'); },
-        unrarFile: function() { throw new Error('Nreader 不支援 rar 壓縮檔'); }
+        get7zByteArrayContent: function() { throw new Error('NReader 不支援 7z 壓縮檔'); },
+        get7zStringContent: function() { throw new Error('NReader 不支援 7z 壓縮檔'); },
+        un7zFile: function() { throw new Error('NReader 不支援 7z 壓縮檔'); },
+        getRarByteArrayContent: function() { throw new Error('NReader 不支援 rar 壓縮檔'); },
+        getRarStringContent: function() { throw new Error('NReader 不支援 rar 壓縮檔'); },
+        unrarFile: function() { throw new Error('NReader 不支援 rar 壓縮檔'); }
       };
 
       // ─── java.getCookie → 獨立 channel ───────────────────────

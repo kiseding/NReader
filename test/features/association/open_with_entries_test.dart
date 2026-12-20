@@ -405,7 +405,7 @@ void main() {
       await tester.pump();
 
       expect(shelf.imported, isEmpty);
-      expect(find.textContaining('Nreader 不能開啟這個檔案'), findsOneWidget);
+      expect(find.textContaining('NReader 不能開啟這個檔案'), findsOneWidget);
     });
 
     testWidgets('書源 JSON 照現有的匯入流程開匯入預覽', (tester) async {
@@ -452,7 +452,7 @@ void main() {
       await tester.pump();
 
       expect(shelf.imported, isEmpty);
-      expect(find.textContaining('Nreader 不能開啟這個檔案'), findsOneWidget);
+      expect(find.textContaining('NReader 不能開啟這個檔案'), findsOneWidget);
     });
   });
 

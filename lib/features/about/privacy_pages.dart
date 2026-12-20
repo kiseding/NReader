@@ -9,7 +9,7 @@ import 'package:night_reader/shared/theme/context_ext.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
 
-/// 隱私說明：App 在本機與網路上處理哪些資料。從「關於 Nreader」進來。
+/// 隱私說明：App 在本機與網路上處理哪些資料。從「關於 NReader」進來。
 class PrivacyNoticePage extends StatelessWidget {
   const PrivacyNoticePage({super.key});
 
@@ -26,7 +26,7 @@ class PrivacyNoticePage extends StatelessWidget {
           ),
           _NoticeSection(
             title: 'Cookie 與 WebView',
-            body: '需要登入或驗證的書源可能會保存 Cookie。WebView 書源可能會產生 Cookie、localStorage 與網頁快取，可在「關於 Nreader」的「清除網頁資料」清除。',
+            body: '需要登入或驗證的書源可能會保存 Cookie。WebView 書源可能會產生 Cookie、localStorage 與網頁快取，可在「關於 NReader」的「清除網頁資料」清除。',
           ),
           _NoticeSection(
             title: '網路請求',
@@ -34,7 +34,7 @@ class PrivacyNoticePage extends StatelessWidget {
           ),
           _NoticeSection(
             title: 'AI 服務',
-            body: '「AI 服務」中的模型與搜尋設定分開，存入裝置安全儲存區，不隨 Nreader 備份或同步。舊版的 AI 金鑰不再讀取，先前產生的備份和同步副本仍可能含有舊金鑰。搜尋頁的星光會把輸入帶到找書對話，按送出才傳送。舊的「過去的找書」可查看與刪除，舊書源有改前版本時可手動還原。',
+            body: '「AI 服務」中的模型與搜尋設定分開，存入裝置安全儲存區，不隨 NReader 備份或同步。舊版的 AI 金鑰不再讀取，先前產生的備份和同步副本仍可能含有舊金鑰。搜尋頁的星光會把輸入帶到找書對話，按送出才傳送。舊的「過去的找書」可查看與刪除，舊書源有改前版本時可手動還原。',
           ),
           _NoticeSection(
             title: 'AI 書架',
@@ -59,15 +59,15 @@ class PrivacyNoticePage extends StatelessWidget {
           ),
           _NoticeSection(
             title: '同步',
-            body: '設定了同步空間（Google 雲端硬碟或 WebDAV）時，書架上的書（書名、作者、書源網址、自訂的封面與簡介）、書架分組（名稱、順序與書的分組歸屬，本地書除外）、閱讀進度（讀到第幾章第幾個字，有聲書是聽到哪一集第幾秒）、書籤（留在哪一句與那一句的字）、標註（畫到的字、在哪一章、顏色與備忘）、書源、替換規則、閱讀、外觀、書架與搜尋的設定（含搜尋的屏蔽詞）、閱讀統計（每本書讀了多久）與書源的登入資料（登入表單填的內容、登入後的身分資料與網站的 Cookie）會存到使用者自己的同步空間，不經過其他伺服器。「過去的找書」只隨備份還原，不再同步。刪除手機上的紀錄不會移除舊版已上傳的副本。按「同步本地書」時，書架上本地書（TXT、EPUB）的原檔與本地漫畫的每一話（CBZ），與它的書名、作者、檔案大小、章名也會存到同步空間。Google 雲端硬碟只用 Nreader 專屬的隱藏資料夾，讀不到雲端硬碟裡的其他檔案；這台手機只記下登入的 Google 帳號（電子郵件），授權由 Google Play 服務保管。同步空間的種類與帳密只存在這台手機的設定裡，備份不帶、還原也不寫；別人分享的備份還原後不會把同步送到對方的伺服器。同步的資料不加密。',
+            body: '設定了同步空間（Google 雲端硬碟或 WebDAV）時，書架上的書（書名、作者、書源網址、自訂的封面與簡介）、書架分組（名稱、順序與書的分組歸屬，本地書除外）、閱讀進度（讀到第幾章第幾個字，有聲書是聽到哪一集第幾秒）、書籤（留在哪一句與那一句的字）、標註（畫到的字、在哪一章、顏色與備忘）、書源、替換規則、閱讀、外觀、書架與搜尋的設定（含搜尋的屏蔽詞）、閱讀統計（每本書讀了多久）與書源的登入資料（登入表單填的內容、登入後的身分資料與網站的 Cookie）會存到使用者自己的同步空間，不經過其他伺服器。「過去的找書」只隨備份還原，不再同步。刪除手機上的紀錄不會移除舊版已上傳的副本。按「同步本地書」時，書架上本地書（TXT、EPUB）的原檔與本地漫畫的每一話（CBZ），與它的書名、作者、檔案大小、章名也會存到同步空間。Google 雲端硬碟只用 NReader 專屬的隱藏資料夾，讀不到雲端硬碟裡的其他檔案；這台手機只記下登入的 Google 帳號（電子郵件），授權由 Google Play 服務保管。同步空間的種類與帳密只存在這台手機的設定裡，備份不帶、還原也不寫；別人分享的備份還原後不會把同步送到對方的伺服器。同步的資料不加密。',
           ),
           _NoticeSection(
             title: '解鎖',
-            body: '「離開時」選了「蓋住並解鎖才能打開」或「蓋住，離開 5 分鐘後要解鎖」時，用手機本身的指紋、臉部辨識（iPhone 是 Face ID）或鎖屏密碼解鎖；辨識由手機系統做，Nreader 只知道過了沒有，不存、也不送出任何辨識資料。「離開時」這個設定只存在這台手機，不同步、不進備份。',
+            body: '「離開時」選了「蓋住並解鎖才能打開」或「蓋住，離開 5 分鐘後要解鎖」時，用手機本身的指紋、臉部辨識（iPhone 是 Face ID）或鎖屏密碼解鎖；辨識由手機系統做，NReader 只知道過了沒有，不存、也不送出任何辨識資料。「離開時」這個設定只存在這台手機，不同步、不進備份。',
           ),
           _NoticeSection(
             title: '崩潰日誌與 App 日誌',
-            body: '崩潰日誌只記 Nreader 出事的時候：沒接住的錯誤與啟動失敗（錯誤訊息與程式位置，可能包含網址或書源解析資訊），以及 Nreader 被系統結束時（例如程式崩潰、沒有回應、使用中記憶體不足），下次開啟照系統記下的原因補寫的一份；每份附上出事前最近的動作與錯誤（例如開始、暫停或結束了哪件工作、正在用哪個書源）。App 日誌是這次與上次開啟 Nreader 時最近的動作、錯誤與一般日誌（例如書源印出的訊息、通知欄或耳機按了哪個播放鍵）。兩者裡網址的帳號密碼、token 與 Cookie 的值都會先遮掉；只存在手機上，Nreader 不會自動上傳，要使用者自己複製或分享出去才會送出。',
+            body: '崩潰日誌只記 NReader 出事的時候：沒接住的錯誤與啟動失敗（錯誤訊息與程式位置，可能包含網址或書源解析資訊），以及 NReader 被系統結束時（例如程式崩潰、沒有回應、使用中記憶體不足），下次開啟照系統記下的原因補寫的一份；每份附上出事前最近的動作與錯誤（例如開始、暫停或結束了哪件工作、正在用哪個書源）。App 日誌是這次與上次開啟 NReader 時最近的動作、錯誤與一般日誌（例如書源印出的訊息、通知欄或耳機按了哪個播放鍵）。兩者裡網址的帳號密碼、token 與 Cookie 的值都會先遮掉；只存在手機上，NReader 不會自動上傳，要使用者自己複製或分享出去才會送出。',
           ),
         ]),
       ),
@@ -76,7 +76,7 @@ class PrivacyNoticePage extends StatelessWidget {
 }
 
 /// 權限：上面是目前的權限狀態（可以直接要求或開系統設定），下面是每一種
-/// 權限拿來做什麼。從「關於 Nreader」進來。
+/// 權限拿來做什麼。從「關於 NReader」進來。
 class PermissionsPage extends StatefulWidget {
   const PermissionsPage({super.key, this.service});
 
@@ -136,7 +136,7 @@ class _PermissionsPageState extends State<PermissionsPage>
               ),
               _NoticeSection(
                 title: '通知與背景任務',
-                body: '朗讀的播放控制，與校驗書源、放到背景的搜尋、自動換源的進度會使用通知權限；拒絕時這些照常進行，只是通知欄看不到。在 Android 上，它們跑的時候會開前景服務，離開 Nreader、關螢幕也繼續；iPhone 離開 Nreader 後由系統決定，被系統收掉的下次打開顯示已暫停。其他背景任務會受到系統省電與背景執行設定限制。',
+                body: '朗讀的播放控制，與校驗書源、放到背景的搜尋、自動換源的進度會使用通知權限；拒絕時這些照常進行，只是通知欄看不到。在 Android 上，它們跑的時候會開前景服務，離開 NReader、關螢幕也繼續；iPhone 離開 NReader 後由系統決定，被系統收掉的下次打開顯示已暫停。其他背景任務會受到系統省電與背景執行設定限制。',
               ),
               _NoticeSection(
                 title: '相簿',
@@ -144,7 +144,7 @@ class _PermissionsPageState extends State<PermissionsPage>
               ),
               _NoticeSection(
                 title: '指紋與 Face ID',
-                body: '「離開時」選了會解鎖的選項時，Nreader 叫出手機系統的指紋、臉部辨識或鎖屏密碼畫面。Android 不用另外允許；iPhone 第一次解鎖時系統會問能不能用 Face ID，不允許時改用手機密碼解鎖。',
+                body: '「離開時」選了會解鎖的選項時，NReader 叫出手機系統的指紋、臉部辨識或鎖屏密碼畫面。Android 不用另外允許；iPhone 第一次解鎖時系統會問能不能用 Face ID，不允許時改用手機密碼解鎖。',
               ),
               _NoticeSection(
                 title: 'WebView',

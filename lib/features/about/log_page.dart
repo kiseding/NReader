@@ -23,7 +23,7 @@ import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 import 'package:night_reader/shared/widgets/loading_spinner.dart';
 import 'package:share_plus/share_plus.dart';
 
-/// 「關於 Nreader」裡看一份日誌的頁面：讀出來顯示（[LogTextView]），可以複製、
+/// 「關於 NReader」裡看一份日誌的頁面：讀出來顯示（[LogTextView]），可以複製、
 /// 存成文字檔分享出去（系統的分享面板也能存進手機的檔案或雲端硬碟），
 /// 也可以清除。
 class LogPage extends StatefulWidget {

@@ -584,7 +584,7 @@ void main() {
       expect(find.text('成功匯入 1 個替換規則'), findsOneWidget);
     });
 
-    testWidgets('認不出的分享檔案說明不是 Nreader 能匯入的格式', (tester) async {
+    testWidgets('認不出的分享檔案說明不是 NReader 能匯入的格式', (tester) async {
       final context = await pumpHost(tester);
       final dir = Directory.systemTemp.createTempSync('nr_external_import');
       addTearDown(() => dir.deleteSync(recursive: true));
@@ -602,7 +602,7 @@ void main() {
       // 換行時會去掉行尾空白，直接核對排版前的完整文案。
       expect(
         find.byWidgetPredicate(
-          (w) => w is ClauseText && w.text == '「notes.json」不是 Nreader 能匯入的格式。',
+          (w) => w is ClauseText && w.text == '「notes.json」不是 NReader 能匯入的格式。',
         ),
         findsOneWidget,
       );

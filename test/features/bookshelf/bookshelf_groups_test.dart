@@ -790,7 +790,7 @@ void main() {
     expect(find.text('已選 2 本'), findsOneWidget);
   });
 
-  testWidgets('移出本地書與混合多選分別說明 Nreader 保存的原檔', (tester) async {
+  testWidgets('移出本地書與混合多選分別說明 NReader 保存的原檔', (tester) async {
     await setUpShelf([
       book('甲').copyWith(origin: BookType.localOrigin),
       book('乙'),
@@ -806,7 +806,7 @@ void main() {
     await tap('移出書架');
     expect(
       find.byWidgetPredicate(
-        (w) => w is ClauseText && w.text == 'Nreader 裡的這份原檔與封面一起刪除。',
+        (w) => w is ClauseText && w.text == 'NReader 裡的這份原檔與封面一起刪除。',
       ),
       findsOneWidget,
     );
@@ -818,7 +818,7 @@ void main() {
     await tap('移出書架');
     expect(
       find.byWidgetPredicate(
-        (w) => w is ClauseText && w.text == '下載的正文、封面與本地書在 Nreader 裡的原檔一起刪除。',
+        (w) => w is ClauseText && w.text == '下載的正文、封面與本地書在 NReader 裡的原檔一起刪除。',
       ),
       findsOneWidget,
     );

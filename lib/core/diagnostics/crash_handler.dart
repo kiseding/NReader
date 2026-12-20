@@ -114,7 +114,7 @@ class CrashHandler {
   }
 
   static const String _trailHeader =
-      '=== 最近的動作與錯誤（完整的紀錄在「關於 Nreader → App 日誌」） ===';
+      '=== 最近的動作與錯誤（完整的紀錄在「關於 NReader → App 日誌」） ===';
 
   static Future<void> _saveLog(String error, StackTrace? stack) async {
     final now = DateTime.now();

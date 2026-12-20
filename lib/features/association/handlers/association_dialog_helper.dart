@@ -246,7 +246,7 @@ mixin AssociationDialogHelper on AssociationBase {
       showAppAlert<void>(
         context: context,
         title: '無法辨識',
-        message: '「$label」不是 Nreader 能匯入的格式。',
+        message: '「$label」不是 NReader 能匯入的格式。',
         actions: const [AppAlertAction(label: '關閉', value: null)],
       ),
     );
