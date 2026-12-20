@@ -482,6 +482,39 @@ void main() {
     expect(hidden, 1);
   });
 
+  testWidgets('上下選單分幀建的空檔叫出選單，兩塊一起從畫面外滑入', (tester) async {
+    final controls = ValueNotifier(false);
+    final ready = ValueNotifier(false);
+    addTearDown(controls.dispose);
+    addTearDown(ready.dispose);
+    await pumpShell(tester, controls: controls, menusReady: ready);
+    ready.value = true;
+    await tester.pump();
+    expect(find.byType(ReaderTopMenu), findsOneWidget);
+    expect(find.byType(ReaderBottomMenu), findsNothing);
+    controls.value = true;
+    await tester.pump();
+    double distance(Type menu) => tester
+        .widget<FractionalTranslation>(
+          find
+              .descendant(
+                of: find.byType(menu),
+                matching: find.byType(FractionalTranslation),
+              )
+              .first,
+        )
+        .translation
+        .distance;
+    expect(distance(ReaderTopMenu), 1);
+    expect(distance(ReaderBottomMenu), 1);
+    await tester.pump();
+    await tester.pump(AppMotion.readerMenuIn ~/ 2);
+    expect(distance(ReaderTopMenu), inExclusiveRange(0, 1));
+    expect(distance(ReaderBottomMenu), distance(ReaderTopMenu));
+    await tester.pumpAndSettle();
+    expect(distance(ReaderBottomMenu), 0);
+  });
+
   testWidgets('選單還沒建時叫出又在同一幀收起：照樣通知選單已不在畫面上', (tester) async {
     final controls = ValueNotifier(false);
     addTearDown(controls.dispose);

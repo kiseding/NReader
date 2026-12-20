@@ -529,8 +529,8 @@ class ReaderPageShell extends StatelessWidget {
                     child: _DeferredMenus(
                       ready: menusReady,
                       controlsVisible: controlsVisible,
-                      builder: (controlsVisible) =>
-                          _buildMenus(controlsVisible, layout),
+                      builder: (visible, bottomReady) =>
+                          _buildMenus(visible, layout, bottomReady),
                       onHidden: onMenuHidden,
                     ),
                   ),
@@ -553,6 +553,7 @@ class ReaderPageShell extends StatelessWidget {
   Widget _buildMenus(
     ValueListenable<bool> controlsVisible,
     ReaderPageChromeLayout layout,
+    ValueListenable<bool> bottomReady,
   ) {
     return ValueListenableBuilder<double>(
       valueListenable: menuInset,
@@ -580,36 +581,41 @@ class ReaderPageShell extends StatelessWidget {
             onBack: onExitIntent,
             onMore: onMore,
           ),
-          bottom: ValueListenableBuilder<ReaderMenuStatus>(
-            valueListenable: menuStatus,
-            builder: (context, status, _) => ReaderBottomMenu(
-              horizontalInset: inset,
-              controlsVisible: controlsVisible,
-              navigation: navigation,
-              isAutoPaging: status.isAutoPaging,
-              dayNightIcon: dayNightIcon,
-              dayNightTooltip: dayNightTooltip,
-              onOpenDrawer: onOpenDrawer,
-              onTts: onTts,
-              onTimedTts: onTimedTts,
-              onInterface: onInterface,
-              onSettings: onSettings,
-              onAutoPage: onAutoPage,
-              onToggleDayNight: onToggleDayNight,
-              onReplaceRule: onReplaceRule,
-              onAutoPageSettings: onAutoPageSettings,
-              onReplaceRuleSettings: onReplaceRuleSettings,
-              onStopTts: onStopTts,
-              onDayNightSettings: onDayNightSettings,
-              onPrevChapter: onPrevChapter,
-              onNextChapter: onNextChapter,
-              onScrubStart: onScrubStart,
-              onScrubbing: onScrubbing,
-              onScrubEnd: onScrubEnd,
-              progressListenable: progressListenable,
-              sleepTimer: status.sleepTimer,
-              ttsPhase: status.ttsPhase,
-              onHidden: onMenuHidden,
+          bottom: ValueListenableBuilder<bool>(
+            valueListenable: bottomReady,
+            builder: (_, ready, child) =>
+                ready ? child! : const SizedBox.shrink(),
+            child: ValueListenableBuilder<ReaderMenuStatus>(
+              valueListenable: menuStatus,
+              builder: (context, status, _) => ReaderBottomMenu(
+                horizontalInset: inset,
+                controlsVisible: controlsVisible,
+                navigation: navigation,
+                isAutoPaging: status.isAutoPaging,
+                dayNightIcon: dayNightIcon,
+                dayNightTooltip: dayNightTooltip,
+                onOpenDrawer: onOpenDrawer,
+                onTts: onTts,
+                onTimedTts: onTimedTts,
+                onInterface: onInterface,
+                onSettings: onSettings,
+                onAutoPage: onAutoPage,
+                onToggleDayNight: onToggleDayNight,
+                onReplaceRule: onReplaceRule,
+                onAutoPageSettings: onAutoPageSettings,
+                onReplaceRuleSettings: onReplaceRuleSettings,
+                onStopTts: onStopTts,
+                onDayNightSettings: onDayNightSettings,
+                onPrevChapter: onPrevChapter,
+                onNextChapter: onNextChapter,
+                onScrubStart: onScrubStart,
+                onScrubbing: onScrubbing,
+                onScrubEnd: onScrubEnd,
+                progressListenable: progressListenable,
+                sleepTimer: status.sleepTimer,
+                ttsPhase: status.ttsPhase,
+                onHidden: onMenuHidden,
+              ),
             ),
           ),
           brightness: brightnessControl,
@@ -632,7 +638,11 @@ class _DeferredMenus extends StatefulWidget {
 
   final ValueListenable<bool> ready;
   final ValueListenable<bool> controlsVisible;
-  final Widget Function(ValueListenable<bool> controlsVisible) builder;
+  final Widget Function(
+    ValueListenable<bool> controlsVisible,
+    ValueListenable<bool> bottomReady,
+  )
+  builder;
 
   /// 當下建的選單在打開前又收起：選單沒滑進來，不會有收起動畫播完的那一下，
   /// 這裡代為通知（[ReaderPageShell.onMenuHidden]）。
@@ -645,6 +655,7 @@ class _DeferredMenus extends StatefulWidget {
 class _DeferredMenusState extends State<_DeferredMenus> {
   /// 選單自己聽的開關：建好後跟著 [_DeferredMenus.controlsVisible]。
   late final ValueNotifier<bool> _visible = ValueNotifier(false);
+  late final ValueNotifier<bool> _bottomReady;
 
   bool _built = false;
 
@@ -654,6 +665,8 @@ class _DeferredMenusState extends State<_DeferredMenus> {
   @override
   void initState() {
     super.initState();
+    // 初次掛載時已經放行的選單可直接整組建好。
+    _bottomReady = ValueNotifier(widget.ready.value);
     widget.ready.addListener(_onChanged);
     widget.controlsVisible.addListener(_onChanged);
     _sync();
@@ -678,6 +691,7 @@ class _DeferredMenusState extends State<_DeferredMenus> {
     widget.ready.removeListener(_onChanged);
     widget.controlsVisible.removeListener(_onChanged);
     _visible.dispose();
+    _bottomReady.dispose();
     super.dispose();
   }
 
@@ -692,14 +706,21 @@ class _DeferredMenusState extends State<_DeferredMenus> {
       final ready = widget.ready.value;
       if (!ready && !visible) return false;
       _built = true;
-      if (ready) {
-        _visible.value = visible;
+      if (!visible) return true;
+      if (_bottomReady.value) {
+        _visible.value = true;
       } else {
+        _bottomReady.value = true;
         _openNextFrame();
       }
       return true;
     }
-    if (!_opening) _visible.value = visible;
+    if (visible && !_bottomReady.value) {
+      _bottomReady.value = true;
+      _openNextFrame();
+    } else if (!_opening) {
+      _visible.value = visible;
+    }
     return false;
   }
 
@@ -720,7 +741,14 @@ class _DeferredMenusState extends State<_DeferredMenus> {
   @override
   Widget build(BuildContext context) {
     if (!_built) return const SizedBox.shrink();
-    return widget.builder(_visible);
+    if (!_bottomReady.value) {
+      // 先建上方選單和亮度條，下一幀才建進度條與下方按鈕。
+      // 到幀首才放行，兩幀之間點開選單仍會走 _openNextFrame。
+      WidgetsBinding.instance.scheduleFrameCallback((_) {
+        if (mounted) _bottomReady.value = true;
+      });
+    }
+    return widget.builder(_visible, _bottomReady);
   }
 }
 

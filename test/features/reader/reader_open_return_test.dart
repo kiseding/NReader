@@ -67,6 +67,8 @@ void main() {
     }
     expect(paperBefore, isFalse, reason: '選單等紙掀完才建');
     expect(stillBefore, isTrue, reason: '選單建在畫面停下的那一幀');
+    expect(find.byType(ReaderBottomMenu), findsNothing, reason: '上下選單分幀建');
+    await tester.pump(const Duration(milliseconds: 16));
     expect(find.byType(ReaderBottomMenu), findsOneWidget);
     await waitForText(tester);
     await tearDownApp(tester);

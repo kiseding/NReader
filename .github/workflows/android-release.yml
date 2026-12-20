@@ -375,13 +375,13 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ "$MODE" == manual-test && -z "$ANDROID_KEYSTORE_BASE64$STORE_PASSWORD$KEY_ALIAS$KEY_PASSWORD" ]]; then
-            echo 'temporary=true' >> "$GITHUB_OUTPUT"
-            echo '::notice::測試 APK 使用這次建置的臨時簽章，不能覆蓋不同簽章的版本。'
-            exit 0
-          fi
           for value in "$ANDROID_KEYSTORE_BASE64" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
             if [[ ! "$value" =~ [^[:space:]] ]]; then
+              if [[ "$MODE" == manual-test ]]; then
+                echo 'temporary=true' >> "$GITHUB_OUTPUT"
+                echo '::notice::發布簽章設定不完整，測試 APK 使用這次建置的臨時簽章，不能覆蓋不同簽章的版本。'
+                exit 0
+              fi
               echo '::error::請完整設定 Android 發布簽章的四項 secrets。'
               exit 1
             fi
