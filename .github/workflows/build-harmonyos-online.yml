@@ -166,7 +166,8 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip -o sqlite.zip
           echo '1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032  sqlite.zip' | sha256sum -c -
-          unzip -q sqlite.zip
+          python -m zipfile -e sqlite.zip .
+          test -s sqlite-amalgamation-3500400/sqlite3.c
 
       - name: 校验引擎与 AOT 生成器自洽
         shell: bash
