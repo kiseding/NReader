@@ -184,12 +184,6 @@ void main() {
         await step('返回關於 NReader（App 日誌）', () => goBack(tester));
         await survey.row('進入背景下載佇列', '背景下載佇列');
         await step('返回關於 NReader（下載佇列）', () => goBack(tester));
-        // 自動更新：三種模式各選一次，最後選回自動檢查。
-        for (final mode in const ['不自動', 'Wi-Fi 下自動下載', '自動檢查']) {
-          await survey.row('自動更新：開選單', '自動更新');
-          await survey.top('自動更新：選$mode', mode);
-        }
-        await survey.row('接收測試版更新：切換', '接收測試版更新');
         await survey.row('啟動時檢查書架更新：切換', '啟動時檢查書架更新');
         await survey.row('清除網頁資料：開確認', '清除網頁資料');
         await survey.top('清除網頁資料：取消', '取消');

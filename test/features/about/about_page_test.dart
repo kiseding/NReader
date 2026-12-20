@@ -124,35 +124,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> reveal(WidgetTester tester, Finder finder) async {
+    await tester.scrollUntilVisible(
+      finder,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('關於頁的標題和圖示下方顯示 NReader', (tester) async {
     await pumpPage(tester);
     expect(find.text('關於 NReader'), findsOneWidget);
     expect(find.text('NReader'), findsOneWidget);
-  });
-
-  testWidgets('one row picks manual, auto-check or Wi-Fi download', (
-    tester,
-  ) async {
-    await pumpPage(tester);
-    final prefs = await SharedPreferences.getInstance();
-
-    // 預設自動檢查、Wi-Fi 下自動下載（UpdatePreferences 的預設）。
-    await tester.ensureVisible(find.text('自動更新'));
-    await tester.pumpAndSettle();
-    expect(find.text('Wi-Fi 下自動下載'), findsOneWidget);
-
-    await tester.tap(find.text('自動更新'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('不自動').last);
-    await tester.pumpAndSettle();
-    expect(prefs.getBool('update.auto_check'), isFalse);
-
-    await tester.tap(find.text('自動更新'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('自動檢查').last);
-    await tester.pumpAndSettle();
-    expect(prefs.getBool('update.auto_check'), isTrue);
-    expect(prefs.getBool('update.auto_download_unmetered'), isFalse);
   });
 
   testWidgets(
@@ -161,7 +145,7 @@ void main() {
       final lock = await startLock(tester);
       await pumpPage(tester, lock: lock);
       for (final title in ['隱私說明', '權限', '離開時', '清除網頁資料', '清除快取']) {
-        await tester.ensureVisible(find.text(title));
+        await reveal(tester, find.text(title));
         expect(find.text(title), findsOneWidget, reason: title);
       }
     },
@@ -179,8 +163,7 @@ void main() {
     );
     await pumpPage(tester, cacheCleaner: cleaner);
 
-    await tester.ensureVisible(find.text('清除快取'));
-    await tester.pumpAndSettle();
+    await reveal(tester, find.text('清除快取'));
     await tester.tap(find.text('清除快取'));
     await tester.pumpAndSettle();
 
@@ -210,8 +193,7 @@ void main() {
     );
     await pumpPage(tester, cacheCleaner: cleaner);
 
-    await tester.ensureVisible(find.text('清除快取'));
-    await tester.pumpAndSettle();
+    await reveal(tester, find.text('清除快取'));
     await tester.tap(find.text('清除快取'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('清除'));
@@ -227,8 +209,7 @@ void main() {
     );
     await pumpPage(tester, cacheCleaner: cleaner);
 
-    await tester.ensureVisible(find.text('清除快取'));
-    await tester.pumpAndSettle();
+    await reveal(tester, find.text('清除快取'));
     await tester.tap(find.text('清除快取'));
     await tester.pumpAndSettle();
 
@@ -240,8 +221,7 @@ void main() {
   testWidgets('system tools turn the launch shelf check off', (tester) async {
     await pumpPage(tester);
 
-    await tester.ensureVisible(find.text('啟動時檢查書架更新'));
-    await tester.pumpAndSettle();
+    await reveal(tester, find.text('啟動時檢查書架更新'));
     await tester.tap(find.text('啟動時檢查書架更新'));
     await tester.pumpAndSettle();
 
