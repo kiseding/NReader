@@ -56,6 +56,7 @@ Future<Set<String>?> showSourceGroupMemberPicker(
   required String group,
   required List<BookSource> sources,
   Set<String> selectedUrls = const <String>{},
+  bool allowEmpty = false,
 }) => Navigator.push<Set<String>>(
   context,
   MaterialPageRoute(
@@ -64,6 +65,7 @@ Future<Set<String>?> showSourceGroupMemberPicker(
       group: group,
       sources: sources,
       selectedUrls: selectedUrls,
+      allowEmpty: allowEmpty,
     ),
   ),
 );
@@ -74,12 +76,14 @@ class _SourceGroupMemberPickerPage extends StatefulWidget {
     required this.group,
     required this.sources,
     required this.selectedUrls,
+    required this.allowEmpty,
   });
 
   final String actionLabel;
   final String group;
   final List<BookSource> sources;
   final Set<String> selectedUrls;
+  final bool allowEmpty;
 
   @override
   State<_SourceGroupMemberPickerPage> createState() =>
@@ -111,6 +115,7 @@ class _SourceGroupMemberPickerPageState
               )
               .toList();
     final padding = MediaQuery.paddingOf(context);
+    final canSave = widget.allowEmpty || _selected.isNotEmpty;
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -123,16 +128,16 @@ class _SourceGroupMemberPickerPageState
           GlassTextButton(
             label: _selected.isEmpty ? '完成' : '完成（${_selected.length}）',
             emphasized: true,
-            onPressed: _selected.isEmpty
-                ? null
-                : () => Navigator.pop(context, Set<String>.of(_selected)),
+            onPressed: canSave
+                ? () => Navigator.pop(context, Set<String>.of(_selected))
+                : null,
           ),
         ],
         bottom: Padding(
           padding: const EdgeInsets.symmetric(horizontal: AppGrouped.margin),
           child: SearchField(
             controller: _searchController,
-            hintText: '搜尋書源名稱、網址',
+            hintText: '搜索书源名称、网址',
             glass: true,
             onChanged: (value) => setState(() => _query = value.trim()),
           ),

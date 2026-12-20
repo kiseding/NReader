@@ -3,7 +3,6 @@ import 'package:night_reader/core/exception/user_error.dart';
 import 'package:night_reader/features/reader/features/tts/tts_settings_notice.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/core/playback/tts_service.dart';
-import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
 import 'package:night_reader/shared/widgets/lists/number_stepper_row.dart';
@@ -20,12 +19,7 @@ class _TtsSettingsPageState extends State<TtsSettingsPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 朗讀引擎在開 App 時就開始開（TTSService.init），系統朗讀服務約 1 秒後
-    // 才回應；還沒開好、開失敗時這裡再試一次（逾時過的話平常不再重試），等
-    // 換頁播完再等，不和換頁擠在一起。init() 在已經開好時什麼都不做。
-    _opened ??= TransitionSettled.entered(context).then((_) {
-      if (mounted) return TTSService().init(retryUnavailable: true);
-    });
+    _opened ??= TTSService().init(retryUnavailable: true);
   }
 
   Future<void>? _opened;

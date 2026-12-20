@@ -243,8 +243,8 @@ void main() {
     final previous = GeneratedSources.applied.value;
     await manager.ensure(seed, inference);
     final source = (await dao.getEnabled()).single;
-    expect(source.bookSourceName, '月光書屋（小說）');
-    expect(source.bookSourceGroup, 'AI 自動生成');
+    expect(source.bookSourceName, '月光書屋（小说）');
+    expect(source.bookSourceGroup, 'AI 自动生成');
     expect(source.enabledCookieJar, isFalse);
     expect(source.enabledExplore, isFalse);
     expect(GeneratedSources.sampleOf(source), seed);
@@ -293,7 +293,7 @@ void main() {
     web.home = '<a href="/search?q=abc">abc</a><a href="/b">青山</a>';
     await manager.ensure(comic, inference);
     final source = (await dao.getEnabled()).single;
-    expect(source.bookSourceName, 'read.example（漫畫）');
+    expect(source.bookSourceName, 'read.example（漫画）');
     final site = StaticSource(source, web);
     final book = (await site.search('星河')).single.toBook();
     expect(PublicBook.usesPublicImages(book), isTrue);

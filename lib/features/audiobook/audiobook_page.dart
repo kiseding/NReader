@@ -11,7 +11,6 @@ import 'package:night_reader/core/download/download_service.dart';
 import 'package:night_reader/core/source_switch/source_switch_service.dart';
 import 'package:night_reader/features/book_detail/widgets/change_source_sheet.dart';
 import 'package:night_reader/shared/navigation/book_open_route.dart';
-import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
@@ -201,10 +200,7 @@ class _AudiobookPageState extends State<AudiobookPage> {
   }
 
   Future<void> _start() async {
-    // initState 裡還不能查上層的路由：先讓出一次。
     await Future<void>.value();
-    if (!mounted) return;
-    await TransitionSettled.entered(context);
     if (!mounted) return;
     setState(() => _entered = true);
     unawaited(_player.open(widget.book, chapterIndex: widget.chapterIndex));

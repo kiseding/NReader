@@ -52,8 +52,22 @@ class SourceInference {
     int groups = 0,
   }) async {
     if (token.isCancelled) throw token.cancelError!;
-    if (counts.values.any((n) => n < 1)) {
-      throw const FormatException('缺少靜態規則');
+    final missing = counts.entries
+        .where((e) => e.value < 1)
+        .map(
+          (e) => switch (e.key) {
+            'search' => '未识别到站内搜索入口',
+            'heading' => '详情页标题与样本不符',
+            'toc' => '未识别到目录列表',
+            'content' => '未识别到正文或图片容器',
+            'results' => '站内搜索无匹配结果',
+            'other' => '缺少交叉验证作品',
+            _ => e.key,
+          },
+        )
+        .toList();
+    if (missing.isNotEmpty) {
+      throw FormatException('缺少静态规则（${missing.join('、')}）');
     }
     final prevOnActivity = agent.onActivity;
     if (onActivity != null) agent.onActivity = onActivity;
@@ -196,40 +210,49 @@ class SourceInference {
     caseSensitive: false,
   );
   static final _search = RegExp(
-    r'search|find|query|keyword|搜[尋寻索]|查詢',
+    r'search|find|query|keyword|key|kw|wd|搜[尋寻索]|查[詢询]|书名|書名|漫画|漫畫|小说|小說',
     caseSensitive: false,
   );
+  static const _commonSearchFields = {'q', 's', 'k', 'wd', 'kw', 'key'};
 
   static List<Uri> _endpoints(List<PublicChapterPage> pages) {
-    final options = <Uri>{};
-    void add(Uri url, String key) {
+    final getOptions = <Uri>{};
+    final postOptions = <Uri>{};
+    void add(Set<Uri> target, Uri url, String key) {
       if (!_field.hasMatch(key) ||
           _sensitive.hasMatch(key) ||
           !RegExp(r'^/[a-zA-Z0-9_./-]{0,120}$').hasMatch(url.path)) {
         return;
       }
-      options.add(
+      target.add(
         url.replace(queryParameters: {key: StaticSource.placeholder}),
       );
     }
 
     for (final page in pages) {
       for (final form in page.doc.querySelectorAll('form')) {
-        if ((form.attributes['method'] ?? 'get').toLowerCase() != 'get') {
-          continue;
-        }
+        final method = (form.attributes['method'] ?? 'get').toLowerCase();
+        if (method != 'get' && method != 'post') continue;
+        // 跳过登录/注册类表单
+        if (form.querySelector('input[type="password"]') != null) continue;
         final target = Uri.tryParse(form.attributes['action'] ?? '');
         if (target == null) continue;
         final url = page.uri.resolveUri(target);
         if (!PublicPages.valid(url) || url.origin != page.uri.origin) continue;
+        final bucket = method == 'get' ? getOptions : postOptions;
         for (final input in form.querySelectorAll('input[name]')) {
+          final name = input.attributes['name']!;
           final type = (input.attributes['type'] ?? 'text').toLowerCase();
-          if (type == 'search' ||
-              type == 'text' &&
-                  _search.hasMatch(
-                    '${url.path} ${input.attributes['placeholder']} ${form.attributes['role']} ${input.attributes['name']}',
-                  )) {
-            add(url, input.attributes['name']!);
+          final isSearchInput =
+              type == 'search' ||
+              (type == 'text' &&
+                  (_search.hasMatch(
+                        '${url.path} ${input.attributes['placeholder']} ${form.attributes['role']} $name',
+                      ) ||
+                      (_commonSearchFields.contains(name.toLowerCase()) &&
+                          _search.hasMatch(url.path))));
+          if (isSearchInput) {
+            add(bucket, url, name);
           }
         }
       }
@@ -240,11 +263,13 @@ class SourceInference {
         }
         final label = publicKey(StaticSource.label(a));
         for (final e in url.queryParameters.entries) {
-          if (label.isNotEmpty && publicKey(e.value) == label) add(url, e.key);
+          if (label.isNotEmpty && publicKey(e.value) == label) {
+            add(getOptions, url, e.key);
+          }
         }
       }
     }
-    return options.take(8).toList();
+    return {...getOptions, ...postOptions}.take(8).toList();
   }
 
   static List<String> _selectors(PublicChapterPage page, Uri target) {
@@ -333,7 +358,10 @@ class SourceInference {
     ];
   }
 
-  Future<BookSource> generate(SourceSample seed) async {
+  Future<BookSource> generate(
+    SourceSample seed, {
+    Map<Uri, PublicChapterPage>? preloadedPages,
+  }) async {
     final comic = seed.kind == BookSourceKind.comic;
     final source = BookSource(
       bookSourceUrl: StaticSource.id(seed.detail, seed.kind),
@@ -343,60 +371,111 @@ class SourceInference {
       enabledCookieJar: false,
       enabledExplore: false,
     );
-    final site = StaticSource(source, web);
+    final pageCache = <Uri, PublicChapterPage>{
+      if (preloadedPages != null)
+        for (final entry in preloadedPages.entries)
+          if (PublicPages.valid(entry.key) &&
+              entry.key.origin == seed.detail.origin)
+            entry.key: entry.value,
+    };
+    final reusedCount = [
+      seed.detail,
+      seed.detail.resolve('/'),
+      seed.chapter,
+    ].where(pageCache.containsKey).length;
+    final site = StaticSource(source, web, pageCache: pageCache);
     onActivity?.call(
       AgentActivity(
         kind: AgentActivityKind.inspecting,
-        title: '读取站点首页与目录页',
+        title: reusedCount > 0
+            ? '复用搜索缓存（$reusedCount 页）并补齐站点页面'
+            : '并发读取站点首页、目录页与样本章节',
         detail: seed.detail.host,
       ),
     );
-    final detail = await site.open(seed.detail);
-    final home = await site.open(seed.detail.resolve('/'));
+    final initialPages = await Future.wait([
+      site.open(seed.detail),
+      site.open(seed.detail.resolve('/')),
+      site.open(seed.chapter),
+    ], eagerError: true);
+    final detail = initialPages[0];
+    final home = initialPages[1];
+    var chapter = initialPages[2];
+    var chapterNeedsWebView = false;
     final endpoints = _endpoints([home, detail]);
     final toc = _menu(detail, seed.chapter);
     final names = _names(detail, home);
-    onActivity?.call(
-      AgentActivity(
-        kind: AgentActivityKind.inspecting,
-        title: '已读取站点结构',
-        detail:
-            '${seed.detail.host} · 发现 ${endpoints.length} 个搜索入口 / ${toc.length} 组目录',
-        done: true,
-      ),
-    );
     final titles =
         {
-          'h1': detail.doc.querySelector('h1')?.text.trim(),
-          'meta': detail.doc
-              .querySelector('meta[property="og:novel:book_name"]')
-              ?.attributes['content'],
+          'h1': StaticSource.extractHeading(detail, 'h1', expected: seed.title),
+          'meta': StaticSource.extractHeading(
+            detail,
+            'meta',
+            expected: seed.title,
+          ),
         }..removeWhere(
-          (_, v) => v == null || publicKey(v) != publicKey(seed.title),
+          (_, v) => v == null || !StaticSource.headingMatches(v, seed.title),
         );
-    onActivity?.call(
-      AgentActivity(
-        kind: AgentActivityKind.inspecting,
-        title: '读取样本章节内容结构',
-        detail: seed.chapter.path,
-      ),
-    );
-    final chapter = await site.open(seed.chapter);
-    final next = chapter.doc.querySelector('a[rel=next][href]');
-    if (next != null) {
-      final url = StaticSource.link(chapter, next);
-      if (url != null &&
-          toc.any((group) {
-            final rows = StaticSource.links(
-              detail,
-              group['selector'] as String,
-            ).toList();
-            final i = rows.indexWhere((r) => r.url == seed.chapter);
-            return rows.indexed.any(
-              (e) => (i - e.$1).abs() == 1 && e.$2.url == url,
-            );
-          })) {
-        chapter.bindNext(url);
+    void bindChapterNext(PublicChapterPage targetChapter) {
+      final next = targetChapter.doc.querySelector('a[rel=next][href]');
+      if (next != null) {
+        final url = StaticSource.link(targetChapter, next);
+        if (url != null &&
+            toc.any((group) {
+              final rows = StaticSource.links(
+                detail,
+                group['selector'] as String,
+              ).toList();
+              final i = rows.indexWhere((r) => r.url == seed.chapter);
+              return rows.indexed.any(
+                (e) => (i - e.$1).abs() == 1 && e.$2.url == url,
+              );
+            })) {
+          targetChapter.bindNext(url);
+        }
+      }
+    }
+
+    bindChapterNext(chapter);
+    final staticGroups = comic
+        ? chapter.imageGroups.map((g) => g.length).toList()
+        : chapter.textBlocks.map((b) => b.length).toList();
+    final staticBest = staticGroups.isEmpty
+        ? 0
+        : staticGroups.reduce((a, b) => a > b ? a : b);
+    // 静态 HTML 缺少正文或漫画图片容器不足时，按需用后台 WebView 执行页面 JS 解密并渲染 DOM。
+    if (!chapter.split &&
+        !chapter.forum &&
+        (comic ? staticBest < 3 : staticGroups.isEmpty)) {
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.inspecting,
+          title: '静态章节内容不足，启用后台 WebView 渲染 JS',
+          detail: seed.chapter.path,
+        ),
+      );
+      final rendered = await site.openRendered(seed.chapter);
+      if (rendered != null) {
+        final renderedGroups = comic
+            ? rendered.imageGroups.map((g) => g.length).toList()
+            : rendered.textBlocks.map((b) => b.length).toList();
+        final renderedBest = renderedGroups.isEmpty
+            ? 0
+            : renderedGroups.reduce((a, b) => a > b ? a : b);
+        if (renderedBest > staticBest) {
+          chapter = rendered;
+          chapterNeedsWebView = true;
+          bindChapterNext(chapter);
+          onActivity?.call(
+            AgentActivity(
+              kind: AgentActivityKind.inspecting,
+              title: '后台 WebView 渲染成功',
+              detail:
+                  '已提取 $renderedBest ${comic ? '张漫画图片' : '字正文'}',
+              done: true,
+            ),
+          );
+        }
       }
     }
     if (chapter.split || chapter.forum || detail.forum || detail.incomplete) {
@@ -422,11 +501,38 @@ class SourceInference {
     onActivity?.call(
       AgentActivity(
         kind: AgentActivityKind.inspecting,
-        title: '已读取样本章节',
-        detail: '识别到 ${options.length} 个候选${comic ? '图片' : '正文'}容器',
+        title: '已并发读取站点与样本章节',
+        detail:
+            '${seed.detail.host} · ${endpoints.length} 个搜索入口 / ${toc.length} 组目录 / ${options.length} 个${comic ? '图片' : '正文'}容器',
         done: true,
       ),
     );
+    // 单搜索入口且标题唯一时，在等待模型返回基础规则的同时后台推测性预取站内搜索页。
+    Uri? prefetchedUrl;
+    Future<PublicChapterPage>? prefetchedSearch;
+    Object? prefetchError;
+    StackTrace? prefetchStack;
+    if (endpoints.length == 1 &&
+        titles.length == 1 &&
+        toc.isNotEmpty &&
+        options.isNotEmpty) {
+      final template = endpoints.single;
+      final field = template.queryParameters.keys.single;
+      final key = titles.values.single!.trim();
+      if (key.isNotEmpty && key.length <= 180) {
+        prefetchedUrl = template.replace(
+          queryParameters: {...template.queryParameters, field: key},
+        );
+        prefetchedSearch = site.open(prefetchedUrl).catchError((
+          Object e,
+          StackTrace st,
+        ) {
+          prefetchError = e;
+          prefetchStack = st;
+          return detail;
+        });
+      }
+    }
     onActivity?.call(
       AgentActivity(
         kind: AgentActivityKind.arranging,
@@ -463,7 +569,7 @@ class SourceInference {
       },
     );
     final name = choice['site']! < 0 ? names.last : names[choice['site']!];
-    source.bookSourceName = '$name（${comic ? '漫畫' : '小說'}）';
+    source.bookSourceName = '$name（${comic ? '漫画' : '小说'}）';
     source.searchUrl = '${endpoints[choice['search']!]}';
     onActivity?.call(
       AgentActivity(
@@ -487,17 +593,30 @@ class SourceInference {
     source.ruleContent = ContentRule(
       title: options[choice['content']!]['container'] as String,
       content:
-          '${comic ? 'images' : 'text'}:${choice['content']}:${choice['order'] == 1 ? 'captions' : 'document'}',
+          '${comic ? 'images' : 'text'}:${choice['content']}:${choice['order'] == 1 ? 'captions' : 'document'}${chapterNeedsWebView ? ':webview' : ''}',
     );
     final title = titles.values.elementAt(choice['heading']!)!;
+    final searchQuery = publicKey(title) == publicKey(seed.title)
+        ? title
+        : seed.title;
     onActivity?.call(
       AgentActivity(
         kind: AgentActivityKind.searching,
-        title: '测试站内搜索：$title',
+        title: '测试站内搜索：$searchQuery',
         detail: seed.detail.host,
       ),
     );
-    final found = await site.open(site.query(title));
+    final searchUri = site.query(searchQuery);
+    final PublicChapterPage found;
+    if (prefetchedSearch != null && prefetchedUrl == searchUri) {
+      final prefetched = await prefetchedSearch;
+      if (prefetchError != null) {
+        Error.throwWithStackTrace(prefetchError!, prefetchStack!);
+      }
+      found = prefetched;
+    } else {
+      found = await site.open(searchUri);
+    }
     var searchTarget = seed.detail;
     var results = _menu(found, searchTarget, title: title);
     if (results.isEmpty) {
@@ -539,10 +658,16 @@ class SourceInference {
           if (candidateResults.isEmpty) continue;
           final detailTitles =
               {
-                'h1': candidatePage.doc.querySelector('h1')?.text.trim(),
-                'meta': candidatePage.doc
-                    .querySelector('meta[property="og:novel:book_name"]')
-                    ?.attributes['content'],
+                'h1': StaticSource.extractHeading(
+                  candidatePage,
+                  'h1',
+                  expected: title,
+                ),
+                'meta': StaticSource.extractHeading(
+                  candidatePage,
+                  'meta',
+                  expected: title,
+                ),
               }..removeWhere(
                 (_, v) => v == null || publicKey(v) != publicKey(title),
               );
@@ -580,7 +705,7 @@ class SourceInference {
       ),
     );
     if (results.isEmpty) {
-      throw const FormatException('站內搜尋未找到與樣本相符的作品或完整目錄入口');
+      throw const FormatException('站内搜索未找到与样本相符的作品或完整目录入口');
     }
     final links = StaticSource.links(
       detail,
@@ -631,11 +756,15 @@ class SourceInference {
     onActivity?.call(
       AgentActivity(
         kind: AgentActivityKind.arranging,
-        title: '调用 select_rules（匹配搜索列表与交叉验证样本）',
+        title: grouped
+            ? '调用 select_rules（合并匹配搜索列表、验证样本与正篇分组）'
+            : '调用 select_rules（匹配搜索列表与交叉验证样本）',
       ),
     );
     final picks = await _choose(
-      'results 選只含書名的搜尋結果群。other 選另一部同類長篇，alternatives 選最多兩本備選。避開同名和衍生作。',
+      grouped
+          ? 'results 選只含書名的搜尋結果群。other 選另一部同類長篇，alternatives 選最多兩本備選（避開同名和衍生作）。同時按新版優先在 priority 列出 groups 中所有正篇格式的編號（含不同寫法，排除舊版、附錄、外傳、單行本；每列為編號、格式、數量、例子，# 包含整數、半話和合刊）。'
+          : 'results 選只含書名的搜尋結果群。other 選另一部同類長篇，alternatives 選最多兩本備選。避開同名和衍生作。',
       {
         'title': title,
         'kind': seed.kind.name,
@@ -643,9 +772,16 @@ class SourceInference {
         'other': [
           for (final (i, name) in others.indexed) [i, name],
         ],
+        if (grouped)
+          'groups': [
+            for (final (i, e) in labels.indexed)
+              [i, e.key, e.value.length, e.value.last],
+          ],
       },
       {'results': results.length, 'other': others.length},
       alternatives: alternatives,
+      priority: grouped ? priority : null,
+      groups: grouped ? labels.length : 0,
     );
     onActivity?.call(
       AgentActivity(
@@ -656,25 +792,6 @@ class SourceInference {
       ),
     );
     if (grouped) {
-      onActivity?.call(
-        AgentActivity(
-          kind: AgentActivityKind.arranging,
-          title: '调用 select_rules（筛选正篇章节分组）',
-        ),
-      );
-      await _choose(
-        '按新版優先列出所有正篇格式的編號，含不同寫法，排除舊版、附錄、外傳、單行本。每列為編號、格式、數量、例子。# 包含整數、半話和合刊。',
-        {
-          'kind': seed.kind.name,
-          'groups': [
-            for (final (i, e) in labels.indexed)
-              [i, e.key, e.value.length, e.value.last],
-          ],
-        },
-        {},
-        priority: priority,
-        groups: labels.length,
-      );
       final formats = [for (final i in priority) labels[i].key];
       final ties = StaticSource.repeated(rows).entries
           .where((e) => formats.contains(e.key.$1) && e.value.length <= 8)
@@ -709,7 +826,7 @@ class SourceInference {
       );
     }
     source.ruleSearch = SearchRule(
-      checkKeyWord: title,
+      checkKeyWord: searchQuery,
       bookList: results[picks['results']!]['selector'] as String,
       name: 'text',
       bookUrl: 'href',
@@ -721,7 +838,7 @@ class SourceInference {
         detail: '对比《$title》与《${others[picks['other']!]}》',
       ),
     );
-    await _validate(site, seed, searchTarget, title, {
+    await _validate(site, seed, searchTarget, title, searchQuery, {
       for (final i in {picks['other']!, ...alternatives})
         others[i]: candidates[others[i]]!,
     });
@@ -741,9 +858,10 @@ class SourceInference {
     SourceSample seed,
     Uri searchTarget,
     String title,
+    String searchQuery,
     Map<String, Uri> candidates,
   ) async {
-    final a = await site.search(title);
+    final a = await site.search(searchQuery);
     SearchBook exact(List<SearchBook> hits, String name, Uri url) =>
         hits
             .where(
@@ -754,21 +872,56 @@ class SourceInference {
         (throw const FormatException('找不到正確作品'));
     final first = exact(a, title, searchTarget).toBook();
     final original = await site.chapters(first);
+    if (original.isEmpty) throw const FormatException('目录缺少样本');
     final urls = original.map((r) => r.url).toSet();
+    // 优先校验样本章节（命中缓存零耗时）；若样本章节恰好因正篇分组过滤或同名去重被清理，
+    // 自动回退到过滤后目录中最新的一话非 VIP 章节进行正文实测校验。
     final row =
-        original.where((r) => r.url == '${seed.chapter}').singleOrNull ??
-        (throw const FormatException('目錄缺少樣本'));
-    final content = await site.content(first, row, persist: false);
+        original.where((r) => r.url == '${seed.chapter}').firstOrNull ??
+        original.reversed.where((r) => !r.isVip).firstOrNull ??
+        (throw const FormatException('目录缺少样本'));
+    final contentFuture = site.content(first, row, persist: false);
     final hits = a.map((h) => h.bookUrl).toSet();
-    for (final MapEntry(key: other, value: otherUrl) in candidates.entries) {
+    final validCandidates = candidates.entries
+        .where(
+          (e) =>
+              publicKey(e.key) != publicKey(title) &&
+              e.value != searchTarget &&
+              e.value != seed.detail,
+        )
+        .toList();
+    // 校验第一部作品正文（漫画需验图）的同时，并行预取第二部作品的站内搜索页。
+    Future<List<SearchBook>>? firstOtherSearch;
+    Object? firstOtherSearchError;
+    StackTrace? firstOtherSearchStack;
+    if (validCandidates.isNotEmpty) {
+      firstOtherSearch = site.search(validCandidates.first.key).catchError((
+        Object e,
+        StackTrace st,
+      ) {
+        firstOtherSearchError = e;
+        firstOtherSearchStack = st;
+        return const <SearchBook>[];
+      });
+    }
+    final content = await contentFuture;
+    for (final (idx, MapEntry(key: other, value: otherUrl))
+        in validCandidates.indexed) {
       if (token.isCancelled) throw token.cancelError!;
-      if (publicKey(other) == publicKey(title) ||
-          otherUrl == searchTarget ||
-          otherUrl == seed.detail) {
-        continue;
-      }
       try {
-        final b = await site.search(other);
+        final List<SearchBook> b;
+        if (idx == 0 && firstOtherSearch != null) {
+          final prefetched = await firstOtherSearch;
+          if (firstOtherSearchError != null) {
+            Error.throwWithStackTrace(
+              firstOtherSearchError!,
+              firstOtherSearchStack!,
+            );
+          }
+          b = prefetched;
+        } else {
+          b = await site.search(other);
+        }
         if (hits.length == b.length &&
             b.every((h) => hits.contains(h.bookUrl))) {
           continue;
@@ -792,6 +945,6 @@ class SourceInference {
         continue;
       }
     }
-    throw const FormatException('另一部作品未通過閱讀驗證');
+    throw const FormatException('另一部作品未通过阅读验证');
   }
 }

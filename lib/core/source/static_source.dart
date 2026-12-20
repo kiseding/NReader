@@ -17,10 +17,12 @@ typedef StaticLink = ({Uri url, String name, bool locked});
 /// Only the device constructs selectors. Even after import/sync this dialect
 /// accepts one anchor and at most one ancestor. No rule engine or scripting.
 class StaticSource {
-  StaticSource(this.source, this.web);
+  StaticSource(this.source, this.web, {this.pageCache});
   final BookSource source;
   final PublicPages web;
-  static const group = 'AI 自動生成';
+  final Map<Uri, PublicChapterPage>? pageCache;
+  final _renderedUrls = <Uri>{};
+  static const group = 'AI 自动生成';
   static const placeholder = 'NREADERKEY';
   static String id(Uri page, BookSourceKind kind) =>
       '${page.origin}$staticSourceSuffix${kind.name}';
@@ -66,8 +68,90 @@ class StaticSource {
     );
   }
 
-  Future<PublicChapterPage> open(Uri url) async =>
-      PublicChapterPage(url, await web.read(checked(url)));
+  Future<PublicChapterPage> open(Uri url) async {
+    final target = checked(url);
+    final cached = pageCache?[target];
+    if (cached != null) return cached;
+    final doc = PublicChapterPage(target, await web.read(target));
+    pageCache?[target] = doc;
+    return doc;
+  }
+
+  /// 按需用后台 WebView 渲染章节页并缓存渲染后的 DOM。
+  Future<PublicChapterPage?> openRendered(Uri url) async {
+    final target = checked(url);
+    if (_renderedUrls.contains(target)) {
+      final cached = pageCache?[target];
+      if (cached != null) return cached;
+    }
+    final html = await web.render(target);
+    if (html == null || html.isEmpty) return null;
+    final doc = PublicChapterPage(target, html);
+    pageCache?[target] = doc;
+    _renderedUrls.add(target);
+    return doc;
+  }
+
+  static bool _inChrome(Element el) {
+    for (var p = el.parent; p != null; p = p.parent) {
+      if (p.localName == 'header' || p.localName == 'nav') return true;
+    }
+    return false;
+  }
+
+  /// 判断详情页标题是否与目标书名匹配（支持精确匹配，或正文主标题带括号/副标题后缀）。
+  static bool headingMatches(String heading, String expected) {
+    final h = publicKey(heading);
+    final e = publicKey(expected);
+    if (h.isEmpty || e.isEmpty) return false;
+    if (h == e) return true;
+    return h.length >= 2 &&
+        e.length >= 2 &&
+        (h.startsWith(e) || e.startsWith(h));
+  }
+
+  /// 提取详情页作品标题。许多现代站点会把顶部导航栏 Logo 放在第一个 `<h1>` 中，
+  /// 真正的作品标题在后面的 `<h1>` 里，因此这里会遍历所有 `<h1>` 进行匹配。
+  static String? extractHeading(
+    PublicChapterPage page,
+    String? rule, {
+    String? expected,
+  }) {
+    if (rule == 'h1') {
+      final h1s = page.doc.querySelectorAll('h1');
+      if (expected != null && expected.isNotEmpty) {
+        final target = publicKey(expected);
+        for (final el in h1s) {
+          final text = el.text.trim();
+          if (text.isNotEmpty && publicKey(text) == target) return text;
+        }
+        // 次选：正文区域内以前缀包含书名的主标题（例如带括号副标题或「漫画」后缀）
+        for (final el in h1s) {
+          final text = el.text.trim();
+          if (text.isNotEmpty &&
+              !_inChrome(el) &&
+              headingMatches(text, expected)) {
+            return text;
+          }
+        }
+      }
+      String? fallback;
+      for (final el in h1s) {
+        final text = el.text.trim();
+        if (text.isEmpty) continue;
+        fallback ??= text;
+        if (!_inChrome(el)) return text;
+      }
+      return fallback;
+    }
+    if (rule == 'meta') {
+      return page.doc
+          .querySelector('meta[property="og:novel:book_name"]')
+          ?.attributes['content']
+          ?.trim();
+    }
+    return null;
+  }
 
   static String label(Element a) {
     // 卡片式链接（如 <a class="comic-card"><img><strong>书名</strong><span>连载</span><small>...</small></a>）
@@ -89,14 +173,61 @@ class StaticSource {
     return (a.querySelector('img')?.attributes['alt'] ?? '').trim();
   }
 
-  static String? _cardCover(PublicChapterPage page, Element a) {
-    final img = a.querySelector('img');
-    if (img == null) return null;
-    for (final attr in const ['data-src', 'data-original', 'src']) {
+  static const _imgAttrs = [
+    'data-original',
+    'data-src',
+    'data-lazy-src',
+    'data-echo',
+    'data-url',
+    'data-cover',
+    'data-img',
+    'src',
+  ];
+
+  static String? _imgUrl(PublicChapterPage page, Element img) {
+    for (final attr in _imgAttrs) {
       final raw = img.attributes[attr]?.trim();
       if (raw == null || raw.isEmpty || raw.startsWith('data:')) continue;
-      final resolved = page.uri.resolve(raw);
-      if (PublicPages.valid(resolved)) return '$resolved';
+      try {
+        final resolved = page.uri.resolve(raw).removeFragment();
+        if (PublicPages.valid(resolved)) return '$resolved';
+      } on FormatException {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  static String? _cardCover(
+    PublicChapterPage page,
+    Element a, {
+    required Set<Uri> resultUrls,
+  }) {
+    // 1. 链接自身内部直接包含 <img>（整卡式 <a>）
+    for (final img in a.querySelectorAll('img')) {
+      final url = _imgUrl(page, img);
+      if (url != null) return url;
+    }
+    // 2. 向上查找仅包含当前这一本书的卡片容器，提取同卡内的封面 <img>
+    final selfUrl = link(page, a);
+    Element? parent = a.parent;
+    for (var depth = 0;
+        depth < 4 && parent != null && parent != page.doc.body;
+        depth++, parent = parent.parent) {
+      final cardUrls = <Uri>{};
+      for (final other in parent.querySelectorAll('a[href]')) {
+        final u = link(page, other);
+        if (u != null && resultUrls.contains(u)) {
+          cardUrls.add(u);
+          if (cardUrls.length > 1) break;
+        }
+      }
+      if (cardUrls.length > 1) break;
+      if (selfUrl != null && !cardUrls.contains(selfUrl)) continue;
+      for (final img in parent.querySelectorAll('img')) {
+        final url = _imgUrl(page, img);
+        if (url != null) return url;
+      }
     }
     return null;
   }
@@ -144,11 +275,32 @@ class StaticSource {
     if (selector == null || !allowedSelector(selector)) {
       throw const FormatException('書源規則無效');
     }
+    final matchedAnchors = page.doc.querySelectorAll(selector);
+    final resultUrls = <Uri>{
+      for (final a in matchedAnchors) ?link(page, a),
+    };
     final coverByUrl = <Uri, String>{};
-    for (final a in page.doc.querySelectorAll(selector)) {
+    // 优先检查搜索页中指向同一作品链接的任意 <a><img>（如封面图链接与标题链接分离）
+    for (final a in page.doc.querySelectorAll('a[href]')) {
+      final url = link(page, a);
+      if (url == null ||
+          !resultUrls.contains(url) ||
+          coverByUrl.containsKey(url)) {
+        continue;
+      }
+      for (final img in a.querySelectorAll('img')) {
+        final cover = _imgUrl(page, img);
+        if (cover != null) {
+          coverByUrl[url] = cover;
+          break;
+        }
+      }
+    }
+    // 再从标题链接自身或其所属单书卡片容器提取封面
+    for (final a in matchedAnchors) {
       final url = link(page, a);
       if (url == null || coverByUrl.containsKey(url)) continue;
-      final cover = _cardCover(page, a);
+      final cover = _cardCover(page, a, resultUrls: resultUrls);
       if (cover != null) coverByUrl[url] = cover;
     }
     for (final item in links(page, selector).take(100)) {
@@ -163,12 +315,22 @@ class StaticSource {
         originOrder: source.customOrder,
         type: source.sourceKind.bookType,
       );
-      if (publicKey(key) == publicKey(item.name)) {
+      if (headingMatches(item.name, key)) {
         expectSample = false;
         final book = hit.toBook();
         await detail(book);
         hit.author = book.author;
         hit.tocUrl = book.tocUrl;
+        if ((hit.coverUrl == null || hit.coverUrl!.isEmpty) &&
+            book.coverUrl != null &&
+            book.coverUrl!.isNotEmpty) {
+          hit.coverUrl = book.coverUrl;
+        }
+        if ((hit.intro == null || hit.intro!.isEmpty) &&
+            book.intro != null &&
+            book.intro!.isNotEmpty) {
+          hit.intro = book.intro;
+        }
       }
       if (filter?.call(item.name, hit.author ?? '') == false) continue;
       results.add(hit);
@@ -184,14 +346,11 @@ class StaticSource {
       throw const FormatException();
     }
     final page = await open(Uri.parse(book.bookUrl));
-    final name = switch (source.ruleBookInfo?.name) {
-      'h1' => page.doc.querySelector('h1')?.text.trim(),
-      'meta' =>
-        page.doc
-            .querySelector('meta[property="og:novel:book_name"]')
-            ?.attributes['content'],
-      _ => null,
-    };
+    final name = extractHeading(
+      page,
+      source.ruleBookInfo?.name,
+      expected: book.name,
+    );
     if (name == null ||
         name.isEmpty ||
         publicKey(name) != publicKey(book.name) ||
@@ -412,15 +571,32 @@ class StaticSource {
     checked(Uri.parse(book.bookUrl));
     final url = checked(Uri.parse(row.url));
     final comic = source.sourceKind == BookSourceKind.comic;
-    final rule = RegExp(r'^(text|images):([0-5]):(document|captions)$')
-        .firstMatch(source.ruleContent?.content ?? '');
+    final rule = RegExp(
+      r'^(text|images):([0-5]):(document|captions)(:webview)?$',
+    ).firstMatch(source.ruleContent?.content ?? '');
     if (rule == null || comic != (rule[1] == 'images')) {
       throw const FormatException();
     }
     if (comic && !force && PublicBook.images(row).isNotEmpty) {
       return PublicBook.images(row).join('\n');
     }
-    final page = await open(url);
+    final useWebView = rule[4] == ':webview';
+    var page = useWebView
+        ? (await openRendered(url) ?? await open(url))
+        : await open(url);
+    if (!useWebView &&
+        (comic
+            ? (page.imageGroups.isEmpty ||
+                  page.imageGroups.every((g) => g.length < 2))
+            : page.textBlocks.isEmpty)) {
+      final rendered = await openRendered(url);
+      if (rendered != null &&
+          (comic
+              ? rendered.imageGroups.any((g) => g.length >= 2)
+              : rendered.textBlocks.isNotEmpty)) {
+        page = rendered;
+      }
+    }
     PublicBook.bindPage(page, row);
     final count = RegExp(
       r'\s*[(（](\d{1,4})\s*(?:p|頁|页)[)）]$',

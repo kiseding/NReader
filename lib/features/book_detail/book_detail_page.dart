@@ -197,7 +197,7 @@ class _BookDetailPageState extends State<BookDetailPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _entrance ??= TransitionSettled.entered(context);
+    _entrance ??= Future<void>.value();
   }
 
   @override

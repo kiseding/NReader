@@ -26,6 +26,7 @@ import 'package:night_reader/shared/navigation/book_open_route.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/widgets/book/book_cover_widget.dart';
+import 'package:night_reader/shared/widgets/cards/app_badge.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
 import 'package:night_reader/shared/widgets/loading_spinner.dart';
@@ -694,6 +695,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   sample,
                   endpoint: _endpoint,
                   cancelToken: request,
+                  preloadedPages: catalog?.inspectedPages,
                   onActivity: (a) {
                     if (ownsRequest(key)) {
                       _recordSourceGenActivity(key, a);
@@ -1004,6 +1006,136 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     );
   }
 
+  /// 当会话上下文接近或超出预算上限时，将早期溢出轮次自动压缩为精炼的滚动摘要。
+  /// 优先调用当前配置的模型做语义浓缩；若处于离线/测试环境或模型调用失败，自动降级为本地关键信息摘要。
+  Future<String> _compressContextTurns({
+    required String existingSummary,
+    required List<AiChatTurn> overflow,
+    required AgentServices? services,
+    required CancelToken token,
+  }) async {
+    _recordActivity(
+      AgentActivity(
+        kind: AgentActivityKind.arranging,
+        title: '上下文接近上限，正在自动压缩早期对话…',
+        detail: '压缩 ${overflow.length} 轮历史',
+      ),
+    );
+    final localFallback = _localCompactSummary(existingSummary, overflow);
+    if (services == null || token.isCancelled) {
+      _recordActivity(
+        AgentActivity(
+          kind: AgentActivityKind.arranging,
+          title: '已自动压缩 ${overflow.length} 轮早期对话',
+          done: true,
+        ),
+      );
+      return localFallback;
+    }
+
+    final transcript = StringBuffer();
+    if (existingSummary.isNotEmpty) {
+      transcript.writeln('【已有摘要】\n$existingSummary\n');
+    }
+    transcript.writeln('【新增待压缩对话】');
+    for (final turn in overflow) {
+      final q = discoveryText(turn.question).trim();
+      final books = turn.reply.books
+          .map((b) => '《${b.title}》(${b.kind})')
+          .join('、');
+      final ans = turn.reply.text.trim();
+      final briefAns = ans.length > 160 ? '${ans.substring(0, 160)}…' : ans;
+      transcript.writeln('用户：$q');
+      transcript.writeln(
+        '助手：${books.isNotEmpty ? '涉及作品：$books；' : ''}$briefAns',
+      );
+    }
+
+    try {
+      final response = await services.complete(
+        [
+          {
+            'role': 'system',
+            'content':
+                '你是对话上下文压缩助手。请将已有摘要和新增对话合并浓缩为一段简洁的简体中文备忘（不超过 350 字），务必保留：讨论过的书名/作者/作品类型（小说/漫画/有声书）、用户的阅读偏好与筛选条件、已找到或已排除的来源与章节进度。只输出摘要正文，不要额外寒暄。',
+          },
+          {'role': 'user', 'content': transcript.toString()},
+        ],
+        const [],
+        token,
+      );
+      final summary = (response['content'] ?? '').toString().trim();
+      final result = summary.isNotEmpty ? summary : localFallback;
+      _recordActivity(
+        AgentActivity(
+          kind: AgentActivityKind.arranging,
+          title: '已自动压缩 ${overflow.length} 轮早期对话',
+          detail: '摘要 ${result.length} 字',
+          done: true,
+        ),
+      );
+      return result;
+    } catch (_) {
+      _recordActivity(
+        AgentActivity(
+          kind: AgentActivityKind.arranging,
+          title: '已本地自动压缩 ${overflow.length} 轮早期对话',
+          done: true,
+        ),
+      );
+      return localFallback;
+    }
+  }
+
+  static String _localCompactSummary(
+    String existingSummary,
+    List<AiChatTurn> overflow,
+  ) {
+    final lines = <String>[
+      if (existingSummary.isNotEmpty) existingSummary.trim(),
+    ];
+    for (final turn in overflow) {
+      final q = discoveryText(turn.question).trim().replaceAll(RegExp(r'\s+'), ' ');
+      final shortQ = q.length > 48 ? '${q.substring(0, 48)}…' : q;
+      final books = turn.reply.books.map((b) => '《${b.title}》').join('、');
+      lines.add(books.isNotEmpty ? '- 问：$shortQ → $books' : '- 问：$shortQ');
+    }
+    final joined = lines.join('\n');
+    return joined.length > 900
+        ? joined.substring(joined.length - 900)
+        : joined;
+  }
+
+  /// 仅当用户输入纯粹书名（无推荐/提问/章号/对话词）时，直接跳过首轮模型意图识别，
+  /// 结合左侧已选类型（小说/漫画/有声书）直接进入找书核对，省去 1~2 轮大模型往返。
+  static ChatReply? _directTitleReply(
+    String rawText,
+    _ChatWorkKind preferredKind,
+  ) {
+    final trimmed = rawText.trim();
+    if (trimmed.isEmpty || trimmed.contains('\n')) return null;
+    if (trimmed.contains('http://') ||
+        trimmed.contains('https://') ||
+        trimmed.contains('://')) {
+      return null;
+    }
+    final stripped = trimmed
+        .replaceFirst(RegExp(r'^[《「『“"]'), '')
+        .replaceFirst(RegExp(r'[》」』”"]$'), '')
+        .trim();
+    if (stripped.isEmpty || stripped.length > 24) return null;
+    if (RegExp(
+      r'[？?！!，,。；;：:]|推荐|推薦|类似|類似|好看|什么|什麼|怎么|怎麼|帮我|幫我|换一|換一|哪本|求推|找几|找幾|有哪些|有没有|有沒有|最新|更新|更到|第\s*\d|作者|简介|簡介|评价|評價|聊聊|介绍|介紹|为什么|為什麼|谁|誰|吗$|嗎$|呢$|吧$',
+    ).hasMatch(stripped)) {
+      return null;
+    }
+    return ChatReply(
+      '',
+      [(title: stripped, author: '', kind: preferredKind.name)],
+      catalog: true,
+    );
+  }
+
   Future<void> _send([String? choice, ChatReply? explicit]) async {
     final text = choice ?? _draft.text.trim();
     if (text.isEmpty || _token != null) return;
@@ -1061,18 +1193,91 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           '''你是小说、漫画与有声书阅读助手。$preferredKindHint沿用最近对话的作品和类型，用读者的语言（默认简体中文）回答。只给书名也表示想读，直接呼叫 find_chapters，每次一部。辨识分册、副标题、别名与系列归属，book.title 保留指定书名，知道作者就填 author。分册或别名务必把最常见的系列名或正式书名另填在 searchTitle，供搜索合集使用。没有指定章号时从第一章或第一话开始，chapter=1，count=1。明确要求最新章或最近几话才省略 chapter，使用 count。选择来源和整理直连在下一阶段完成。推荐作品呼叫 recommend_books。一般聊天或需要澄清时直接用文字。禁止自行提供网址、报更新数字、保证免费或宣称已入架。书架与进度留在手机，不要求密码或密钥。''';
       final userText = discoveryText(text);
 
-      // 按用户配置的上下文 Token 上限（K）从最近对话倒序截取（0 表示携带全部历史）。
+      // 提前加载 AI 配置，便于在上下文超限时调用模型自动压缩早期对话。
+      if (widget.ask == null && !(explicit != null && widget.lookup != null)) {
+        final config = await AgentConfig.load();
+        if (!mounted || token.isCancelled) return;
+        setState(() => _config = config);
+        if (!config.configured) {
+          _error = '请先配置 AI 服务，再发送消息。';
+          await _page(const AgentSettingsPage());
+          return;
+        }
+        _endpoint = config.identity;
+        services = AgentServices(config);
+        agent = ReaderAgent(services);
+      }
+
+      // 按用户配置的上下文 Token 上限（K）自动压缩超限的早期对话（0 表示不限，携带全部历史）。
       final budgetTokens = _config.contextTokenBudget;
       final List<AiChatTurn> contextTurns;
+      var activeSummary = _activeSession.contextSummary;
       if (budgetTokens <= 0) {
         contextTurns = _turns;
       } else {
+        final startIdx = _activeSession.summarizedTurnCount.clamp(
+          0,
+          _turns.length,
+        );
+        final unsummarized = _turns.sublist(startIdx);
+        final baseTokens =
+            AgentConfig.estimateTokens(systemPrompt) +
+            AgentConfig.estimateTokens(userText) +
+            (activeSummary.isEmpty
+                ? 0
+                : AgentConfig.estimateTokens(activeSummary) + 16);
+        final unsummarizedTokens = [
+          for (final t in unsummarized)
+            AgentConfig.estimateTokens(discoveryText(t.question)) +
+                AgentConfig.estimateTokens(discoveryText(t.raw)),
+        ];
+        final totalUnsummarized = unsummarizedTokens.fold<int>(
+          0,
+          (a, b) => a + b,
+        );
+        final compressThreshold = (budgetTokens * 0.85).floor();
+
+        var remaining = unsummarized;
+        if (unsummarized.length >= 2 &&
+            baseTokens + totalUnsummarized > compressThreshold) {
+          // 保留近期约占 50% 预算的对话，将更早的溢出轮次自动浓缩进滚动摘要。
+          final keepBudget = (budgetTokens * 0.5).floor();
+          var keptTokens = 0;
+          var keepCount = 0;
+          for (var i = unsummarized.length - 1; i >= 1; i--) {
+            final tTokens = unsummarizedTokens[i];
+            if (keepCount > 0 && keptTokens + tTokens > keepBudget) break;
+            keptTokens += tTokens;
+            keepCount++;
+          }
+          final overflowCount = unsummarized.length - keepCount;
+          if (overflowCount > 0) {
+            final overflow = unsummarized.sublist(0, overflowCount);
+            activeSummary = await _compressContextTurns(
+              existingSummary: activeSummary,
+              overflow: overflow,
+              services: services,
+              token: token,
+            );
+            if (!mounted || token.isCancelled) return;
+            _activeSession = _activeSession.copyWith(
+              contextSummary: activeSummary,
+              summarizedTurnCount: startIdx + overflowCount,
+            );
+            remaining = unsummarized.sublist(overflowCount);
+          }
+        }
+
+        // 最终兜底：确保剩余未压缩轮次仍严格控制在预算以内。
         var usedTokens =
             AgentConfig.estimateTokens(systemPrompt) +
-            AgentConfig.estimateTokens(userText);
+            AgentConfig.estimateTokens(userText) +
+            (activeSummary.isEmpty
+                ? 0
+                : AgentConfig.estimateTokens(activeSummary) + 16);
         final selected = <AiChatTurn>[];
-        for (var i = _turns.length - 1; i >= 0; i--) {
-          final turn = _turns[i];
+        for (var i = remaining.length - 1; i >= 0; i--) {
+          final turn = remaining[i];
           final turnTokens =
               AgentConfig.estimateTokens(discoveryText(turn.question)) +
               AgentConfig.estimateTokens(discoveryText(turn.raw));
@@ -1083,8 +1288,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         contextTurns = selected.reversed.toList(growable: false);
       }
 
+      final effectiveSystemPrompt = activeSummary.isEmpty
+          ? systemPrompt
+          : '$systemPrompt\n\n【早期对话自动压缩摘要】\n$activeSummary';
+
       final messages = <AgentMessage>[
-        (role: 'system', content: systemPrompt),
+        (role: 'system', content: effectiveSystemPrompt),
         for (final turn in contextTurns) ...[
           (role: 'user', content: discoveryText(turn.question)),
           (role: 'assistant', content: discoveryText(turn.raw)),
@@ -1092,6 +1301,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         (role: 'user', content: userText),
       ];
       final String raw;
+      ChatReply? directReply;
       if (explicit != null && widget.lookup != null) {
         raw = explicit.catalogHistory();
       } else if (widget.ask case final ask?) {
@@ -1100,25 +1310,25 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         );
         raw = await ask(messages, token);
       } else {
-        final config = await AgentConfig.load();
-        if (!mounted || token.isCancelled) return;
-        setState(() => _config = config);
-        if (!config.configured) {
-          _error = '请先配置 AI 服务，再发送消息。';
-          await _page(const AgentSettingsPage());
-          return;
-        }
-        if (_endpoint != null && _endpoint != config.identity) {
-          // 配置变更时自动平滑更新当前会话 endpoint，不强行中断用户。
-          _endpoint = config.identity;
+        directReply = explicit == null &&
+                _config.engine != SearchEngine.disabled &&
+                _preferredKind != _ChatWorkKind.audio
+            ? _directTitleReply(text, _preferredKind)
+            : null;
+        if (directReply != null) {
+          _recordActivity(
+            AgentActivity(
+              kind: AgentActivityKind.thinking,
+              title: '已识别直接找书：${directReply.books.single.title}（${_preferredKind.label}）',
+              done: true,
+            ),
+          );
+          raw = directReply.catalogHistory();
         } else {
-          _endpoint = config.identity;
+          raw =
+              explicit?.catalogHistory() ??
+              await agent!.ask(messages, token, onActivity: _recordActivity);
         }
-        services = AgentServices(config);
-        agent = ReaderAgent(services);
-        raw =
-            explicit?.catalogHistory() ??
-            await agent.ask(messages, token, onActivity: _recordActivity);
       }
       if (!mounted || token.isCancelled) return;
       final previous = _turns.reversed
@@ -1129,6 +1339,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       final parsed = ChatReply.parse(raw);
       var reply =
           explicit ??
+          directReply ??
           parsed.resolve(
             text,
             previous?.books ?? const [],
@@ -1178,6 +1389,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         candidates: agent.candidates.toList(),
                         services: agent.services,
                         onActivity: _recordActivity,
+                        fastPath: true,
                       ).lookup,
                     if (!widget.shelfMode && _library.connected)
                       _library.catalog,
@@ -1360,6 +1572,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         : 'AI 找书';
 
     return Scaffold(
+      extendBodyBehindAppBar: true,
+      extendBody: true,
       backgroundColor: bg,
       appBar: GlassNavHeader(
         title: headerTitle,
@@ -1412,103 +1626,137 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: Padding(
-          padding: ReadableWidth.cardInsetOf(context),
-          child: Column(
+      body: Builder(
+        builder: (bodyContext) {
+          final safePadding = MediaQuery.paddingOf(bodyContext);
+          final cardInset = ReadableWidth.cardInsetOf(bodyContext);
+          final listBottomInset = safePadding.bottom + 124;
+          return Stack(
             children: [
-              if (widget.shelfMode &&
-                  _books.isNotEmpty &&
-                  MediaQuery.viewInsetsOf(context).bottom == 0)
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _books.length,
-                    itemBuilder: (context, i) {
-                      final book = _books[i];
-                      return Card(
-                        elevation: 0,
-                        color: scheme.surface,
-                        child: ListTile(
-                          leading: BookCoverWidget(
-                            coverUrl: book.getDisplayCover(),
-                            bookName: book.name,
-                            bookUrl: book.bookUrl,
-                            origin: book.origin,
-                            kind: book.bookKind,
-                            width: 40,
-                            height: 56,
-                          ),
-                          title: Text(
-                            book.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          isThreeLine: true,
-                          subtitle: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (final line in [
-                                _metadata(book),
-                                _progress(book),
-                              ])
-                                Text(
-                                  line,
+              Positioned.fill(
+                child: Column(
+                  children: [
+                    if (widget.shelfMode &&
+                        _books.isNotEmpty &&
+                        MediaQuery.viewInsetsOf(bodyContext).bottom == 0)
+                      Flexible(
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          padding:
+                              EdgeInsets.only(top: safePadding.top) + cardInset,
+                          itemCount: _books.length,
+                          itemBuilder: (context, i) {
+                            final book = _books[i];
+                            return Card(
+                              elevation: 0,
+                              color: scheme.surface,
+                              child: ListTile(
+                                leading: BookCoverWidget(
+                                  coverUrl: book.getDisplayCover(),
+                                  bookName: book.name,
+                                  bookUrl: book.bookUrl,
+                                  origin: book.origin,
+                                  kind: book.bookKind,
+                                  width: 40,
+                                  height: 56,
+                                ),
+                                title: Text(
+                                  book.name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                            ],
-                          ),
-                          trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: busy
-                              ? null
-                              : () => _resume('', url: book.bookUrl),
+                                isThreeLine: true,
+                                subtitle: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    for (final line in [
+                                      _metadata(book),
+                                      _progress(book),
+                                    ])
+                                      Text(
+                                        line,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                  ],
+                                ),
+                                trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                ),
+                                onTap: busy
+                                    ? null
+                                    : () => _resume('', url: book.bookUrl),
+                              ),
+                            );
+                          },
                         ),
-                      );
-                    },
-                  ),
-                ),
-              Expanded(
-                child: ListView.builder(
-                  controller: _scroll,
-                  reverse: true,
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  itemCount: _turns.length + 1,
-                  itemBuilder: (context, index) {
-                    if (index == 0) {
-                      if (_reading case final status?) {
-                        return _buildLiveStatusCard(status);
-                      }
-                      if (_pending case final question?) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _line(question, true),
-                            _buildLiveActivityPanel(),
-                          ],
-                        );
-                      }
-                      if (_error case final error?) {
-                        return _buildErrorBanner(context.ui(error));
-                      }
-                      if (empty) {
-                        return _buildEmptyHero(context);
-                      }
-                      return const SizedBox.shrink();
-                    }
-                    final turn = _turns[_turns.length - index];
-                    return _buildTurn(turn, busy);
-                  },
+                      ),
+                    Expanded(
+                      child: ListView.builder(
+                        controller: _scroll,
+                        reverse: true,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding:
+                            EdgeInsets.only(
+                              top:
+                                  (widget.shelfMode && _books.isNotEmpty
+                                      ? 0.0
+                                      : safePadding.top) +
+                                  14,
+                              bottom: listBottomInset,
+                            ) +
+                            cardInset,
+                        itemCount: _turns.length + 1,
+                        itemBuilder: (context, index) {
+                          if (index == 0) {
+                            if (_reading case final status?) {
+                              return _buildLiveStatusCard(status);
+                            }
+                            if (_pending case final question?) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _line(question, true),
+                                  _buildLiveActivityPanel(),
+                                ],
+                              );
+                            }
+                            if (_error case final error?) {
+                              return _buildErrorBanner(context.ui(error));
+                            }
+                            if (empty) {
+                              return _buildEmptyHero(context);
+                            }
+                            return const SizedBox.shrink();
+                          }
+                          final turn = _turns[_turns.length - index];
+                          return _buildTurn(turn, busy);
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              _buildQuickControlBar(busy),
-              _buildComposerBar(busy),
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding:
+                      EdgeInsets.only(bottom: safePadding.bottom) + cardInset,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildQuickControlBar(busy),
+                      _buildComposerBar(busy),
+                    ],
+                  ),
+                ),
+              ),
             ],
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -1951,8 +2199,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       elevation: 0,
       color: scheme.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: AppRadius.cardLg,
-        side: BorderSide(color: AppChrome.of(context).separator),
+        borderRadius: AppGrouped.cardRadius,
+        side: BorderSide(
+          color: AppChrome.of(context).separator.withValues(alpha: 0.75),
+          width: 0.8,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -2005,23 +2256,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                                 ),
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: scheme.primary.withValues(alpha: 0.12),
-                                borderRadius: AppRadius.pillShape,
-                              ),
-                              child: Text(
-                                context.ui(kindLabel),
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.primary,
-                                ),
-                              ),
+                            AppBadge(
+                              label: context.ui(kindLabel),
+                              compact: true,
+                              tint: switch (book.kind) {
+                                'comic' => AppTint.azurite,
+                                'audio' => AppTint.moss,
+                                _ => AppTint.gold,
+                              },
                             ),
                           ],
                         ),
@@ -2350,6 +2592,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// Kelivo 风格输入框上方快捷控制条：思考等级 / 上下文长度 / 模型状态。
   Widget _buildQuickControlBar(bool busy) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     Widget pill({
       required IconData icon,
       required String label,
@@ -2361,44 +2604,61 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         padding: const EdgeInsets.only(right: 6),
         child: Tooltip(
           message: context.ui(tooltip),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: AppRadius.pillShape,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: highlighted
-                    ? scheme.primary.withValues(alpha: 0.14)
-                    : scheme.surface,
-                borderRadius: AppRadius.pillShape,
-                border: Border.all(
-                  color: highlighted
-                      ? scheme.primary.withValues(alpha: 0.35)
-                      : AppChrome.of(context).separator,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: AppRadius.pillShape,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.08),
+                  blurRadius: 12,
+                  offset: const Offset(0, 3),
                 ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 14,
-                    color: highlighted
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    context.ui(label),
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: highlighted
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant,
+              ],
+            ),
+            child: GlassSurface(
+              borderRadius: AppRadius.pillShape,
+              grouped: false,
+              tint: highlighted
+                  ? Color.alphaBlend(
+                      scheme.primary.withValues(alpha: 0.16),
+                      AppChrome.of(context).glassTint,
+                    )
+                  : null,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: AppRadius.pillShape,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          icon,
+                          size: 14,
+                          color: highlighted
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          context.ui(label),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: highlighted
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -2443,7 +2703,14 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   Widget _buildComposerBar(bool busy) {
     final scheme = Theme.of(context).colorScheme;
-    final separator = AppChrome.of(context).separator;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final floatingShadow = [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.10),
+        blurRadius: 16,
+        offset: const Offset(0, 4),
+      ),
+    ];
     return Padding(
       padding: const EdgeInsets.only(top: 8, bottom: 12),
       child: Row(
@@ -2463,76 +2730,96 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 ),
             ],
             onSelected: (picked) => unawaited(_selectPreferredKind(picked)),
-            child: Container(
-              height: 50,
-              padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+            child: DecoratedBox(
               decoration: BoxDecoration(
-                color: scheme.surface,
                 borderRadius: BorderRadius.circular(25),
-                border: Border.all(color: separator),
+                boxShadow: floatingShadow,
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_preferredKind.icon, size: 17, color: scheme.primary),
-                  const SizedBox(width: 5),
-                  Text(
-                    context.ui(_preferredKind.label),
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurface,
+              child: GlassSurface(
+                borderRadius: BorderRadius.circular(25),
+                grouped: false,
+                child: SizedBox(
+                  height: 50,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _preferredKind.icon,
+                          size: 17,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          context.ui(_preferredKind.label),
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                        Icon(
+                          Icons.arrow_drop_down_rounded,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
                   ),
-                  Icon(
-                    Icons.arrow_drop_down_rounded,
-                    size: 18,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
+                ),
               ),
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 50),
-              padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+            child: DecoratedBox(
               decoration: BoxDecoration(
-                color: scheme.surface,
                 borderRadius: BorderRadius.circular(25),
-                border: Border.all(color: separator),
+                boxShadow: floatingShadow,
               ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _draft,
-                      minLines: 1,
-                      maxLines: 4,
-                      maxLength: 1200,
-                      readOnly: busy,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      decoration: InputDecoration.collapsed(
-                        hintText: context.ui(_preferredKind.hint),
-                        hintMaxLines: 1,
-                      ).copyWith(counterText: ''),
-                    ),
-                  ),
-                  SizedBox.square(
-                    dimension: 40,
-                    child: IconButton.filled(
-                      padding: EdgeInsets.zero,
-                      iconSize: 20,
-                      tooltip: context.ui(busy ? '停止' : '发送'),
-                      onPressed: busy ? () => _token?.cancel() : () => _send(),
-                      icon: Icon(
-                        busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+              child: GlassSurface(
+                borderRadius: BorderRadius.circular(25),
+                grouped: false,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 50),
+                  padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _draft,
+                          minLines: 1,
+                          maxLines: 4,
+                          maxLength: 1200,
+                          readOnly: busy,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _send(),
+                          decoration: InputDecoration.collapsed(
+                            hintText: context.ui(_preferredKind.hint),
+                            hintMaxLines: 1,
+                          ).copyWith(counterText: ''),
+                        ),
                       ),
-                    ),
+                      SizedBox.square(
+                        dimension: 40,
+                        child: IconButton.filled(
+                          padding: EdgeInsets.zero,
+                          iconSize: 20,
+                          tooltip: context.ui(busy ? '停止' : '发送'),
+                          onPressed: busy
+                              ? () => _token?.cancel()
+                              : () => _send(),
+                          icon: Icon(
+                            busy
+                                ? Icons.stop_rounded
+                                : Icons.arrow_upward_rounded,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

@@ -589,19 +589,14 @@ class _MainPageState extends State<MainPage>
     _scene.hold(true);
     final trip = _scene.trip;
     final index = _currentIndex;
-    final firstVisit = !_visited.contains(index);
     _switch
       ..duration = AppPageTransition.of(context).duration
       ..value = 0;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _scene.trip != trip || _scene.outgoing == null) return;
       _visited.add(index);
-      _holdTimer = Timer(firstVisit ? AppMotion.stillGap : Duration.zero, () {
-        _holdTimer = null;
-        if (!mounted || _scene.trip != trip || _scene.outgoing == null) return;
-        _scene.hold(false);
-        _switch.forward(from: 0);
-      });
+      _scene.hold(false);
+      _switch.forward(from: 0);
     });
   }
 

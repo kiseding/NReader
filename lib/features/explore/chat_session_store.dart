@@ -155,6 +155,8 @@ class AiChatSession {
     required this.title,
     this.isPinned = false,
     this.turns = const [],
+    this.contextSummary = '',
+    this.summarizedTurnCount = 0,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) : createdAt = createdAt ?? DateTime.now(),
@@ -164,6 +166,12 @@ class AiChatSession {
   final String title;
   final bool isPinned;
   final List<AiChatTurn> turns;
+
+  /// 超出上下文上限时自动压缩生成的早期对话滚动摘要（仅发给模型，不删除界面展示的历史轮次）。
+  final String contextSummary;
+
+  /// 已被压缩进 [contextSummary] 的前序轮次数量。
+  final int summarizedTurnCount;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -171,12 +179,16 @@ class AiChatSession {
     String? title,
     bool? isPinned,
     List<AiChatTurn>? turns,
+    String? contextSummary,
+    int? summarizedTurnCount,
     DateTime? updatedAt,
   }) => AiChatSession(
     id: id,
     title: title ?? this.title,
     isPinned: isPinned ?? this.isPinned,
     turns: turns ?? this.turns,
+    contextSummary: contextSummary ?? this.contextSummary,
+    summarizedTurnCount: summarizedTurnCount ?? this.summarizedTurnCount,
     createdAt: createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
@@ -186,6 +198,8 @@ class AiChatSession {
     'title': title,
     'isPinned': isPinned,
     'turns': [for (final t in turns) t.toJson()],
+    if (contextSummary.isNotEmpty) 'contextSummary': contextSummary,
+    if (summarizedTurnCount > 0) 'summarizedTurnCount': summarizedTurnCount,
     'createdAt': createdAt.millisecondsSinceEpoch,
     'updatedAt': updatedAt.millisecondsSinceEpoch,
   };
@@ -202,6 +216,8 @@ class AiChatSession {
                 if (item is Map) AiChatTurn.fromJson(item),
             ]
           : const [],
+      contextSummary: json['contextSummary']?.toString() ?? '',
+      summarizedTurnCount: (json['summarizedTurnCount'] as num?)?.toInt() ?? 0,
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (json['createdAt'] as num?)?.toInt() ?? 0,
       ),

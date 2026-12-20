@@ -66,7 +66,8 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _entrance ??= TransitionSettled.entered(context);
+    // 进页立即读取本地书源，避免等待整段转场播完才替换灰色骨架屏。
+    _entrance ??= Future<void>.value();
     if (_route == null) {
       _route = ModalRoute.of(context);
       if (_route case final route?) SourceManagerPage._routes.add(route);
@@ -600,26 +601,12 @@ class _SourceManagerPageContentState extends State<_SourceManagerPageContent> {
     SourceManagerProvider p,
     _ListShape shape,
   ) {
-    final padding = MediaQuery.paddingOf(context);
     // 只有還沒有任何資料時才畫骨架；之後的重新載入保留清單與捲動位置。
     // 只畫上次記下的那幾列；沒有紀錄、上次沒有書源時不畫列，空著等內容。
     return SkeletonSwitcher(
       loading: shape.loading && shape.totalCount == 0,
-      waitForCovers: CoverWait.brief,
       backdrop: AppChrome.of(context).groupedBackground,
-      skeleton: shape.expectsSources
-          ? SourceListSkeleton(
-              padding:
-                  EdgeInsets.only(
-                    top: padding.top,
-                    bottom: padding.bottom + AppGrouped.sectionGap,
-                  ) +
-                  ReadableWidth.insetOf(context),
-              count: shape.lastSourceCount,
-              rows: shape.lastRows,
-              progressOf: p.checkService.progressOf,
-            )
-          : const SizedBox.shrink(),
+      skeleton: const SizedBox.shrink(),
       builder: (context) => _buildLoadedContent(context, p, shape),
     );
   }

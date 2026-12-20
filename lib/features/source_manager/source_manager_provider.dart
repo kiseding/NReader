@@ -11,7 +11,9 @@ import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/source/source_site.dart';
+import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/source_dedupe.dart';
+import 'package:night_reader/core/source/static_source.dart';
 import 'package:night_reader/core/network/local_network.dart';
 import 'package:night_reader/core/network/network_service.dart';
 import 'package:night_reader/core/network/response_limits.dart';
@@ -831,15 +833,49 @@ class SourceManagerProvider with ChangeNotifier {
     bool stale() => _disposed || generation != _loadGeneration;
     try {
       var mergesSeen = _mergesDone;
-      var loadedSources = await _dao.getAllPart();
+      var loadedSources = (await _dao.getAllPart())
+          .where((s) => !PublicBook.isPublicOrigin(s.bookSourceUrl))
+          .toList();
       if (stale()) return;
+      // 平滑迁移旧版 AI 自动生成书源的繁体命名与分组标签为简体中文。
+      final toSimplify = loadedSources
+          .where(
+            (s) =>
+                s.bookSourceGroup == 'AI 自動生成' ||
+                s.bookSourceName.endsWith('（漫畫）') ||
+                s.bookSourceName.endsWith('（小說）'),
+          )
+          .toList();
+      if (toSimplify.isNotEmpty) {
+        for (final part in toSimplify) {
+          final full = await _dao.getByUrl(part.bookSourceUrl);
+          if (full == null) continue;
+          if (full.bookSourceGroup == 'AI 自動生成') {
+            full.bookSourceGroup = StaticSource.group;
+          }
+          if (full.bookSourceName.endsWith('（漫畫）')) {
+            full.bookSourceName =
+                '${full.bookSourceName.substring(0, full.bookSourceName.length - 4)}（漫画）';
+          } else if (full.bookSourceName.endsWith('（小說）')) {
+            full.bookSourceName =
+                '${full.bookSourceName.substring(0, full.bookSourceName.length - 4)}（小说）';
+          }
+          await _dao.upsert(full);
+        }
+        loadedSources = (await _dao.getAllPart())
+            .where((s) => !PublicBook.isPublicOrigin(s.bookSourceUrl))
+            .toList();
+        if (stale()) return;
+      }
       // 讀的期間有合併在跑或跑完了：讀到的可能是併之前的清單，等它併完
       // 重讀，直到讀的期間沒有合併。合併出錯由開始併的那一次記。
       while (_merging != null || _mergesDone != mergesSeen) {
         await _merging?.then<void>((_) {}, onError: (Object _) {});
         if (stale()) return;
         mergesSeen = _mergesDone;
-        loadedSources = await _dao.getAllPart();
+        loadedSources = (await _dao.getAllPart())
+            .where((s) => !PublicBook.isPublicOrigin(s.bookSourceUrl))
+            .toList();
         if (stale()) return;
       }
       // 重複書源每次讀清單都併（ADR 0062），書源管理自己在改書源時除外

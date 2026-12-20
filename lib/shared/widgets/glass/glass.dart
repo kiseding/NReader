@@ -63,8 +63,9 @@ class GlassSurface extends StatelessWidget {
     }
     final reveal = GlassReveal._of(context);
     final chrome = AppChrome.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     // 裡面的玻璃不再跟著淡：內容已經整塊淡入，再淡一次會變成平方。
-    if (reveal == null) return _build(chrome, 1, child);
+    if (reveal == null) return _build(chrome, isDark, 1, child);
     final inner = GlassReveal._reset(child: child);
     return AnimatedBuilder(
       animation: reveal,
@@ -72,6 +73,7 @@ class GlassSurface extends StatelessWidget {
       // 圖層，平常的玻璃不必付這個成本。
       builder: (context, _) => _build(
         chrome,
+        isDark,
         reveal.value,
         Opacity(opacity: reveal.value, child: inner),
       ),
@@ -80,13 +82,17 @@ class GlassSurface extends StatelessWidget {
 
   /// [shown] 0→1：色調與模糊強度一起從無到有；每個 [shown]
   /// 建出的元件樹相同，進出場中內容的狀態不會丟。
-  Widget _build(AppChrome chrome, double shown, Widget child) {
+  Widget _build(AppChrome chrome, bool isDark, double shown, Widget child) {
     final radius = shape == BoxShape.circle ? null : borderRadius;
     final color = tint ?? chrome.glassTint;
+    final rimColor = isDark
+        ? Colors.white.withValues(alpha: 0.13 * shown)
+        : Colors.black.withValues(alpha: 0.08 * shown);
     final decoration = BoxDecoration(
       color: color.withValues(alpha: color.a * shown),
       shape: shape,
       borderRadius: radius,
+      border: Border.all(color: rimColor, width: 0.85),
     );
     Widget content = DecoratedBox(decoration: decoration, child: child);
     final sigma = chrome.glassStrength.blur * shown;
@@ -1098,10 +1104,9 @@ class GlassNavHeader extends StatelessWidget implements PreferredSizeWidget {
     final buttonInset = readable
         ? ReadableWidth.headerInsetOf(size)
         : AppGrouped.margin;
-    // 狀態列、工具列與附加列是實色；再往下 [AppGlass.headerFadeHeight] 淡出，
-    // 第一個內容接在淡出的下面。
-    final barHeight = topPadding + _toolbarHeight + _bottomExtent;
-    final totalHeight = barHeight + AppGlass.headerFadeHeight;
+    // 頁首背景照分頁列一樣用半透明漸層淡出（EdgeFade.chrome），內容捲上去時自然透出。
+    final totalHeight =
+        topPadding + _toolbarHeight + _bottomExtent + AppGlass.headerFadeHeight;
     final toolbarTop = topPadding + AppGlass.headerGap;
     // 附加列比 44 矮時，上下各補到 44 的點擊範圍；夾在圓鈕列與它之間的
     // [AppGlass.headerGap] 兩邊補的加起來不能超過這一段。
@@ -1142,6 +1147,33 @@ class GlassNavHeader extends StatelessWidget implements PreferredSizeWidget {
       );
     }
 
+    final chrome = AppChrome.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final shown = bg.a;
+    final blurSigma = chrome.glassStrength.blur * shown;
+    final glassFill = chrome.glassTint.withValues(
+      alpha: chrome.glassTint.a * shown,
+    );
+    final bottomHairline = isDark
+        ? Colors.white.withValues(alpha: 0.10 * shown)
+        : Colors.black.withValues(alpha: 0.07 * shown);
+    Widget headerBackdrop = DecoratedBox(
+      decoration: BoxDecoration(
+        color: glassFill,
+        border: Border(
+          bottom: BorderSide(color: bottomHairline, width: 0.6),
+        ),
+      ),
+    );
+    if (blurSigma > 0) {
+      headerBackdrop = ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+          child: headerBackdrop,
+        ),
+      );
+    }
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value:
           systemOverlayStyle ??
@@ -1152,14 +1184,8 @@ class GlassNavHeader extends StatelessWidget implements PreferredSizeWidget {
         height: totalHeight,
         child: Stack(
           children: [
-            Positioned.fill(
-              child: EdgeFade(
-                edge: AxisDirection.up,
-                height: totalHeight,
-                color: bg,
-                solidFraction: barHeight / totalHeight,
-              ),
-            ),
+            if (shown > 0)
+              Positioned.fill(child: IgnorePointer(child: headerBackdrop)),
             if (_hasToolbar)
               Positioned(
                 top: toolbarTop,

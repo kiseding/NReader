@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:provider/provider.dart';
 import 'package:night_reader/shared/layout/readable_width.dart';
-import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
@@ -48,7 +47,7 @@ class _ExploreShowPageState extends State<ExploreShowPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _entrance ??= TransitionSettled.entered(context);
+    _entrance ??= Future<void>.value();
   }
 
   @override
@@ -116,7 +115,6 @@ class _ExploreShowViewState extends State<ExploreShowView> {
   Widget _buildBody(BuildContext context, ExploreShowProvider provider) {
     return SkeletonSwitcher(
       loading: provider.isLoading && provider.books.isEmpty,
-      waitForCovers: CoverWait.brief,
       // 書單直接畫在頁面底色上：換場只遮骨架一層（ADR 0029）。
       backdrop: Theme.of(context).scaffoldBackgroundColor,
       // 還不知道有哪些書：載入中留白，書到了直接換場成書單

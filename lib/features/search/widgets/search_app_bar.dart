@@ -29,8 +29,8 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback? onScopePressed;
   final VoidCallback onBack;
 
-  /// 搜尋框右邊的 ✦：AI 找書（ADR 0060）。
-  final VoidCallback onAiFind;
+  /// 保留可選參數供舊呼叫端相容；頂部欄不再顯示 AI 找書按鈕。
+  final VoidCallback? onAiFind;
 
   const SearchAppBar({
     super.key,
@@ -39,7 +39,7 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.provider,
     required this.onSearch,
     required this.onBack,
-    required this.onAiFind,
+    this.onAiFind,
     this.onScopePressed,
   });
 
@@ -104,7 +104,6 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
               iconSize: 20,
               tooltip: '返回',
               onPressed: onBack,
-              outerSide: _BareActionSide.start,
             ),
             Expanded(
               child: SearchField(
@@ -114,14 +113,7 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
                 onSubmitted: onSearch,
               ),
             ),
-            _BareAction(
-              icon: Icons.auto_awesome_outlined,
-              iconSize: 24,
-              tooltip: 'AI 找書',
-              accent: true,
-              onPressed: onAiFind,
-              outerSide: _BareActionSide.end,
-            ),
+            const SizedBox(width: AppGrouped.margin),
           ],
         ),
       ),
@@ -199,11 +191,7 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
-/// 鈕靠螢幕邊的那一側。
-enum _BareActionSide { start, end }
-
-/// 搜尋頁首兩側的鈕：只有圖示、不加底，和搜尋框同寬高的一格
-/// （docs/design/screens.md「搜尋」）。✦ 是 24 的強調色，有沒有設定 AI 服務都在。
+/// 搜尋頁首左側返回鈕：只有圖示、不加底，和搜尋框同高的一格。
 ///
 /// 點擊範圍 44×44：圖示外側到卡片邊的內距（[AppGrouped.margin] −
 /// [AppSpacing.md]）與圖示到搜尋框的間隔（[AppSpacing.md]）都算在鈕裡，圖示
@@ -214,16 +202,12 @@ class _BareAction extends StatelessWidget {
     required this.iconSize,
     required this.tooltip,
     required this.onPressed,
-    required this.outerSide,
-    this.accent = false,
   });
 
   final IconData icon;
   final double iconSize;
   final String tooltip;
   final VoidCallback onPressed;
-  final _BareActionSide outerSide;
-  final bool accent;
 
   /// 圖示所在的那一格的寬度。
   static const double _iconCell = 28;
@@ -233,7 +217,6 @@ class _BareAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final start = outerSide == _BareActionSide.start;
     return Tooltip(
       message: context.ui(tooltip),
       excludeFromSemantics: true,
@@ -247,15 +230,15 @@ class _BareAction extends StatelessWidget {
             width: _outer + _iconCell + _inner,
             height: AppGlass.buttonSize,
             child: Padding(
-              padding: EdgeInsetsDirectional.only(
-                start: start ? _outer : _inner,
-                end: start ? _inner : _outer,
+              padding: const EdgeInsetsDirectional.only(
+                start: _outer,
+                end: _inner,
               ),
               child: Center(
                 child: Icon(
                   icon,
                   size: iconSize,
-                  color: accent ? scheme.primary : scheme.onSurface,
+                  color: scheme.onSurface,
                 ),
               ),
             ),

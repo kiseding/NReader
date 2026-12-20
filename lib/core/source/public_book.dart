@@ -253,8 +253,19 @@ class PublicBook {
   static List<Uri> images(BookChapter chapter) =>
       _links(chapter.getVariable(_images));
 
-  Future<PublicChapterPage> page(Uri url) async =>
-      inspected[url] ?? PublicChapterPage(url, await pages.read(url));
+  Future<PublicChapterPage> page(Uri url) async {
+    final cached = inspected[url];
+    if (cached != null) return cached;
+    final doc = PublicChapterPage(url, await pages.read(url));
+    return inspected[url] = doc;
+  }
+
+  Future<PublicChapterPage?> pageRendered(Uri url) async {
+    final html = await pages.render(url);
+    if (html == null || html.isEmpty) return null;
+    final doc = PublicChapterPage(url, html);
+    return inspected[url] = doc;
+  }
 
   Future<List<Uri>> _orderedImages(
     Book book,
@@ -313,6 +324,23 @@ class PublicBook {
       return sha256.convert(bytes).toString();
     }
 
+    final before = previous?.getVariable(_hashes) ?? '';
+    // 大章节（>12 页，例如 33~209 页的整话/单行本）若无历史指纹约束，只抽样核验首 2 张 + 尾 1 张，
+    // 确认图床可达且非重复占位图后立即交由阅读器按需加载，避免开章前整话下载几十 MB 卡住界面。
+    if (urls.length > 12 && before.isEmpty) {
+      final sampleIndices = <int>{0, 1, urls.length - 1}.toList();
+      final sampleHashes = await Future.wait(
+        sampleIndices.map((i) => fingerprint(urls[i])),
+        eagerError: true,
+      );
+      if (sampleHashes.toSet().length < 2) {
+        throw const FormatException('漫畫頁面重複');
+      }
+      row.putVariable(_hashes, '');
+      row.putVariable(_images, _encode(urls));
+      return;
+    }
+
     // Bound in-flight images and commit only fingerprints, in page order.
     for (var start = 0; start < urls.length; start += 6) {
       if (pages.token?.isCancelled == true) throw const FormatException();
@@ -330,7 +358,6 @@ class PublicBook {
       }
     }
     final encoded = jsonEncode(hashes.toList());
-    final before = previous?.getVariable(_hashes) ?? '';
     if (before.isNotEmpty && before != encoded) {
       throw const FormatException('頁序或內容已改變');
     }
@@ -451,7 +478,9 @@ class PublicBook {
     final budget = Stopwatch()..start();
     Future<PublicChapterPage?> readIndex(Uri url) async {
       try {
-        if (!updating) return await page(url);
+        if (!updating) {
+          return await page(url).timeout(const Duration(seconds: 6));
+        }
         final left = const Duration(milliseconds: 2800) - budget.elapsed;
         if (left <= Duration.zero) return null;
         return await page(url).timeout(left);
@@ -466,7 +495,7 @@ class PublicBook {
     for (final (i, url) in urls.indexed) {
       if (pages.token?.isCancelled == true) throw const FormatException();
       try {
-        while (pending.length < i + 3 && pending.length < urls.length) {
+        while (pending.length < i + 6 && pending.length < urls.length) {
           pending.add(readIndex(urls[pending.length]));
         }
         final doc = await pending[i];
@@ -566,7 +595,20 @@ class PublicBook {
         if (row.isVip) continue;
         if (pages.token?.isCancelled == true) throw const FormatException();
         try {
-          final doc = cache[row.url] ?? await page(Uri.parse(row.url));
+          var doc = cache[row.url] ?? await page(Uri.parse(row.url));
+          if (!doc.split &&
+              (comic
+                  ? (doc.imageGroups.isEmpty ||
+                        doc.imageGroups.every((g) => g.length < 2))
+                  : doc.textBlocks.isEmpty)) {
+            final rendered = await pageRendered(doc.uri);
+            if (rendered != null &&
+                (comic
+                    ? rendered.imageGroups.any((g) => g.length >= 2)
+                    : rendered.textBlocks.isNotEmpty)) {
+              doc = rendered;
+            }
+          }
           if (!_acceptPage(
             book,
             row,
@@ -722,7 +764,20 @@ class PublicBook {
       ]) {
         if (token?.isCancelled == true) break;
         try {
-          final doc = await reader.page(url);
+          var doc = await reader.page(url);
+          if (!doc.split &&
+              (comic
+                  ? (doc.imageGroups.isEmpty ||
+                        doc.imageGroups.every((g) => g.length < 2))
+                  : doc.textBlocks.isEmpty)) {
+            final rendered = await reader.pageRendered(url);
+            if (rendered != null &&
+                (comic
+                    ? rendered.imageGroups.any((g) => g.length >= 2)
+                    : rendered.textBlocks.isNotEmpty)) {
+              doc = rendered;
+            }
+          }
           if ((number(row) == null && row.getVariable(_order) != _unassigned) ||
               !_acceptPage(book, row, doc)) {
             continue;

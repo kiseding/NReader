@@ -10,7 +10,6 @@ import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/exception/user_error.dart';
 import 'package:night_reader/core/storage/app_storage_paths.dart';
 import 'package:night_reader/shared/layout/readable_width.dart';
-import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
@@ -81,9 +80,8 @@ class _LogPageState extends State<LogPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 先有進場的等待才開始讀：讀取當下就完成時，也照樣等換頁播完。
     if (_entrance != null) return;
-    _entrance = TransitionSettled.entered(context);
+    _entrance = Future<void>.value();
     _loadLogs();
   }
 

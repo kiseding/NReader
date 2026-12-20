@@ -15,7 +15,6 @@ import 'package:night_reader/core/chinese/chinese_display.dart';
 import 'package:night_reader/core/sync/read_stats_sync.dart';
 import 'package:night_reader/features/book_detail/book_detail_page.dart';
 import 'package:night_reader/features/search/search_page.dart';
-import 'package:night_reader/shared/navigation/app_page_transition.dart';
 import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
@@ -125,22 +124,8 @@ class _ReadingStatsViewState extends State<ReadingStatsView> {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
-    final route = pageRouteOf(context);
-    _entering =
-        route != null &&
-        (route.offstage || !(route.animation?.isCompleted ?? true));
-    final memory = widget.memory;
-    if (memory._stats == null && memory._error == null) {
-      // 第一次讀：換頁動畫播完才開始（ADR 0018）。
-      unawaited(
-        TransitionSettled.entered(context).then((_) {
-          if (mounted) return _reload();
-        }),
-      );
-    } else {
-      // 切回這一段：先畫上一次的，重讀，讀完才換上。
-      unawaited(_reload());
-    }
+    _entering = false;
+    unawaited(_reload());
   }
 
   @override

@@ -9,6 +9,7 @@ import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/source/source_site.dart';
 import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/source/public_book.dart';
+import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/source/public_pages.dart';
 import 'package:night_reader/core/source/static_source.dart';
 
@@ -151,6 +152,7 @@ class GeneratedSources {
     String? endpoint,
     CancelToken? cancelToken,
     AgentActivityCallback? onActivity,
+    Map<Uri, PublicChapterPage>? preloadedPages,
   }) async {
     if (!PublicPages.valid(sample.detail) ||
         !PublicPages.valid(sample.chapter) ||
@@ -257,7 +259,10 @@ class GeneratedSources {
         token,
         onActivity: onActivity,
       );
-      final fresh = await inference.generate(sample);
+      final fresh = await inference.generate(
+        sample,
+        preloadedPages: preloadedPages,
+      );
       fresh.enabled = true;
 
       onActivity?.call(

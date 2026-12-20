@@ -1843,7 +1843,7 @@ Disallow: /users/*/private''';
       await expectLater(
         go.lookup(query('comic'), CancelToken()),
         throwsA(
-          isA<CatalogFailure>().having((e) => e.message, '原因', contains('搜尋')),
+          isA<CatalogFailure>().having((e) => e.message, '原因', contains('搜索')),
         ),
       );
       expect(calls, isEmpty);

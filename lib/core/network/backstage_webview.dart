@@ -178,16 +178,19 @@ class BackstageWebView {
     }
 
     Timer? poll;
+    Timer? readyFallback;
     var page = 0;
     void cancelPage() {
       page++;
       poll?.cancel();
+      readyFallback?.cancel();
     }
 
     Timer? deadline;
 
     void release() {
       poll?.cancel();
+      readyFallback?.cancel();
       deadline?.cancel();
       controller.loadHtmlString('<html></html>').ignore();
     }
@@ -400,6 +403,51 @@ class BackstageWebView {
       deadline = Timer(const Duration(seconds: 60), () {
         finishError(Exception('WebView timeout (60s)'));
       });
+      // 若页面被第三方统计/广告脚本拖住导致 onPageFinished 迟迟不触发，
+      // 5 秒后开始轮询 document.readyState，DOM 就绪即提取结果。
+      if ((overrideUrlRegex?.isEmpty ?? true) &&
+          (sourceRegex?.isEmpty ?? true)) {
+        final jsToRun = javaScript?.isNotEmpty == true
+            ? javaScript!
+            : 'document.documentElement.outerHTML';
+        void checkReady() async {
+          if (completer.isCompleted) return;
+          try {
+            final state = webViewJsResult(
+              await controller.runJavaScriptReturningResult(
+                'document.readyState',
+              ),
+            );
+            if (completer.isCompleted) return;
+            if (state == 'interactive' || state == 'complete') {
+              final curUrl = (await controller.currentUrl()) ?? url ?? '';
+              if (completer.isCompleted || curUrl.isEmpty || curUrl == 'about:blank') {
+                return;
+              }
+              final result = await controller.runJavaScriptReturningResult(
+                jsToRun,
+              );
+              if (completer.isCompleted) return;
+              final raw = result.toString();
+              if (raw.isNotEmpty && raw != 'null') {
+                finish({'body': webViewJsResult(result), 'url': curUrl, 'code': 200});
+                return;
+              }
+            }
+          } catch (_) {}
+          if (!completer.isCompleted) {
+            readyFallback = Timer(
+              const Duration(milliseconds: 700),
+              checkReady,
+            );
+          }
+        }
+
+        readyFallback = Timer(
+          Duration(milliseconds: 1500 + delayTime),
+          checkReady,
+        );
+      }
       unawaited(load());
     }
 

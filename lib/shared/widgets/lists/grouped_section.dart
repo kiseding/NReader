@@ -84,14 +84,13 @@ class GroupedSection extends StatelessWidget {
     final effectiveMargin =
         margin ?? const EdgeInsets.symmetric(horizontal: AppGrouped.margin);
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: EdgeInsets.only(top: topGap),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 段落標題夾在兩張卡中間，上下一樣：上面是這一組的 [topGap]，
-          // 下面同一段。
           if (header case final header?)
             Padding(
               padding: effectiveMargin.add(
@@ -99,21 +98,33 @@ class GroupedSection extends StatelessWidget {
                   AppGrouped.rowPadding,
                   0,
                   AppGrouped.rowPadding,
-                  AppGrouped.sectionGap,
+                  8,
                 ),
               ),
               child: GroupedSectionHeader(header),
             ),
           Padding(
             padding: effectiveMargin,
-            child: ClipRRect(
-              borderRadius: AppGrouped.cardRadius,
-              child: Material(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
                 color: chrome.groupedSurface,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: rows,
+                borderRadius: AppGrouped.cardRadius,
+                border: Border.all(
+                  color: chrome.separator.withValues(
+                    alpha: isDark ? 0.55 : 0.45,
+                  ),
+                  width: 0.6,
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: AppGrouped.cardRadius,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: rows,
+                  ),
                 ),
               ),
             ),
@@ -218,11 +229,13 @@ class GroupedSectionHeader extends StatelessWidget {
 
   final String text;
 
-  /// 組標題的字樣；骨架照同一份字樣量組標題的高度。
+  /// 組標題的字樣（Apple HIG 分組列表段標題：克制中灰、微字距）。
   static TextStyle textStyle(BuildContext context) =>
       AppTextStyles.uiSm.copyWith(
+        fontSize: 12.5,
+        letterSpacing: 0.35,
         color: AppChrome.of(context).sectionText,
-        fontWeight: FontWeight.w400,
+        fontWeight: FontWeight.w500,
       );
 
   @override

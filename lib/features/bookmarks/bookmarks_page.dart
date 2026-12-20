@@ -22,7 +22,6 @@ import 'package:night_reader/features/reader/session/reader_location.dart';
 import 'package:night_reader/features/reader/session/reader_open_target.dart';
 import 'package:night_reader/features/search/search_page.dart';
 import 'package:night_reader/shared/navigation/book_open_route.dart';
-import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/widgets/app_state_view.dart';
@@ -176,7 +175,7 @@ class _BookmarksPageState extends State<BookmarksPage> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_entrance != null) return;
-    _entrance = TransitionSettled.entered(context);
+    _entrance = Future<void>.value();
     unawaited(_loadMarks());
   }
 

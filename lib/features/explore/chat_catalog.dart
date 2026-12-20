@@ -111,9 +111,13 @@ class ChatCatalog {
     this.shelfCopy,
     this.checkedAgainst,
     this.verifiedText = const {},
+    this.inspectedPages = const {},
   });
   final List<BookChapter>? checkedAgainst;
   final Map<String, String> verifiedText;
+
+  /// 搜索/核对阶段已抓取或已渲染的页面缓存（内存级，供「加入源」直接零耗时复用）。
+  final Map<Uri, PublicChapterPage> inspectedPages;
   final ({Book info, List<BookChapter> toc})? shelfCopy;
   final String source;
   final Uri? index;

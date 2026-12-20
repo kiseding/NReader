@@ -123,10 +123,9 @@ class AppChrome extends ThemeExtension<AppChrome> {
       glassTint: bar.withValues(alpha: glassStrength.opacity(dark: !isLight)),
       selectionLens:
           selectedPill ??
-          Color.alphaBlend(
-            primary.withValues(alpha: isLight ? 0.12 : 0.18),
-            surface.withValues(alpha: 0.6),
-          ),
+          (isLight
+              ? Colors.black.withValues(alpha: 0.075)
+              : Colors.white.withValues(alpha: 0.14)),
       popupSurface: popupSurface,
       popupSeparator: popupBorder.withValues(alpha: separatorAlpha),
       barrier: barrier,
@@ -339,18 +338,16 @@ enum GlassStrength {
       .firstWhere((s) => s.name == value, orElse: () => defaultStrength);
 }
 
-/// 列首上色圖示方塊與滑動動作按鈕的高飽和色階；
-/// [color] 用於淺色模式圖示與滑動動作底色（與紙白前景維持對比），
-/// [darkColor] 用於深色模式圖示，直接保留高飽和度與明度。
+/// 列首上色圖示方塊與滑動動作按鈕（Apple iOS 系統色盤，實色底配純白圖示）。
 enum AppTint {
-  cinnabar(Color(0xFFE53935), darkColor: Color(0xFFFF5C58)),
-  azurite(Color(0xFF1E88E5), darkColor: Color(0xFF42A5F5)),
-  moss(Color(0xFF1E9E52), darkColor: Color(0xFF39D977)),
-  tea(Color(0xFFDF6D0C), darkColor: Color(0xFFFF9A3C)),
-  gold(Color(0xFFC98600), darkColor: Color(0xFFFFC12E)),
-  aubergine(Color(0xFF8B44EE), darkColor: Color(0xFFB57AFF)),
-  rust(Color(0xFFDF3B34), darkColor: Color(0xFFFF5A52)),
-  ink(Color(0xFF546E7A), darkColor: Color(0xFF8CA6B5));
+  cinnabar(Color(0xFFFF3B30), darkColor: Color(0xFFFF453A)),
+  azurite(Color(0xFF007AFF), darkColor: Color(0xFF0A84FF)),
+  moss(Color(0xFF34C759), darkColor: Color(0xFF30D158)),
+  tea(Color(0xFFFF9500), darkColor: Color(0xFFFF9F0A)),
+  gold(Color(0xFFE69300), darkColor: Color(0xFFF5A623)),
+  aubergine(Color(0xFFAF52DE), darkColor: Color(0xFFBF5AF2)),
+  rust(Color(0xFFFF2D55), darkColor: Color(0xFFFF375F)),
+  ink(Color(0xFF8E8E93), darkColor: Color(0xFF636366));
 
   const AppTint(this.color, {required this.darkColor});
   final Color color;

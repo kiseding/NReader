@@ -164,8 +164,9 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
       _rows = _rowsFor();
     });
     unawaited(_saveOrder(next));
-    _lastScrolledChapterIndex = -1;
-    _scheduleScrollToCurrentChapter();
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
   }
 
   void _locateCurrentChapter() {
@@ -215,17 +216,14 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
     return _orderRows(base);
   }
 
-  /// 換了搜尋字：照新的結果排列、捲回頂端；清掉搜尋時捲回目前這章。
+  /// 換了搜尋字：照新的結果排列並捲回頂端。
   void _setQuery(String query) {
     if (!mounted || query == _query) return;
     setState(() {
       _query = query;
       _rows = _rowsFor();
     });
-    if (query.isEmpty) {
-      _lastScrolledChapterIndex = -1;
-      _scheduleScrollToCurrentChapter();
-    } else if (_scrollController.hasClients) {
+    if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
     }
   }
@@ -248,7 +246,7 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
     setState(() => _resetPending = true);
   }
 
-  /// 剛打開：回到從目錄分頁開始的樣子，捲到目前這章。
+  /// 剛打開：回到從目錄分頁開始的樣子，不自動捲動定位到目前章節。
   void _resetForOpening() {
     _resetPending = false;
     _tab = _DrawerTab.chapters;
@@ -256,7 +254,6 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
     _query = '';
     _resetVolumes();
     _lastScrolledChapterIndex = -1;
-    _scheduleScrollToCurrentChapter();
   }
 
   void _resetVolumes() {
@@ -279,16 +276,8 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
   }
 
   void _handleCurrentChapterChanged() {
-    // 收著時不跟：下次打開時照當時的這章重設。
     if (!mounted || !_isShown) return;
-    setState(_revealCurrentChapter);
-    _scheduleScrollToCurrentChapter();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _scheduleScrollToCurrentChapter();
+    setState(() {});
   }
 
   @override
@@ -319,7 +308,6 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
       oldWidget.shown?.removeListener(_handleShown);
       widget.shown?.addListener(_handleShown);
     }
-    _scheduleScrollToCurrentChapter();
   }
 
   @override
@@ -430,7 +418,7 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
   }
 
   void _handleChanged() {
-    _scheduleScrollToCurrentChapter();
+    if (mounted) setState(() {});
   }
 
   void _scheduleScrollToCurrentChapter() {
@@ -533,7 +521,6 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
             selected: _tab,
             onChanged: (tab) {
               setState(() => _tab = tab);
-              if (tab == _DrawerTab.chapters) _scheduleScrollToCurrentChapter();
             },
           ),
           // 右側在分段之後剩下的寬度裡靠右；字放不下時拖著看（過長文字）。

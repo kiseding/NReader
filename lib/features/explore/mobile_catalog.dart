@@ -27,6 +27,7 @@ class MobileCatalog {
     this.services,
     this.candidates = const [],
     this.onActivity,
+    this.fastPath = false,
   });
   final List<Uri> candidates;
   final AgentServices? services;
@@ -35,6 +36,7 @@ class MobileCatalog {
   final Future<List<Uri>> Function(String, CancelToken)? search;
   final PublicPages Function(CancelToken)? openPages;
   final AgentActivityCallback? onActivity;
+  final bool fastPath;
 
   void generateSource(ChatCatalog found) {
     final sample = sourceSample(found);
@@ -242,6 +244,7 @@ class MobileCatalog {
           entries,
           checkedAgainst: old,
           verifiedText: Map.unmodifiable(reader.verifiedText),
+          inspectedPages: Map.unmodifiable(reader.inspected),
           shelfCopy: (info: book, toc: toc),
         );
       } finally {
@@ -269,6 +272,65 @@ class MobileCatalog {
       final agent = services ?? owned;
       if (agent != null) {
         await ChineseUtils.initialize();
+        final initial = bingBookQuery(book.name, comic: comic);
+        final hint = query.reply.searchTitle;
+        final alternate =
+            hint == null ? null : bingBookQuery(hint, comic: comic);
+        List<Uri>? preloadedResults;
+        if (fastPath && !token.isCancelled) {
+          onActivity?.call(
+            AgentActivity(
+              kind: AgentActivityKind.searching,
+              title: '快速通道：搜索并本地直连核对…',
+              detail: initial,
+            ),
+          );
+          final searches = <Future<List<Uri>>>[
+            agent
+                .search(initial, token)
+                .catchError((Object _) => const <Uri>[]),
+            if (alternate != null && alternate != initial)
+              agent
+                  .search(alternate, token)
+                  .catchError((Object _) => const <Uri>[]),
+          ];
+          final batches = await Future.wait(searches);
+          final merged = <Uri>{
+            ...known,
+            ...candidates,
+            for (final batch in batches) ...batch,
+          }.where((u) => u.host != excludedHost && PublicPages.valid(u)).toList();
+          preloadedResults = merged;
+          if (merged.isNotEmpty && !token.isCancelled) {
+            try {
+              final fastCatalog = await read(
+                merged.take(6),
+                allowPartial: true,
+              ).timeout(const Duration(seconds: 12));
+              if (!token.isCancelled && query.accepts(fastCatalog)) {
+                onActivity?.call(
+                  AgentActivity(
+                    kind: AgentActivityKind.verifying,
+                    title: '快速通道核对完成（免大模型编排）',
+                    detail:
+                        '${fastCatalog.source} · 共 ${fastCatalog.shelfCopy?.toc.length ?? 0} 章',
+                    done: true,
+                  ),
+                );
+                return fastCatalog;
+              }
+            } on Exception {
+              if (token.isCancelled) rethrow;
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.inspecting,
+                  title: '快速通道未直接命中，切换 AI 深度解析…',
+                  done: true,
+                ),
+              );
+            }
+          }
+        }
         final tools = ReadingTools(
           agent,
           reader,
@@ -277,13 +339,13 @@ class MobileCatalog {
           excludedHost: excludedHost,
           onActivity: onActivity,
         );
-        final initial = bingBookQuery(book.name, comic: comic);
-        final hint = query.reply.searchTitle;
         return await tools.run(
           initial,
-          [...known, ...candidates],
+          [...known, ...candidates, ...?preloadedResults],
           (index) => read([index], allowPartial: true),
-          alternate: hint == null ? null : bingBookQuery(hint, comic: comic),
+          alternate: alternate,
+          skipInitialSearch: preloadedResults != null,
+          prewarmTop: fastPath,
         );
       }
       if (known.isNotEmpty) {

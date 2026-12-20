@@ -282,13 +282,6 @@ class _ReaderPageState extends State<ReaderPage>
   /// 選單在正文掀開、畫面停下後才建（[_buildMenusWhenStill]，ADR 0037 策略
   /// 一）。這之前叫出選單時當下就建（[ReaderPageShell.menusReady]）。
   Future<void> _awaitEntrance() async {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    if (!reduceMotion) unawaited(_skeletonFadeIn.forward());
-    await Future.wait([
-      TransitionSettled.entered(context),
-      if (!reduceMotion)
-        TransitionSettled.until(_skeletonFadeIn, (s) => s.isCompleted),
-    ]);
     if (!mounted || _disposing) return;
     if (!_entrance.isCompleted) _entrance.complete();
     _buildMenusWhenStill();

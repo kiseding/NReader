@@ -5,10 +5,13 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
+import 'package:night_reader/core/network/backstage_webview.dart';
 import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/network/local_network.dart';
 import 'package:night_reader/core/utils/encoding_detect.dart';
 import 'package:night_reader/core/utils/illustration_markers.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 /// 公開網頁請求收到 HTTP 403 / 429 / 503 等拒絕或人機驗證回應。
 class PublicPageHttpException implements Exception {
@@ -46,7 +49,7 @@ class PublicPages {
       Dio(
           BaseOptions(
             connectTimeout: const Duration(seconds: 8),
-            receiveTimeout: const Duration(seconds: 12),
+            receiveTimeout: const Duration(seconds: 15),
             followRedirects: false,
             headers: {
               'User-Agent': _defaultUserAgent,
@@ -104,7 +107,10 @@ class PublicPages {
       try {
         return await _transfer(uri, document, robots, image);
       } on Exception catch (e) {
-        if (attempt >= 2 || token?.isCancelled == true || !_interrupted(e)) {
+        final maxAttempts = image ? 2 : 1;
+        if (attempt >= maxAttempts ||
+            token?.isCancelled == true ||
+            !_interrupted(e)) {
           rethrow;
         }
         await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
@@ -260,6 +266,154 @@ class PublicPages {
 
   Future<String> read(Uri uri) async =>
       EncodingDetect.decodeResponse(await _get(uri), null);
+
+  /// 通用前端渲染补全脚本：
+  /// 1. 触发滚动并将懒加载属性补齐到空的或 blob: 的 <img> 上；
+  /// 2. 对采用 XHR/blob 模式（如 CryptoJS 解密后保存在全局变量里但不写 img.src）的漫画站，
+  ///    自动从常见已解密全局数组提取真实图片链接并注入标准 <img> 节点，最后返回完整 HTML。
+  static const _renderExtractJs = r'''
+(function() {
+  try { window.dispatchEvent(new Event('scroll')); } catch (_) {}
+  var attrs = ['data-original', 'data-src', 'data-lazy-src', 'data-url', 'data-echo', 'data-img'];
+  var imgs = document.querySelectorAll('img');
+  var realCount = 0;
+  for (var i = 0; i < imgs.length; i++) {
+    var img = imgs[i];
+    var src = (img.getAttribute('src') || '').trim();
+    if (!src || src.indexOf('blob:') === 0 || src.indexOf('data:') === 0) {
+      for (var j = 0; j < attrs.length; j++) {
+        var v = (img.getAttribute(attrs[j]) || '').trim();
+        if (v && v.indexOf('data:') !== 0 && v.indexOf('blob:') !== 0) {
+          img.setAttribute('src', v);
+          src = v;
+          break;
+        }
+      }
+    }
+    if (/^(?:https?:)?\/\//i.test(src) && !/logo|icon|avatar/i.test(src)) {
+      realCount++;
+    }
+  }
+  var dbg = 'real=' + realCount + ' p=' + (typeof window.params);
+  if (realCount < 3) {
+    var list = null;
+    var domain = '';
+    var useB64 = false;
+    var p = window.params;
+    if (p && typeof p === 'object') {
+      var cand = p.chapter_images || p.images || p.imgList || p.picList || p.pages;
+      if (Array.isArray(cand) && cand.length >= 2) {
+        list = cand;
+        domain = p.images_domain || (Array.isArray(p.images_hosts) && p.images_hosts[0]) || p.cdnurl || p.domain || p.img_domain || '';
+        useB64 = !!p.images_base64;
+      }
+      dbg += ' pkeys=' + Object.keys(p).slice(0, 8).join(',');
+    }
+    if (!list) {
+      var globals = ['chapterImages', 'chapter_images', 'imgList', 'picList', 'comicImages', 'pages'];
+      for (var k = 0; k < globals.length; k++) {
+        var g = window[globals[k]];
+        if (Array.isArray(g) && g.length >= 2) {
+          list = g;
+          break;
+        }
+      }
+    }
+    if (list && list.length >= 2) {
+      var host = document.getElementById('chapter-images') || document.getElementById('nreader-js-images');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'nreader-js-images';
+        (document.body || document.documentElement).appendChild(host);
+      }
+      var html = '';
+      var seen = Object.create(null);
+      var injected = 0;
+      var firstUrl = '';
+      for (var m = 0; m < list.length; m++) {
+        var raw = list[m];
+        var item = (raw && typeof raw === 'object')
+          ? String(raw.url || raw.src || raw.img || raw.path || '').trim()
+          : String(raw || '').trim();
+        if (!item) continue;
+        var full = item;
+        if (!/^(?:https?:)?\/\//i.test(full)) {
+          if (domain) {
+            var tail = useB64 ? btoa(unescape(encodeURIComponent(full))) : full;
+            full = domain.replace(/\/+$/, '') + '/' + tail.replace(/^\/+/, '');
+          } else {
+            full = location.origin + '/' + full.replace(/^\/+/, '');
+          }
+        }
+        if (full.indexOf('//') === 0) full = location.protocol + full;
+        if (seen[full]) continue;
+        seen[full] = true;
+        if (!firstUrl) firstUrl = full;
+        injected++;
+        html += '<img src="' + full.replace(/"/g, '&quot;') + '" />';
+      }
+      if (html) host.innerHTML = html;
+      dbg += ' inj=' + injected + ' first=' + firstUrl.slice(0, 80);
+    }
+  }
+  return '<!--nreader-dbg:' + dbg + '-->' + document.documentElement.outerHTML;
+})()
+''';
+
+  static const _desktopUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+  static Future<void> _renderQueue = Future<void>.value();
+
+  /// 按需通过后台无头 WebView 加载页面并执行前端 JS（用于 CryptoJS / Vue / React
+  /// 等静态 HTML 正文或图片容器为空的动态页面）。
+  /// 使用全局串行队列限制同一时间仅运行 1 个后台 WebView，避免与书架预加载并发争抢主线程。
+  Future<String?> render(Uri uri, {int delayMs = 400}) async {
+    if (token?.isCancelled == true || !valid(uri)) return null;
+    if (BackstageWebView.delegate == null && WebViewPlatform.instance == null) {
+      return null;
+    }
+    final prev = _renderQueue;
+    final gate = Completer<void>();
+    _renderQueue = prev.then((_) => gate.future);
+    try {
+      await prev;
+      if (token?.isCancelled == true) return null;
+      final isMobileHost =
+          uri.host.startsWith('m.') || uri.host.startsWith('wap.');
+      final ua = isMobileHost ? _defaultUserAgent : _desktopUserAgent;
+      final sw = Stopwatch()..start();
+      try {
+        final response = await BackstageWebView(
+          url: '$uri',
+          delayTime: delayMs,
+          javaScript: _renderExtractJs,
+          headerMap: {'User-Agent': ua},
+        ).getStrResponse().timeout(const Duration(seconds: 35));
+        if (token?.isCancelled == true) return null;
+        final body = response['body']?.toString() ?? '';
+        if (kDebugMode) {
+          final dbg = RegExp(r'<!--nreader-dbg:([^>]*)-->')
+              .firstMatch(body)
+              ?.group(1);
+          debugPrint(
+            '[PublicPages.render] $uri ok in ${sw.elapsedMilliseconds}ms len=${body.length} $dbg',
+          );
+        }
+        if (body.isEmpty || body.length > 4000000) return null;
+        return body;
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint(
+            '[PublicPages.render] $uri failed in ${sw.elapsedMilliseconds}ms: $e',
+          );
+        }
+        return null;
+      }
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  }
 
   Future<Uint8List> image(Uri uri, {Uri? document}) async {
     final bytes = await _get(uri, image: true, document: document);

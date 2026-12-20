@@ -357,18 +357,18 @@ class GroupedIconTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final foreground = isDark ? tint.darkColor : tint.color;
+    final fill = isDark ? tint.darkColor : tint.color;
     return Container(
       width: AppGrouped.iconTile,
       height: AppGrouped.iconTile,
       decoration: BoxDecoration(
-        color: foreground.withValues(alpha: isDark ? 0.22 : 0.15),
+        color: fill,
         borderRadius: BorderRadius.circular(AppGrouped.iconTileRadius),
       ),
       child: Icon(
         icon,
-        size: 20,
-        color: foreground,
+        size: 19,
+        color: Colors.white,
       ),
     );
   }

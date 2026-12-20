@@ -88,28 +88,12 @@ class _SliverSkeletonSwitcherState extends State<SliverSkeletonSwitcher>
       });
       return;
     }
-    // 資料到的這一幀什麼都不換，下一幀起內容在骨架底下一幀建一個 sliver，
-    // 全部建好下一幀才開始換場：原本一幀建完整頁內容（書籍詳情在電腦 debug
-    // 模式約 50–100ms），骨架的呼吸在那一幀頓住；建內容也不和換場的第一段
-    // 擠在同一幀（ADR 0018）。
-    _built = 0;
-    _buildNext(round);
-  }
-
-  void _buildNext(int round) {
+    // 直接一次性构建全部 sliver 并在下一帧开始换场，去掉逐帧排队延迟。
+    _built = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || round != _round || widget.loading) return;
-      final built = _built;
-      if (built != null && built < (_slivers?.length ?? 0)) {
-        setState(() => _built = built + 1);
-        _buildNext(round);
-        return;
-      }
       final reveal = SkeletonReveal.of(context);
-      setState(() {
-        _built = null;
-        _sweep = reveal.sweeps;
-      });
+      setState(() => _sweep = reveal.sweeps);
       _controller.duration = reveal.duration;
       unawaited(_controller.forward());
     });

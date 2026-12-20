@@ -328,13 +328,13 @@ class AgentServices {
             rss: true,
           );
         }
-        throw AgentFailure('$service未提供可用的搜尋入口。');
+        throw AgentFailure('$service未提供可用的搜索入口。');
       }
       final bytes = <int>[];
       await for (final block in response.data!.stream) {
         if (token.isCancelled) throw token.cancelError!;
         if (bytes.length + block.length > 2000000) {
-          throw AgentFailure('$service回應過大。');
+          throw AgentFailure('$service响应过大。');
         }
         bytes.addAll(block);
       }
@@ -362,32 +362,36 @@ class AgentServices {
       if (token.isCancelled) rethrow;
       final status = e.response?.statusCode;
       if (e.type == DioExceptionType.receiveTimeout) {
-        throw AgentFailure('$service回應逾時，請稍後重試。', transient: true);
+        throw AgentFailure('$service响应超时，请稍后重试。', transient: true);
       }
       throw AgentFailure(
         status == null
-            ? '$service連線失敗，請檢查網路與網址。'
-            : '$service回應 HTTP $status，請檢查網址、金鑰和服務權限。',
+            ? '$service连接失败，请检查网络与网址。'
+            : '$service响应 HTTP $status，请检查网址、密钥和服务权限。',
         transient: status == null || const {502, 503, 504}.contains(status),
       );
     } on FormatException {
       /* invalid JSON */
     }
-    throw AgentFailure('$service未回傳有效的${rss ? ' RSS' : ' JSON'} 資料。');
+    throw AgentFailure('$service未返回有效的${rss ? ' RSS' : ' JSON'} 数据。');
   }
 
-  Map<String, dynamic> _buildReasoningParams() {
+  Map<String, dynamic> _buildReasoningParams({bool toolCall = false}) {
     final effort = config.reasoningEffort;
-    if (effort == ReasoningEffort.auto) return const {};
+    // 工具调用（找书与生成书源选规则）在「自动」档默认降为 low 思考，避免推理模型在纯结构化 JSON 选择上消耗 15~30s。
+    final effective = effort == ReasoningEffort.auto && toolCall
+        ? ReasoningEffort.low
+        : effort;
+    if (effective == ReasoningEffort.auto) return const {};
     final lowerModel = config.model.toLowerCase();
     final lowerUrl = config.baseUrl.toLowerCase();
-    if (effort == ReasoningEffort.off) {
+    if (effective == ReasoningEffort.off) {
       if (lowerModel.contains('qwen') || lowerUrl.contains('dashscope')) {
         return const {'enable_thinking': false};
       }
       return const {'reasoning_effort': 'none'};
     }
-    return {'reasoning_effort': effort.name};
+    return {'reasoning_effort': effective.name};
   }
 
   Future<Map> complete(
@@ -395,7 +399,7 @@ class AgentServices {
     List<Map<String, dynamic>> tools,
     CancelToken token,
   ) async {
-    final reasoningParams = _buildReasoningParams();
+    final reasoningParams = _buildReasoningParams(toolCall: tools.isNotEmpty);
     Future<Map> send({required bool includeReasoning}) => _request(
       config.chat,
       token,
@@ -468,6 +472,76 @@ class AgentServices {
 
   static final _cjk = RegExp(r'[\u3400-\u9fff]');
 
+  /// 百科/社交/视频站点，以及采用付费墙、App 引导或图片加密/拼图保护而无法以公开静态页
+  /// 完整阅读的商业平台主域；在跨站搜索结果中过滤掉，避免占用候选名额或误把试读/引导图当作正文。
+  static const Set<String> _unsupportedHostSuffixes = {
+    // 商业付费/DRM/App 限制漫画与小说平台
+    'ac.qq.com',
+    'manga.bilibili.com',
+    'bilibilicomics.com',
+    'kuaikanmanhua.com',
+    'dongmanmanhua.cn',
+    'webtoons.com',
+    'kanman.com',
+    'manhuatai.com',
+    'mkzhan.com',
+    'zymk.cn',
+    'u17.com',
+    'qidian.com',
+    'jjwxc.net',
+    'fanqienovel.com',
+    'fqnovel.com',
+    'zongheng.com',
+    'faloo.com',
+    '17k.com',
+    'hongxiu.com',
+    'readnovel.com',
+    'xxsy.net',
+    'xs8.cn',
+    'ciweimao.com',
+    'sfacg.com',
+    'weread.qq.com',
+    'book.qq.com',
+    'yuedu.163.com',
+    'ireader.com.cn',
+    'zhangyue.com',
+    'shuqi.com',
+    'heiyan.com',
+    'motie.com',
+    // 百科/影音/社区等非阅读站
+    'baike.baidu.com',
+    'baike.sogou.com',
+    'baike.so.com',
+    'wikipedia.org',
+    'moegirl.org.cn',
+    'douban.com',
+    'zhihu.com',
+    'bilibili.com',
+    'weibo.com',
+    'tieba.baidu.com',
+    'xiaohongshu.com',
+    'youtube.com',
+    'v.qq.com',
+    'iqiyi.com',
+    'youku.com',
+    'mgtv.com',
+    'bgm.tv',
+    'bangumi.tv',
+    'myanimelist.net',
+  };
+
+  /// 判断域名是否属于已知不支持静态公开阅读的商业加密/付费墙或非阅读站点。
+  static bool isUnsupportedPublicHost(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty) return true;
+    for (final suffix in _unsupportedHostSuffixes) {
+      if (normalized == suffix || normalized.endsWith('.$suffix')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Bing RSS reduces some multi-part Chinese queries to the first character.
   /// Keep one leading name phrase; when the known title prefixes a compact
   /// query, collapse it to title plus kind.
@@ -497,7 +571,7 @@ class AgentServices {
     final Map data;
     switch (config.engine) {
       case SearchEngine.disabled:
-        throw const AgentFailure('尚未開啟跨站搜尋。請在「AI 服務」設定搜尋引擎，或啟用書源。');
+        throw const AgentFailure('尚未开启跨站搜索。请在「AI 服务」设置搜索引擎，或启用书源。');
       case SearchEngine.bing:
         data = await _request(
           Uri.https('www.bing.com', '/search', {
@@ -505,7 +579,7 @@ class AgentServices {
             'format': 'rss',
           }),
           token,
-          service: 'Bing 搜尋',
+          service: 'Bing 搜索',
           rss: true,
         );
       case SearchEngine.searxng:
@@ -517,24 +591,26 @@ class AgentServices {
             queryParameters: {'q': query, 'format': 'json'},
           ),
           token,
-          service: 'SearXNG 搜尋',
+          service: 'SearXNG 搜索',
         );
       case SearchEngine.tavily:
         data = await _request(
           Uri.https('api.tavily.com', '/search'),
           token,
-          service: 'Tavily 搜尋',
+          service: 'Tavily 搜索',
           key: config.searchKey,
           body: {'query': query, 'max_results': 10, 'include_answer': false},
         );
     }
     final results = data['results'];
-    if (results is! List) throw const AgentFailure('搜尋服務未回傳結果清單。');
+    if (results is! List) throw const AgentFailure('搜索服务未返回结果列表。');
     final urls = <Uri>{};
     for (final row in results) {
       if (row case {'url': final String value} when value.length <= 4096) {
         final uri = Uri.tryParse(value)?.removeFragment();
-        if (uri != null && PublicPages.valid(uri)) {
+        if (uri != null &&
+            PublicPages.valid(uri) &&
+            !isUnsupportedPublicHost(uri.host)) {
           urls.add(uri);
           if (row['title'] case final String title) searchTitles[uri] = title;
         }
