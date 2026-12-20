@@ -1,6 +1,6 @@
 # 0101 找書對話與獨立搜尋
 
-NReader 分支取代 ADR 0054、0060、0065、0082、0091 的模型功能與設定。保留歷史報告、改前書源還原及手動替換。參考 [Kelivo 的搜尋工具協議](https://github.com/Chevey339/kelivo/blob/f4d25d0593f196917a363644040993c1a71a8dfc/lib/core/services/search/search_tool_service.dart)，在本專案獨立實作 `search_web`、`recommend_books`、`find_chapters`，沒有複製 Kelivo 原始碼。模型供應商只需支援 OpenAI 相容的工具呼叫。官方 DeepSeek（`api.deepseek.com` 的 `deepseek-flash`）與 OpenAI（`api.openai.com`）端點在開啟跨站搜尋時，優先以同一個模型服務的服務端聯網工具搜尋；端點或模型不支援、沒有結果或失敗時回退所選的 Bing、SearXNG 或 Tavily。聚合閘道可能不轉發服務端工具，維持獨立引擎。只採用工具回傳的來源與引用網址，不從模型文字猜連結。
+NReader 分支取代 ADR 0054、0060、0065、0082、0091 的模型功能與設定。保留歷史報告、改前書源還原及手動替換。參考 [Kelivo 的搜尋工具協議](https://github.com/Chevey339/kelivo/blob/f4d25d0593f196917a363644040993c1a71a8dfc/lib/core/services/search/search_tool_service.dart)，在本專案獨立實作 `search_web`、`recommend_books`、`find_chapters`，沒有複製 Kelivo 原始碼。模型供應商只需支援 OpenAI 相容的工具呼叫。跨站搜尋初始關閉。選「默认」（`native`）只呼叫官方 DeepSeek（`api.deepseek.com` 的 `deepseek-flash`）或 OpenAI（`api.openai.com`）的服務端聯網工具，無來源或失敗也不轉交獨立引擎。已選 Bing、SearXNG 或 Tavily 時保留原行為：支援的官方端點優先使用服務端工具，沒有結果或失敗時回退所選引擎。聚合閘道與不支援的端點或模型只開放獨立引擎與關閉。只採用工具回傳的來源與引用網址，不從模型文字猜連結。
 
 ## 觸點
 

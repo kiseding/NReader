@@ -95,7 +95,7 @@ void main() {
     );
   });
 
-  test('官方 DeepSeek 優先使用服務端聯網搜尋並只取結構化來源', () async {
+  test('預設檔使用官方 DeepSeek 聯網搜尋並只取結構化來源', () async {
     final adapter = _Network((options) {
       expect(
         options.uri.toString(),
@@ -154,7 +154,7 @@ void main() {
         baseUrl: 'https://api.deepseek.com/v1',
         model: 'deepseek-flash',
         key: 'model-key',
-        engine: SearchEngine.bing,
+        engine: SearchEngine.native,
       ),
       client: Dio()..httpClientAdapter = adapter,
     );
@@ -366,6 +366,54 @@ void main() {
     final urls = await services.search('星河', CancelToken());
     expect(urls.single.toString(), 'https://book.example/fallback');
     expect(bing, 1);
+  });
+
+  test('預設檔只用 OpenAI，無來源或服務失敗時不外送給其他引擎', () async {
+    var calls = 0;
+    final adapter = _Network((options) {
+      expect(options.uri.toString(), 'https://api.openai.com/v1/responses');
+      if (++calls == 1) return _json({'output': []});
+      return _json({'error': 'rate limited'}, 429);
+    });
+    final services = AgentServices(
+      const AgentConfig(
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o',
+        engine: SearchEngine.native,
+      ),
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    expect(await services.search('星河', CancelToken()), isEmpty);
+    await expectLater(
+      services.search('星河', CancelToken()),
+      throwsA(isA<AgentFailure>().having((e) => e.status, 'status', 429)),
+    );
+    expect(adapter.requests, hasLength(2));
+  });
+
+  test('聚合閘道不接受預設檔，也不會送出搜尋請求', () async {
+    const config = AgentConfig(
+      baseUrl: 'https://api.relaycore.cn/v1',
+      model: 'deepseek-flash',
+      engine: SearchEngine.native,
+    );
+    final adapter = _Network((_) => fail('不應發出請求'));
+    final services = AgentServices(
+      config,
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    final unsupported = throwsA(
+      isA<AgentFailure>().having(
+        (e) => e.message,
+        'message',
+        AgentConfig.nativeUnavailable,
+      ),
+    );
+    await expectLater(config.save(), unsupported);
+    await expectLater(services.search('星河', CancelToken()), unsupported);
+    expect(adapter.requests, isEmpty);
   });
 
   test('跨站搜尋關閉時不呼叫原生工具', () async {

@@ -15,7 +15,7 @@ class AgentFailure implements Exception {
 }
 
 /// Kelivo search service option names. Credentials never go into catalog calls.
-enum SearchEngine { disabled, bing, searxng, tavily }
+enum SearchEngine { disabled, native, bing, searxng, tavily }
 
 /// Official model endpoints that can search the web with a server-side tool.
 /// Compatible gateways usually do not forward these tools, so they keep using
@@ -146,6 +146,8 @@ class AgentConfig {
   int get contextTokenBudget => contextLengthK <= 0 ? 0 : contextLengthK * 1024;
 
   static const preference = 'reader_agent.config';
+  static const nativeUnavailable =
+      '当前服务或模型不支持 API 自带搜索，请选择 Bing、SearXNG 或 Tavily。';
   static const _storage = FlutterSecureStorage();
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
   String get identity => jsonEncode([baseUrl, model, engine.name, searchUrl]);
@@ -287,6 +289,9 @@ class AgentConfig {
 
   Future<void> save() async {
     if (baseUrl.isNotEmpty) endpoint(baseUrl);
+    if (engine == SearchEngine.native && nativeSearch == NativeSearch.none) {
+      throw const AgentFailure(nativeUnavailable);
+    }
     if (engine == SearchEngine.searxng) endpoint(searchUrl);
     if (engine == SearchEngine.tavily && searchKey.isEmpty) {
       throw const AgentFailure('请填写 Tavily 搜索密钥。');
@@ -621,6 +626,11 @@ class AgentServices {
     switch (config.engine) {
       case SearchEngine.disabled:
         throw const AgentFailure('尚未开启跨站搜索。请在「AI 服务」设置搜索引擎，或启用书源。');
+      case SearchEngine.native:
+        if (native == null) {
+          throw const AgentFailure(AgentConfig.nativeUnavailable);
+        }
+        return native;
       case SearchEngine.bing:
         data = await _request(
           Uri.https('www.bing.com', '/search', {
@@ -669,9 +679,7 @@ class AgentServices {
     return urls.toList();
   }
 
-  /// Server-side search on an official provider endpoint. Returns null when
-  /// the endpoint or model cannot use the provider tool, so the caller falls
-  /// back to the independent engine selected by the reader.
+  /// Only an explicitly selected independent engine can receive a fallback.
   Future<List<Uri>?> _nativeSearch(String query, CancelToken token) async {
     if (_nativeSearchUnsupported) return null;
     final provider = config.nativeSearch;
@@ -690,6 +698,7 @@ class AgentServices {
       if (const {400, 404, 405, 422}.contains(error.status)) {
         _nativeSearchUnsupported = true;
       }
+      if (config.engine == SearchEngine.native) rethrow;
       return null;
     }
   }

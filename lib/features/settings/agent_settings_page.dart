@@ -28,6 +28,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _searchKey = TextEditingController();
 
   static const _labels = {
+    SearchEngine.native: '默认',
     SearchEngine.disabled: '关闭',
     SearchEngine.bing: 'Bing（免密钥）',
     SearchEngine.searxng: 'SearXNG',
@@ -113,6 +114,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   );
 
   Future<void> _pickSearchEngine() async {
+    final supported = _draftConfig().nativeSearch != NativeSearch.none;
     final selected = await showAppActionSheet<SearchEngine>(
       context: context,
       title: '跨站搜索',
@@ -121,6 +123,12 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
           AppSheetAction(
             value: e.key,
             label: e.value,
+            enabled: e.key != SearchEngine.native || supported,
+            subtitle: e.key != SearchEngine.native
+                ? null
+                : supported
+                ? '只使用 API 自带搜索'
+                : '使用 API 自带搜索，需官方 DeepSeek Flash 或 OpenAI',
             selected: e.key == _engine,
           ),
       ],
@@ -377,12 +385,17 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     tint: AppTint.azurite,
                   ),
                   title: '跨站搜索',
-                  subtitle: _engine == SearchEngine.disabled
-                      ? null
-                      : switch (_draftConfig().nativeSearch) {
-                          NativeSearch.none => null,
-                          _ => '官方端点优先用 API 自带联网搜索，失败回退 ${_labels[_engine]}',
-                        },
+                  subtitle: switch (_engine) {
+                    SearchEngine.disabled => null,
+                    SearchEngine.native =>
+                      _draftConfig().nativeSearch == NativeSearch.none
+                          ? AgentConfig.nativeUnavailable
+                          : '只使用 API 自带搜索',
+                    _ =>
+                      _draftConfig().nativeSearch == NativeSearch.none
+                          ? null
+                          : '官方端点优先用 API 自带联网搜索，失败回退 ${_labels[_engine]}',
+                  },
                   value: _labels[_engine],
                   onTap: _pickSearchEngine,
                 ),
@@ -416,7 +429,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     (
                       heading: '跨站搜索',
                       items: [
-                        '将搜索关键词发送至所选搜索引擎；官方 DeepSeek / OpenAI 端点会优先使用服务商自带的联网搜索，失败时回退到所选引擎。由手机直接核对章节可用性。找到的作品不会自动加入书架，由你确认后再入架。',
+                        '「默认」只把搜索关键词发送给支持联网搜索的官方 DeepSeek Flash 或 OpenAI 服务。选择其他引擎时，支持的官方端点优先用 API 搜索，失败或无结果才转给所选引擎；聚合网关直接用所选引擎。由手机直接核对章节可用性。找到的作品不会自动加入书架，由你确认后再入架。',
                       ],
                     ),
                     (
