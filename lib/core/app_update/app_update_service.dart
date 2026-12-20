@@ -12,7 +12,7 @@ class AppUpdateService {
       _currentVersionLoader = currentVersionLoader ?? _defaultCurrentVersion;
 
   static const _releasesUrl =
-      'https://api.github.com/repos/bennytsai1234/night-reader/releases';
+      'https://api.github.com/repos/kiseding/NReader/releases';
 
   final Dio _dio;
   final Future<String> Function() _currentVersionLoader;

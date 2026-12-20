@@ -100,10 +100,37 @@ class PublicChapterPage {
   late final heading =
       doc.querySelector('h1')?.text.trim() ?? headings.firstOrNull ?? '';
 
-  /// 從詳情頁或目錄頁提取封面圖網址（Open Graph / Twitter Card / 常見書封元素）。
-  late final Uri? coverUrl = _extractCoverUrl();
+  /// 從詳情頁或目錄頁提取封面圖網址（Open Graph / 書名匹配 / 標題區塊 / 常見書封元素）。
+  late final Uri? coverUrl = coverUrlFor(null);
 
-  Uri? _extractCoverUrl() {
+  static final _noiseContainerPattern = RegExp(
+    r'(recommend|related|guess|like|hot|rank|history|recent|sidebar|footer|navbar|nav-|menu|banner|slider|swiper|carousel|ad-|advert|comment|reply)',
+    caseSensitive: false,
+  );
+
+  static bool _inNoiseContainer(Element el) {
+    Element? cur = el.parent;
+    while (cur != null) {
+      final tag = cur.localName?.toLowerCase();
+      if (tag == 'nav' ||
+          tag == 'header' ||
+          tag == 'footer' ||
+          tag == 'aside') {
+        return true;
+      }
+      final cls = cur.attributes['class'] ?? '';
+      final id = cur.attributes['id'] ?? '';
+      if ((cls.isNotEmpty && _noiseContainerPattern.hasMatch(cls)) ||
+          (id.isNotEmpty && _noiseContainerPattern.hasMatch(id))) {
+        return true;
+      }
+      cur = cur.parent;
+    }
+    return false;
+  }
+
+  /// 結合目標書名提取當前詳情頁的主封面，避免抓到側欄「猜你喜歡/熱門推薦」的其他書封。
+  Uri? coverUrlFor(String? bookName) {
     Uri? tryResolve(String? raw) {
       if (raw == null) return null;
       final trimmed = raw.trim();
@@ -129,6 +156,24 @@ class PublicChapterPage {
       }
     }
 
+    const srcAttrs = [
+      'data-original',
+      'data-original-src',
+      'data-actualsrc',
+      'data-lazy-src',
+      'data-src',
+      'src',
+    ];
+
+    Uri? imgSrc(Element img) {
+      for (final attr in srcAttrs) {
+        final candidate = tryResolve(img.attributes[attr]);
+        if (candidate != null) return candidate;
+      }
+      return null;
+    }
+
+    // 1. Open Graph / Twitter Card / Schema.org 頁面級封面宣告。
     const metaSelectors = [
       'meta[property="og:image"]',
       'meta[property="og:novel:image"]',
@@ -148,6 +193,48 @@ class PublicChapterPage {
     );
     if (linkImg != null) return linkImg;
 
+    // 2. 優先尋找 alt/title 與目標書名或本頁 <h1> 匹配的圖片（排除推薦區）。
+    final targetKeys = <String>[
+      if (bookName != null && bookName.trim().isNotEmpty) publicKey(bookName),
+      if (heading.isNotEmpty) publicKey(heading),
+    ].where((k) => k.length >= 2).toList();
+    if (targetKeys.isNotEmpty) {
+      for (final img in doc.querySelectorAll('img')) {
+        if (_inNoiseContainer(img)) continue;
+        final label = publicKey(
+          '${img.attributes['alt'] ?? ''} ${img.attributes['title'] ?? ''}',
+        );
+        if (label.length < 2) continue;
+        final matched = targetKeys.any(
+          (k) => label.contains(k) || k.contains(label),
+        );
+        if (!matched) continue;
+        final candidate = imgSrc(img);
+        if (candidate != null) return candidate;
+      }
+    }
+
+    // 3. 在 <h1> 所在的詳情頁頭部區塊（最多向上 4 層且僅含少量圖片）尋找主封面。
+    final h1 = doc.querySelector('h1');
+    if (h1 != null) {
+      Element? ancestor = h1.parent;
+      for (var depth = 0; depth < 4 && ancestor != null; depth++) {
+        final tag = ancestor.localName?.toLowerCase();
+        if (tag == 'body' || tag == 'html') break;
+        final imgs = ancestor.querySelectorAll('img');
+        if (imgs.isNotEmpty && imgs.length <= 3) {
+          for (final img in imgs) {
+            if (_inNoiseContainer(img)) continue;
+            final candidate = imgSrc(img);
+            if (candidate != null) return candidate;
+          }
+          break;
+        }
+        ancestor = ancestor.parent;
+      }
+    }
+
+    // 4. 最後退回常見書封選擇器，但嚴格跳過導覽列/側欄/推薦區塊。
     const imgSelectors = [
       '#fmimg img',
       '.book-img img',
@@ -160,22 +247,12 @@ class PublicChapterPage {
       '[class*="cover"] img',
       '[id*="cover"] img',
       '[class*="poster"] img',
-      '[class*="thumb"] img',
-    ];
-    const srcAttrs = [
-      'data-original',
-      'data-original-src',
-      'data-actualsrc',
-      'data-lazy-src',
-      'data-src',
-      'src',
     ];
     for (final selector in imgSelectors) {
       for (final img in doc.querySelectorAll(selector)) {
-        for (final attr in srcAttrs) {
-          final candidate = tryResolve(img.attributes[attr]);
-          if (candidate != null) return candidate;
-        }
+        if (_inNoiseContainer(img)) continue;
+        final candidate = imgSrc(img);
+        if (candidate != null) return candidate;
       }
     }
     return null;

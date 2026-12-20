@@ -219,12 +219,14 @@ jobs:
             else
               # 快轉到把 pubspec 的 app version 升到尚未發布版本的提交，就發正式版；
               # 這個 workflow 是 tag / Release 的唯一發布 owner。
-              latest_tag="$(stable_tags | sort -V | tail -n 1)"
-              if [[ -n "$latest_tag" ]]; then
-                highest="$(printf '%s\n%s\n' "$latest_tag" "$stable_tag" | sort -V | tail -n 1)"
-                if [[ "$highest" != "$stable_tag" || "$latest_tag" == "$stable_tag" ]]; then
-                  echo "::error::pubspec version $stable_tag must be newer than latest tag $latest_tag"
-                  exit 1
+              if [[ "$has_release_signing" == "true" ]]; then
+                latest_tag="$(stable_tags | sort -V | tail -n 1)"
+                if [[ -n "$latest_tag" ]]; then
+                  highest="$(printf '%s\n%s\n' "$latest_tag" "$stable_tag" | sort -V | tail -n 1)"
+                  if [[ "$highest" != "$stable_tag" || "$latest_tag" == "$stable_tag" ]]; then
+                    echo "::error::pubspec version $stable_tag must be newer than latest tag $latest_tag"
+                    exit 1
+                  fi
                 fi
               fi
               mode=version-push

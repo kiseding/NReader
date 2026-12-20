@@ -7,7 +7,6 @@ import 'package:night_reader/core/app_lock/app_lock.dart';
 import 'package:night_reader/core/constant/app_name.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
 import 'package:night_reader/core/app_update/app_version.dart';
-import 'package:night_reader/core/app_update/update_preferences.dart';
 import 'package:night_reader/core/network/webview_data_service.dart';
 import 'package:night_reader/core/storage/cache_cleaner.dart';
 import 'package:night_reader/features/downloads/download_manager_page.dart';
@@ -34,17 +33,6 @@ import 'privacy_pages.dart';
 import 'release_notes_page.dart';
 
 import 'package:night_reader/core/chinese/ui_language.dart';
-
-/// 「自動更新」的三種：不自動檢查、自動檢查（有新版時問要不要下載）、自動
-/// 檢查並在 Wi-Fi 下直接下載。
-enum _AppUpdateMode {
-  manual('不自動'),
-  check('自動檢查'),
-  download('Wi-Fi 下自動下載');
-
-  const _AppUpdateMode(this.label);
-  final String label;
-}
 
 class AboutPage extends StatefulWidget {
   const AboutPage({super.key, this.appLock, this.cacheCleaner});
@@ -77,92 +65,17 @@ class _AboutPageState extends State<AboutPage> {
       null => (version: null, buildNumber: ''),
     },
   );
-  final _updatePreferences = UpdatePreferences();
-  final _updatePrefs =
-      ValueNotifier<({bool betaChannel, bool autoCheck, bool autoDownload})>((
-        betaChannel: false,
-        autoCheck: true,
-        autoDownload: UpdatePreferences.defaultAutoDownload,
-      ));
 
   @override
   void initState() {
     super.initState();
     if (_package.value.version == null) _loadPackageInfo();
-    _loadUpdatePreferences();
   }
 
   @override
   void dispose() {
     _package.dispose();
-    _updatePrefs.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadUpdatePreferences() async {
-    final betaChannel = await _updatePreferences.betaChannel();
-    final autoCheck = await _updatePreferences.autoCheck();
-    final autoDownload = await _updatePreferences.autoDownload();
-    if (!mounted) return;
-    _updatePrefs.value = (
-      betaChannel: betaChannel,
-      autoCheck: autoCheck,
-      autoDownload: autoDownload,
-    );
-  }
-
-  Future<void> _setBetaChannel(bool enabled) async {
-    _updatePrefs.value = (
-      betaChannel: enabled,
-      autoCheck: _updatePrefs.value.autoCheck,
-      autoDownload: _updatePrefs.value.autoDownload,
-    );
-    await _updatePreferences.setBetaChannel(enabled);
-  }
-
-  static _AppUpdateMode _modeOf(({bool autoCheck, bool autoDownload}) prefs) =>
-      !prefs.autoCheck
-      ? _AppUpdateMode.manual
-      : prefs.autoDownload
-      ? _AppUpdateMode.download
-      : _AppUpdateMode.check;
-
-  _AppUpdateMode get _updateMode => _modeOf((
-    autoCheck: _updatePrefs.value.autoCheck,
-    autoDownload: _updatePrefs.value.autoDownload,
-  ));
-
-  /// 「自動檢查」與「在 Wi-Fi 下自動下載」原本是兩個開關，後者只在前者開著
-  /// 時有作用；合成一列三選一。
-  Future<void> _setUpdateMode(_AppUpdateMode mode) async {
-    final current = _updatePrefs.value;
-    final autoCheck = mode != _AppUpdateMode.manual;
-    final autoDownload = autoCheck
-        ? mode == _AppUpdateMode.download
-        : current.autoDownload;
-    _updatePrefs.value = (
-      betaChannel: current.betaChannel,
-      autoCheck: autoCheck,
-      autoDownload: autoDownload,
-    );
-    await _updatePreferences.setAutoCheck(autoCheck);
-    if (autoCheck) await _updatePreferences.setAutoDownload(autoDownload);
-  }
-
-  Future<void> _pickUpdateMode(BuildContext rowContext) async {
-    final picked = await showGlassMenu<_AppUpdateMode>(
-      context: rowContext,
-      anchor: globalRectOf(rowContext),
-      entries: [
-        for (final mode in _AppUpdateMode.values)
-          GlassMenuItem(
-            value: mode,
-            label: mode.label,
-            checked: mode == _updateMode,
-          ),
-      ],
-    );
-    if (picked != null) await _setUpdateMode(picked);
   }
 
   Future<void> _pickLeaveChoice(BuildContext rowContext) async {
@@ -297,10 +210,10 @@ class _AboutPageState extends State<AboutPage> {
                   tint: AppTint.ink,
                 ),
                 title: 'GitHub 開源位址',
-                subtitle: 'bennytsai1234/Night-Reader',
+                subtitle: 'kiseding/NReader',
                 onTap: () => launchExternalUrlWithFeedback(
                   context,
-                  'https://github.com/bennytsai1234/Night-Reader',
+                  'https://github.com/kiseding/NReader',
                 ),
               ),
               GroupedRow(
@@ -418,34 +331,6 @@ class _AboutPageState extends State<AboutPage> {
                   MaterialPageRoute(
                     builder: (_) => const DownloadManagerPage(),
                   ),
-                ),
-              ),
-              ValueListenableBuilder(
-                valueListenable: _updatePrefs,
-                builder: (rowContext, prefs, _) => GroupedRow(
-                  leading: const GroupedIconTile(
-                    Icons.update_rounded,
-                    tint: AppTint.azurite,
-                  ),
-                  title: '自動更新',
-                  value: _modeOf((
-                    autoCheck: prefs.autoCheck,
-                    autoDownload: prefs.autoDownload,
-                  )).label,
-                  showChevron: false,
-                  onTap: () => _pickUpdateMode(rowContext),
-                ),
-              ),
-              ValueListenableBuilder(
-                valueListenable: _updatePrefs,
-                builder: (context, prefs, _) => GroupedSwitchRow(
-                  leading: const GroupedIconTile(
-                    Icons.science_outlined,
-                    tint: AppTint.aubergine,
-                  ),
-                  title: '接收測試版更新',
-                  value: prefs.betaChannel,
-                  onChanged: _setBetaChannel,
                 ),
               ),
               GroupedSwitchRow(

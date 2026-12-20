@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:night_reader/core/network/image_proxy.dart';
 import 'package:night_reader/core/network/local_network.dart';
 import 'package:night_reader/core/database/dao/book_source_dao.dart';
 import 'package:night_reader/core/di/injection.dart';
@@ -58,10 +59,24 @@ abstract final class SourceCoverLoader {
     Book? book,
   }) async => (await file(url, origin, book: book)).readAsBytes();
 
+  static Future<File> _getCachedOrProxied(String url) async {
+    final cache = CachedNetworkImageProvider.defaultCacheManager;
+    final cached = await cache.getFileFromCache(url);
+    if (cached != null) return cached.file;
+    final uri = Uri.tryParse(url.trim());
+    if (uri != null) {
+      final bytes = await ImageProxyService.tryFetchBytes(uri);
+      if (bytes != null) {
+        return cache.putFile(url, bytes, key: url);
+      }
+    }
+    return cache.getSingleFile(url);
+  }
+
   /// 同 [load]，交回快取裡的檔案（系統播放資訊要檔案）。
   static Future<File> file(String url, String? origin, {Book? book}) async {
     final cache = CachedNetworkImageProvider.defaultCacheManager;
-    if (origin == null || origin.isEmpty) return cache.getSingleFile(url);
+    if (origin == null || origin.isEmpty) return _getCachedOrProxied(url);
     if (PublicBook.isPublicOrigin(origin)) {
       final key = sourceKey(origin, url);
       final cached = await cache.getFileFromCache(key);
@@ -83,7 +98,7 @@ abstract final class SourceCoverLoader {
           pages.close();
         }
       } catch (_) {
-        return cache.getSingleFile(url);
+        return _getCachedOrProxied(url);
       }
     }
     final source = await _sourceOf(origin);
@@ -92,7 +107,7 @@ abstract final class SourceCoverLoader {
         (!CoverFetcher.needsSource(source, url) &&
             !SourceNetPolicy.forSourceUrl(source.bookSourceUrl)
                 .allowLocalNetwork)) {
-      return cache.getSingleFile(url);
+      return _getCachedOrProxied(url);
     }
     final key = sourceKey(origin, url);
     final cached = await cache.getFileFromCache(key);

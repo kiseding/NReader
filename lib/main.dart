@@ -45,6 +45,7 @@ import 'features/home/main_page.dart';
 import 'features/home/startup_failure_panel.dart';
 import 'core/engine/source_isolate/source_isolate.dart';
 import 'core/network/cloudflare.dart';
+import 'core/network/image_proxy.dart';
 import 'core/network/webview_cloudflare_solver.dart';
 import 'core/diagnostics/app_log_service.dart';
 import 'core/source_switch/auto_source_switch.dart';
@@ -120,6 +121,7 @@ void main() {
 
 Future<void> _startApp() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(ImageProxyService.init());
   GestureBinding.instance.resamplingEnabled = true;
   AppLog.i('WidgetsFlutterBinding Initialized');
   // 啟動失敗後的重試會再跑一次 _startApp；授權只註冊一次，授權頁才不會重複。

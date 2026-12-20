@@ -490,8 +490,8 @@ class PublicBook {
     }
 
     final pending = <Future<PublicChapterPage?>>[];
-    Uri? discoveredCover;
-    String? discoveredIntro;
+    final coversByUrl = <Uri, Uri>{};
+    final introsByUrl = <Uri, String>{};
     for (final (i, url) in urls.indexed) {
       if (pages.token?.isCancelled == true) throw const FormatException();
       try {
@@ -505,8 +505,10 @@ class PublicBook {
             (mapped(book) || !doc.matches(book.name, book.author))) {
           continue;
         }
-        discoveredCover ??= doc.coverUrl;
-        discoveredIntro ??= doc.intro;
+        final pageCover = doc.coverUrlFor(book.name);
+        if (pageCover != null) coversByUrl[url] = pageCover;
+        final pageIntro = doc.intro;
+        if (pageIntro != null) introsByUrl[url] = pageIntro;
         if (chosen == null && doc.split) {
           final part = doc.part;
           final number = publicNumber(doc.heading);
@@ -701,24 +703,38 @@ class PublicBook {
     book.putVariable(_indexes, _encode(all.take(10)));
     book.tocUrl = all.first.toString();
     book.originName = all.first.host;
-    if (book.coverUrl == null || book.coverUrl!.trim().isEmpty) {
-      Uri? cover = discoveredCover;
-      if (cover == null && comic) {
-        for (final row in verified.values) {
-          final imgs = images(row);
-          if (imgs.isNotEmpty) {
-            cover = imgs.first;
-            break;
-          }
+    // 優先使用實際勝出站點（all.first / good）的封面，避免混用其他候選站的封面。
+    Uri? winningCover = coversByUrl[all.first];
+    if (winningCover == null) {
+      for (final u in good) {
+        if (coversByUrl[u] case final c?) {
+          winningCover = c;
+          break;
         }
       }
-      if (cover != null) {
-        book.coverUrl = cover.toString();
+    }
+    if (winningCover == null && coversByUrl.isNotEmpty) {
+      winningCover = coversByUrl.values.first;
+    }
+    if (winningCover == null && comic) {
+      for (final row in verified.values) {
+        final imgs = images(row);
+        if (imgs.isNotEmpty) {
+          winningCover = imgs.first;
+          break;
+        }
       }
     }
+    if (winningCover != null) {
+      book.coverUrl = winningCover.toString();
+    }
+    final winningIntro =
+        introsByUrl[all.first] ??
+        good.map((u) => introsByUrl[u]).whereType<String>().firstOrNull ??
+        introsByUrl.values.firstOrNull;
     if ((book.intro == null || book.intro!.trim().isEmpty) &&
-        discoveredIntro != null) {
-      book.intro = discoveredIntro;
+        winningIntro != null) {
+      book.intro = winningIntro;
     }
     return [
       for (final (i, row) in ordered.indexed)

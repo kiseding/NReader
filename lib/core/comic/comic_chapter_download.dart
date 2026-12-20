@@ -14,6 +14,7 @@ import '../engine/web_book/illustration_fetcher.dart';
 import '../models/book/book.dart';
 import '../models/source/book_source.dart';
 import '../models/book/book_chapter.dart';
+import '../network/image_proxy.dart';
 import '../storage/book_chapter_files.dart';
 import '../source/public_book.dart';
 import '../source/static_source.dart';
@@ -137,6 +138,23 @@ abstract final class ComicChapterDownload {
   }) async {
     if (PublicBook.usesPublicImages(book) || StaticSource.handles(source)) {
       return PublicBook.image(url, cancelToken);
+    }
+    final canUseProxy =
+        (source.ruleContent?.imageDecode?.trim().isEmpty ?? true) &&
+        (source.loginUrl?.trim().isEmpty ?? true) &&
+        !url.contains(',{') &&
+        !url.contains('{{') &&
+        !url.toLowerCase().contains('@js:') &&
+        !url.toLowerCase().contains('<js>');
+    if (canUseProxy) {
+      final parsed = Uri.tryParse(url.trim());
+      if (parsed != null) {
+        final proxied = await ImageProxyService.tryFetchBytes(
+          parsed,
+          referer: Uri.tryParse(source.bookSourceUrl),
+        );
+        if (proxied != null) return proxied;
+      }
     }
     final fetched = await AnalyzeUrl(
       url,

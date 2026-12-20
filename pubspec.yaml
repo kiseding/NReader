@@ -1,7 +1,7 @@
 name: night_reader
 description: "NReader, a modern Flutter reader for novels, comics, and audiobooks"
 publish_to: 'none'
-version: 0.4.5
+version: 0.1.0
 homepage: https://github.com/kiseding/Night-Reader
 repository: https://github.com/kiseding/Night-Reader
 issue_tracker: https://github.com/kiseding/Night-Reader/issues

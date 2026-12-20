@@ -16,7 +16,6 @@ import 'package:night_reader/core/download/download_service.dart';
 import 'package:night_reader/core/playback/system_playback.dart';
 import 'package:night_reader/core/sync/sync_service.dart';
 import 'package:night_reader/features/audiobook/audiobook_mini_button.dart';
-import 'package:night_reader/features/about/update_check_runner.dart';
 import 'package:night_reader/features/bookshelf/bookshelf_page.dart';
 import 'package:night_reader/features/explore/discovery_chat.dart';
 import 'package:night_reader/features/search/search_page.dart';
@@ -360,7 +359,6 @@ class _MainPageState extends State<MainPage>
       () => unawaited(
         context.read<DownloadService?>()?.resumeRestoredDownloads(),
       ),
-      () => unawaited(_runAutomaticUpdateCheck()),
       // 上次是不是系統層的閃退：照系統記的原因寫進崩潰日誌。
       () => unawaited(CrashHandler.recordPreviousExits()),
       // 先啟動閱讀器的內容轉換 worker：第一次開書不必在載入時現生 isolate。
@@ -1052,16 +1050,6 @@ class _MainPageState extends State<MainPage>
       await DefaultData.initDeferred();
     } catch (e, stack) {
       AppLog.e('Deferred init error: $e', error: e, stackTrace: stack);
-    }
-  }
-
-  Future<void> _runAutomaticUpdateCheck() async {
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    if (!mounted) return;
-    try {
-      await UpdateCheckRunner().runAutomatic(() => mounted ? context : null);
-    } catch (e, stack) {
-      AppLog.e('Update check failed: $e', error: e, stackTrace: stack);
     }
   }
 

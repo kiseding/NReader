@@ -8,6 +8,7 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:night_reader/core/network/backstage_webview.dart';
 import 'package:night_reader/core/network/cloudflare.dart';
+import 'package:night_reader/core/network/image_proxy.dart';
 import 'package:night_reader/core/network/local_network.dart';
 import 'package:night_reader/core/utils/encoding_detect.dart';
 import 'package:night_reader/core/utils/illustration_markers.dart';
@@ -416,12 +417,27 @@ class PublicPages {
   }
 
   Future<Uint8List> image(Uri uri, {Uri? document}) async {
-    final bytes = await _get(uri, image: true, document: document);
+    final proxied = await ImageProxyService.tryFetchBytes(
+      uri,
+      referer: document,
+    );
+    final bytes = proxied ?? await _get(uri, image: true, document: document);
     final size = ImageSize.ofBytes(bytes);
     if (size == null ||
         size.width < 100 ||
         size.height < 100 ||
         size.width * size.height > 100000000) {
+      if (proxied != null) {
+        ImageProxyService.markBypassed(uri.host);
+        final direct = await _get(uri, image: true, document: document);
+        final directSize = ImageSize.ofBytes(direct);
+        if (directSize != null &&
+            directSize.width >= 100 &&
+            directSize.height >= 100 &&
+            directSize.width * directSize.height <= 100000000) {
+          return direct;
+        }
+      }
       throw const FormatException('圖片格式或尺寸不符');
     }
     return bytes;

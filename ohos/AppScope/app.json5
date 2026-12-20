@@ -3,7 +3,7 @@
     "bundleName": "com.inkpage.reader",
     "vendor": "inkpage",
     "versionCode": 1000,
-    "versionName": "0.4.5",
+    "versionName": "0.1.0",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

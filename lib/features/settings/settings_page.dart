@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:night_reader/core/constant/app_name.dart';
+import 'package:night_reader/core/network/image_proxy.dart';
 import 'package:night_reader/features/about/about_page.dart';
-import 'package:night_reader/features/about/check_update_row.dart';
 import 'package:night_reader/features/bookmarks/bookmarks_page.dart';
 import 'package:night_reader/features/settings/agent_settings_page.dart';
 import 'package:night_reader/features/settings/appearance_settings_page.dart';
@@ -14,7 +14,9 @@ import 'package:night_reader/features/source_manager/source_manager_page.dart';
 import 'package:night_reader/shared/navigation/app_page_transition.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
+import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
 import 'package:night_reader/shared/widgets/lists/grouped_list.dart';
+import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 
 /// 「设置」中心：针对手机单手操作优化的分组卡片排版。
 class SettingsPage extends StatelessWidget {
@@ -27,6 +29,51 @@ class SettingsPage extends StatelessWidget {
   bool _impliesBack(BuildContext context) {
     ModalRoute.canPopOf(context);
     return pageRouteOf(context)?.impliesAppBarDismissal ?? false;
+  }
+
+  Future<void> _pickImageProxy(BuildContext rowContext) async {
+    final picked = await showGlassMenu<ImageProxyMode>(
+      context: rowContext,
+      anchor: globalRectOf(rowContext),
+      entries: [
+        for (final mode in ImageProxyMode.values)
+          GlassMenuItem(
+            value: mode,
+            label: mode.label,
+            checked: mode == ImageProxyService.mode,
+          ),
+      ],
+    );
+    if (picked == null) return;
+    if (picked == ImageProxyMode.custom) {
+      if (!rowContext.mounted) return;
+      final controller = TextEditingController(
+        text: ImageProxyService.customUrl,
+      );
+      final saved = await showAppAlert<bool>(
+        context: rowContext,
+        title: '自定义图片加速代理',
+        message:
+            '支持 {url} 与 {ref} 占位符，或直接填写前缀（如 https://example.workers.dev/img?url=）',
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText:
+                'https://your-worker.workers.dev/img?url={url}&ref={ref}',
+          ),
+        ),
+        actions: const [
+          AppAlertAction(label: '取消', value: false),
+          AppAlertAction(label: '保存', value: true),
+        ],
+      );
+      final entered = controller.text;
+      controller.dispose();
+      if (saved != true) return;
+      await ImageProxyService.setCustomUrl(entered);
+    }
+    await ImageProxyService.setMode(picked);
   }
 
   @override
@@ -68,6 +115,20 @@ class SettingsPage extends StatelessWidget {
                 title: '朗读与语音',
                 subtitle: '语音引擎、语速音调与后台听书',
                 onTap: () => _push(context, const TtsSettingsPage()),
+              ),
+              ValueListenableBuilder<ImageProxyMode>(
+                valueListenable: ImageProxyService.modeListenable,
+                builder: (rowContext, _, _) => GroupedRow(
+                  leading: const GroupedIconTile(
+                    Icons.bolt_rounded,
+                    tint: AppTint.azurite,
+                  ),
+                  title: '图片加速',
+                  subtitle: '漫画与封面加速，遇防盗链自动回退直连',
+                  value: ImageProxyService.displaySummary,
+                  showChevron: false,
+                  onTap: () => _pickImageProxy(rowContext),
+                ),
               ),
             ],
           ),
@@ -115,7 +176,6 @@ class SettingsPage extends StatelessWidget {
                 subtitle: '云端账号同步、WebDAV 与本地备份恢复',
                 onTap: () => _push(context, const BackupSyncPage()),
               ),
-              const CheckUpdateRow(),
               GroupedRow(
                 leading: const GroupedIconTile(
                   Icons.info_outline_rounded,
