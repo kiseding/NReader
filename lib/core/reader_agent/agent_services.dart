@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:synchronized/synchronized.dart';
 import 'package:uuid/uuid.dart';
 import 'package:xml/xml.dart';
 
@@ -113,13 +114,92 @@ class AgentActivity {
 
 typedef AgentActivityCallback = void Function(AgentActivity activity);
 
-typedef SessionModel = ({String serviceId, String model});
+/// A null choice follows the global default; a null model follows the API's default.
+typedef SessionModel = ({String serviceId, String? model});
+
+/// API configurations are ordered with the global default first. Serialize
+/// migration and read-modify-write operations on the single secure item.
+class AgentProfiles {
+  static final _lock = Lock();
+  const AgentProfiles.empty() : entries = const [];
+  AgentProfiles._(Iterable<AgentConfig> values)
+    : entries = List.unmodifiable(values);
+
+  final List<AgentConfig> entries;
+  AgentConfig get primary => entries.firstOrNull ?? const AgentConfig();
+
+  AgentConfig? find(String? id) => id == null
+      ? primary
+      : entries.where((c) => c.serviceId == id).firstOrNull;
+
+  AgentConfig resolve(SessionModel? choice) {
+    final config = find(choice?.serviceId);
+    if (config == null) {
+      throw const AgentFailure('此会话的 API 已删除或更改，请重新选择 API。');
+    }
+    final model = choice?.model;
+    if (model == null) return config;
+    if (!config.acceptsModelId(model)) {
+      throw const AgentFailure('此会话的模型名称无效，请重新选择模型。');
+    }
+    return config.copyWith(model: model);
+  }
+
+  static Future<AgentProfiles> load() => _lock.synchronized(_read);
+
+  static Future<AgentProfiles> _read() async {
+    final value = await AgentConfig._storage.read(key: AgentConfig.preference);
+    if (value == null) return const AgentProfiles.empty();
+    final data = jsonDecode(value) as Map;
+    if (!data.containsKey('profiles')) {
+      // Older chats already refer to the single service as 'legacy'.
+      final legacy = AgentConfig._decode(data);
+      final migrated = AgentProfiles._([legacy]);
+      await migrated._write();
+      return migrated;
+    }
+    final entries = <AgentConfig>[];
+    final ids = <String>{};
+    for (final raw in data['profiles'] as List) {
+      if (raw case {'serviceId': final String id}
+          when id.isNotEmpty && ids.add(id)) {
+        entries.add(AgentConfig._decode(raw));
+      } else {
+        throw const FormatException('Invalid API profiles');
+      }
+    }
+    return AgentProfiles._(entries);
+  }
+
+  static Future<void> setDefault(String id) => _change(id, remove: false);
+  static Future<void> remove(String id) => _change(id, remove: true);
+
+  static Future<void> _change(String id, {required bool remove}) =>
+      _lock.synchronized(() async {
+        final current = await _read();
+        final selected = current.find(id);
+        if (selected == null) throw const AgentFailure('找不到此 API。');
+        await AgentProfiles._([
+          if (!remove) selected,
+          for (final entry in current.entries)
+            if (entry.serviceId != id) entry,
+        ])._write();
+      });
+
+  Future<void> _write() => AgentConfig._storage.write(
+    key: AgentConfig.preference,
+    value: jsonEncode({
+      'profiles': [for (final c in entries) c._encode()],
+    }),
+  );
+}
 
 class AgentConfig {
   const AgentConfig({
     this.baseUrl = '',
     this.model = '',
     this.serviceId = '',
+    this.name = '',
     this.key = '',
     this.engine = SearchEngine.disabled,
     this.searchUrl = '',
@@ -136,14 +216,20 @@ class AgentConfig {
   static const List<int> contextLengthPresets = [4, 8, 16, 32, 64, 128, 256, 0];
 
   final String baseUrl, model, key, searchUrl, searchKey;
-  // Opaque binding for session model choices; never store a key or URL in chat.
+  final String name;
+  String get label =>
+      name.isNotEmpty ? name : Uri.tryParse(baseUrl)?.host ?? '';
+  String get description =>
+      name.isEmpty ? model : '${Uri.tryParse(baseUrl)?.host ?? ''} · $model';
+  // Opaque binding for the session; never store a key or URL in chat.
   final String serviceId;
   static final _control = RegExp(r'[\x00-\x1f\x7f]');
 
-  /// Model IDs may be copied into ordinary chat storage, even when a gateway
-  /// mistakenly echoes part of the request in its list of models.
+  /// A gateway may mistakenly echo request data in its list of models.
   bool acceptsModelId(String id) {
-    if (id.isEmpty || id.contains(_control) || id.contains('://')) return false;
+    if (id.trim().isEmpty || id.contains(_control) || id.contains('://')) {
+      return false;
+    }
     for (final secret in [baseUrl, key, searchKey]) {
       if (id == secret || (secret.length >= 8 && id.contains(secret))) {
         return false;
@@ -170,15 +256,6 @@ class AgentConfig {
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
   String get identity =>
       jsonEncode([serviceId, baseUrl, model, engine.name, searchUrl]);
-
-  AgentConfig forSession(SessionModel? choice) =>
-      choice != null &&
-          configured &&
-          serviceId.isNotEmpty &&
-          choice.serviceId == serviceId &&
-          acceptsModelId(choice.model)
-      ? copyWith(model: choice.model)
-      : this;
 
   /// Explicit API search works on any compatible endpoint. Keep the original
   /// opt-in boundary for people who selected an independent search engine.
@@ -219,6 +296,7 @@ class AgentConfig {
   };
 
   AgentConfig copyWith({
+    String? name,
     String? baseUrl,
     String? model,
     String? key,
@@ -229,14 +307,11 @@ class AgentConfig {
     int? contextLengthK,
     bool? showProcessDetails,
   }) => AgentConfig(
+    name: name ?? this.name,
     baseUrl: baseUrl ?? this.baseUrl,
-    serviceId:
-        (baseUrl == null || baseUrl == this.baseUrl) &&
-            (key == null || key == this.key)
-        ? serviceId
-        : const Uuid().v4(),
+    serviceId: serviceId,
     model: model ?? this.model,
-    key: key ?? this.key,
+    key: key ?? (baseUrl == null || baseUrl == this.baseUrl ? this.key : ''),
     engine: engine ?? this.engine,
     searchUrl: searchUrl ?? this.searchUrl,
     searchKey: searchKey ?? this.searchKey,
@@ -303,10 +378,10 @@ class AgentConfig {
     return base.replace(path: '$prefix/v1beta/models/$id:generateContent');
   }
 
-  static Future<AgentConfig> load() async {
-    final value = await _storage.read(key: preference);
-    if (value == null) return const AgentConfig();
-    final data = jsonDecode(value) as Map;
+  static Future<AgentConfig> load({SessionModel? choice}) async =>
+      (await AgentProfiles.load()).resolve(choice);
+
+  factory AgentConfig._decode(Map data) {
     final search = (data['search'] as Map?) ?? const {};
     final rawEngine = search['type']?.toString() ?? SearchEngine.disabled.name;
     final engine = SearchEngine.values.firstWhere(
@@ -325,10 +400,13 @@ class AgentConfig {
       _ => defaultContextLengthK,
     };
     return AgentConfig(
+      name: data['name']?.toString() ?? '',
       baseUrl: data['baseUrl']?.toString() ?? '',
       // A legacy installation has one existing service. Editing its URL or
       // key allocates a fresh ID, just like a newly configured one.
-      serviceId: data['serviceId']?.toString() ?? 'legacy',
+      serviceId: (data['serviceId']?.toString().isNotEmpty ?? false)
+          ? data['serviceId'].toString()
+          : 'legacy',
       model: data['model']?.toString() ?? '',
       key: data['key']?.toString() ?? '',
       engine: engine,
@@ -340,32 +418,64 @@ class AgentConfig {
     );
   }
 
-  /// Returns the stored configuration, including the binding for a new service.
-  Future<AgentConfig> save() async {
-    if (baseUrl.isNotEmpty) endpoint(baseUrl);
-    if (engine == SearchEngine.native && !configured) {
+  void _validate() {
+    if (!configured) {
       throw const AgentFailure('请填写服务地址和模型名称。');
     }
+    endpoint(baseUrl);
+    if (!acceptsModelId(model)) throw const AgentFailure('请填写有效的模型名称。');
     if (engine == SearchEngine.searxng) endpoint(searchUrl);
     if (engine == SearchEngine.tavily && searchKey.isEmpty) {
       throw const AgentFailure('请填写 Tavily 搜索密钥。');
     }
-    final binding = serviceId.isEmpty ? const Uuid().v4() : serviceId;
-    await _storage.write(
-      key: preference,
-      value: jsonEncode({
-        'baseUrl': baseUrl,
-        'serviceId': binding,
-        'model': model,
-        'key': key,
-        'reasoningEffort': reasoningEffort.name,
-        'contextLengthK': contextLengthK,
-        'showProcessDetails': showProcessDetails,
-        'search': {'type': engine.name, 'url': searchUrl, 'apiKey': searchKey},
-      }),
-    );
-    return serviceId.isEmpty ? load() : this;
   }
+
+  Map<String, Object> _encode() => {
+    'name': name,
+    'baseUrl': baseUrl,
+    'serviceId': serviceId,
+    'model': model,
+    'key': key,
+    'reasoningEffort': reasoningEffort.name,
+    'contextLengthK': contextLengthK,
+    'showProcessDetails': showProcessDetails,
+    'search': {'type': engine.name, 'url': searchUrl, 'apiKey': searchKey},
+  };
+
+  /// A stale editor must never overwrite the default or restore a deleted API.
+  Future<AgentConfig> save({AgentConfig? replacing, bool add = false}) =>
+      AgentProfiles._lock.synchronized(() async {
+        _validate();
+        final profiles = await AgentProfiles._read();
+        final next = [...profiles.entries];
+        var index = next.length;
+        AgentConfig? old;
+        if (!add && (next.isNotEmpty || serviceId.isNotEmpty)) {
+          index = next.indexWhere((entry) => entry.serviceId == serviceId);
+          if (index < 0 ||
+              replacing == null ||
+              jsonEncode(next[index]._encode()) !=
+                  jsonEncode(replacing._encode())) {
+            throw const AgentFailure('此 API 已更改，请重新打开后再编辑。');
+          }
+          old = next.removeAt(index);
+        }
+        final changed =
+            old == null ||
+            old.baseUrl != baseUrl ||
+            old.key != key ||
+            old.searchUrl != searchUrl ||
+            old.searchKey != searchKey;
+        final saved = changed
+            ? AgentConfig._decode({
+                ..._encode(),
+                'serviceId': const Uuid().v4(),
+              })
+            : this;
+        next.insert(index, saved);
+        await AgentProfiles._(next)._write();
+        return saved;
+      });
 }
 
 /// One transport per operation. No shared cookies, authorization or log hooks.

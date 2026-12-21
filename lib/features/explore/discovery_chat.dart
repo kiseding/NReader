@@ -100,6 +100,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   final _sessionStore = ChatSessionStore();
 
   List<AiChatSession> _sessions = [];
+  bool _restoringSession = false;
   late AiChatSession _activeSession = _sessionStore.newSession();
   final List<AiChatTurn> _turns = [];
 
@@ -141,9 +142,20 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// 已在软件中启用的书源站点键（host|kind）。
   Set<String> _enabledSourceKeys = {};
 
-  AgentConfig _defaultConfig = const AgentConfig();
-  AgentConfig get _config =>
-      _defaultConfig.forSession(_activeSession.modelChoice);
+  AgentProfiles _profiles = const AgentProfiles.empty();
+  AgentConfig get _profileConfig =>
+      _profiles.find(_activeSession.apiId) ?? const AgentConfig();
+  AgentConfig get _config {
+    final profile = _profileConfig;
+    final model = _activeSession.apiModel;
+    if (model == null) return profile;
+    return profile.acceptsModelId(model)
+        ? profile.copyWith(model: model)
+        : const AgentConfig();
+  }
+
+  bool get _needsReselection =>
+      _activeSession.modelChoice != null && !_config.configured;
   CancelToken? _token;
   String? _pending;
   String? _error;
@@ -214,31 +226,39 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     } catch (_) {}
   }
 
-  Future<void> _reloadConfig() async {
+  Future<bool> _reloadConfig() async {
     try {
-      final loaded = await AgentConfig.load();
-      if (mounted) setState(() => _defaultConfig = loaded);
-    } catch (_) {}
+      final loaded = await AgentProfiles.load();
+      if (mounted) setState(() => _profiles = loaded);
+      return true;
+    } catch (_) {
+      if (mounted) setState(() => _profiles = const AgentProfiles.empty());
+      return false;
+    }
   }
 
   Future<void> _loadSessions() async {
+    _restoringSession = true;
+    final initialId = _activeSession.id;
     try {
       final list = await _sessionStore.loadAll();
       final activeId = await _sessionStore.getActiveSessionId();
-      if (!mounted) return;
-      setState(() {
-        _sessions = list;
-        if (list.isNotEmpty) {
-          final target = activeId == null
-              ? list.first
-              : list.where((s) => s.id == activeId).firstOrNull ?? list.first;
-          _activeSession = target;
-          _turns
-            ..clear()
-            ..addAll(target.turns);
-        }
-      });
-    } catch (_) {}
+      if (!mounted || _activeSession.id != initialId) return;
+      _sessions = list;
+      if (list.isNotEmpty) {
+        final target = activeId == null
+            ? list.first
+            : list.where((s) => s.id == activeId).firstOrNull ?? list.first;
+        _activeSession = target;
+        _turns
+          ..clear()
+          ..addAll(target.turns);
+      }
+    } catch (_) {
+      if (mounted) _error = '无法读取会话，请重新打开对话。';
+    } finally {
+      if (mounted) setState(() => _restoringSession = false);
+    }
   }
 
   Future<void> _persistActiveSession() async {
@@ -477,7 +497,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         _error = switch (switchSource) {
           true =>
             error is CatalogFailure ? error.message : '暂时找不到可核对的其他来源，保留原书源和进度。',
-          false => '暂时无法确认更新，已保留原目录。',
+          false => error is CatalogFailure ? error.message : '暂时无法确认更新，已保留原目录。',
           null => '无法打开这本书，请检查书架与下载内容。',
         };
       }
@@ -877,54 +897,85 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   Future<void> _openAgentSettings() =>
       _page(AgentSettingsPage(createServices: widget.createServices));
 
-  Future<void> _quickPickModel() async {
+  Future<void> _quickPickApi() async {
     final sessionId = _activeSession.id;
     bool canChange() =>
         _activeSession.id == sessionId &&
         _token == null &&
         _sourceRequests.isEmpty;
     try {
-      final saved = await AgentConfig.load();
+      final profiles = await AgentProfiles.load();
       if (!mounted || !canChange()) return;
-      setState(() => _defaultConfig = saved);
-      if (!saved.configured) {
+      setState(() => _profiles = profiles);
+      if (profiles.entries.every((profile) => !profile.configured)) {
         await _openAgentSettings();
         return;
       }
-      final choice = _activeSession.modelChoice;
-      final selected = await pickAgentModel(
+      final selected = await pickAgentApi(
         context,
-        saved,
-        sessionModel: choice?.serviceId == saved.serviceId ? choice!.model : '',
-        createServices: widget.createServices,
+        profiles,
+        sessionApiId: _activeSession.apiId,
       );
       if (!mounted || selected == null || !canChange()) return;
-      final current = await AgentConfig.load();
+      final current = await AgentProfiles.load();
       if (!mounted || !canChange()) return;
-      setState(() => _defaultConfig = current);
-      if (!current.configured || current.serviceId != saved.serviceId) {
-        AppNotice.of(context).show('AI 服务已更改，请重新选择模型。');
+      setState(() => _profiles = current);
+      if (selected.isEmpty) {
+        if (_activeSession.modelChoice == null) {
+          return;
+        }
+        setState(() {
+          _error = null;
+          _activeSession = _activeSession.copyWith(useDefaultModel: true);
+        });
+        await _persistActiveSession();
         return;
       }
-      final next = selected.isEmpty
-          ? null
-          : (serviceId: saved.serviceId, model: selected);
-      if (choice == next) return;
+      final config = current.find(selected);
+      if (config == null || !config.configured) {
+        AppNotice.of(context).show('API 已更改或尚未配置，请重新选择。');
+        return;
+      }
+      final selectedModel = await pickAgentModel(
+        context,
+        config,
+        sessionModel: _activeSession.apiId == selected
+            ? _activeSession.apiModel
+            : null,
+        sessionSelection: true,
+        createServices: widget.createServices,
+      );
+      if (!mounted || selectedModel == null || !canChange()) return;
+      final latest = await AgentProfiles.load();
+      if (!mounted || !canChange()) return;
+      setState(() => _profiles = latest);
+      final latestConfig = latest.find(selected);
+      if (latestConfig == null ||
+          latestConfig.identity != config.identity ||
+          selectedModel.isNotEmpty &&
+              !latestConfig.acceptsModelId(selectedModel)) {
+        AppNotice.of(context).show('所选 API 已更改，请重新选择 API 和模型。');
+        return;
+      }
+      final next = (
+        serviceId: selected,
+        model: selectedModel.isEmpty ? null : selectedModel,
+      );
+      if (_activeSession.modelChoice == next) return;
       setState(() {
-        _activeSession = _activeSession.copyWith(
-          modelChoice: next,
-          useDefaultModel: next == null,
-        );
+        _error = null;
+        _activeSession = _activeSession.copyWith(modelChoice: next);
       });
       await _persistActiveSession();
     } catch (_) {
       if (mounted && canChange()) {
-        AppNotice.of(context).show('无法读写模型设置，请重试。');
+        AppNotice.of(context).show('无法读取 API 设置，请重试。');
       }
     }
   }
 
   Future<void> _quickPickReasoning() async {
+    final profile = _profileConfig;
     final selected = await showAppActionSheet<ReasoningEffort>(
       context: context,
       title: '思考等级',
@@ -942,16 +993,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     if (!mounted || selected == null || selected == _config.reasoningEffort) {
       return;
     }
-    try {
-      final next = (await AgentConfig.load()).copyWith(
-        reasoningEffort: selected,
-      );
-      await next.save();
-      await _reloadConfig();
-    } catch (_) {}
+    await _saveProfile(profile, profile.copyWith(reasoningEffort: selected));
   }
 
   Future<void> _quickPickContextLength() async {
+    final profile = _profileConfig;
     final selected = await showAppActionSheet<int>(
       context: context,
       title: '上下文长度',
@@ -968,13 +1014,19 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     if (!mounted || selected == null || selected == _config.contextLengthK) {
       return;
     }
+    await _saveProfile(profile, profile.copyWith(contextLengthK: selected));
+  }
+
+  Future<void> _saveProfile(AgentConfig original, AgentConfig next) async {
     try {
-      final next = (await AgentConfig.load()).copyWith(
-        contextLengthK: selected,
-      );
-      await next.save();
-      await _reloadConfig();
-    } catch (_) {}
+      await next.save(replacing: original);
+    } catch (e) {
+      if (mounted) {
+        AppNotice.of(context)
+            .show(e is AgentFailure ? e.message : '无法保存 API 设置，请重试。');
+      }
+    }
+    if (mounted) await _reloadConfig();
   }
 
   Future<void> _openSessionsSheet() async {
@@ -1052,12 +1104,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           if (mounted) {
             setState(() {
               _sessions = list;
-              if (_activeSession.id == session.id) {
-                _cancelSourceRequests();
-                _activeSession = _sessionStore.newSession();
-                _turns.clear();
-              }
             });
+            if (_activeSession.id == session.id) _newSession();
           }
           return list;
         },
@@ -1073,12 +1121,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           if (mounted) {
             setState(() {
               _sessions = list;
-              if (!_activeSession.isPinned) {
-                _cancelSourceRequests();
-                _activeSession = _sessionStore.newSession();
-                _turns.clear();
-              }
             });
+            if (!_activeSession.isPinned) _newSession();
           }
           return list;
         },
@@ -1215,7 +1259,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   Future<void> _send([String? choice, ChatReply? explicit]) async {
     final text = choice ?? _draft.text.trim();
-    if (text.isEmpty || _token != null) return;
+    if (text.isEmpty || _token != null || _restoringSession) return;
     if (widget.shelfMode && explicit == null) {
       final command = AiShelf.maintenance(text);
       if (command != null) {
@@ -1272,10 +1316,13 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
       // 提前加载 AI 配置，便于在上下文超限时调用模型自动压缩早期对话。
       if (widget.ask == null && !(explicit != null && widget.lookup != null)) {
-        final saved = await AgentConfig.load();
+        final loaded = await _reloadConfig();
         if (!mounted || token.isCancelled) return;
-        setState(() => _defaultConfig = saved);
-        final config = _config;
+        if (!loaded) {
+          _error = '无法读取 API 设置，请检查安全存储后重试。';
+          return;
+        }
+        final config = _profiles.resolve(_activeSession.modelChoice);
         if (!config.configured) {
           _error = '请先配置 AI 服务，再发送消息。';
           await _openAgentSettings();
@@ -2737,6 +2784,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       required String tooltip,
       required VoidCallback? onTap,
       bool highlighted = false,
+      bool translate = true,
     }) {
       return Padding(
         padding: const EdgeInsets.only(right: 6),
@@ -2784,7 +2832,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         ),
                         const SizedBox(width: 5),
                         Text(
-                          context.ui(label),
+                          translate ? context.ui(label) : label,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w500,
@@ -2804,9 +2852,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       );
     }
 
-    final modelLabel = _config.model.trim().isNotEmpty
-        ? _config.model.trim()
-        : '配置模型';
+    final apiLabel = _config.configured
+        ? '${_config.label.isEmpty ? 'API' : _config.label} · ${_config.model}'
+        : _needsReselection
+        ? '重新选择 API'
+        : '配置 API';
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -2817,25 +2867,29 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             label: _config.reasoningEffort.label,
             tooltip: '思考等级',
             highlighted: _config.reasoningEffort != ReasoningEffort.auto,
-            onTap: busy ? null : _quickPickReasoning,
+            onTap: busy || _restoringSession || !_config.configured
+                ? null
+                : _quickPickReasoning,
           ),
           pill(
             icon: Icons.forum_outlined,
             label: AgentConfig.contextLengthLabel(_config.contextLengthK),
             tooltip: '上下文长度',
-            onTap: busy ? null : _quickPickContextLength,
+            onTap: busy || _restoringSession || !_config.configured
+                ? null
+                : _quickPickContextLength,
           ),
           pill(
             icon: Icons.smart_toy_outlined,
-            label: modelLabel.length > 18
-                ? '${modelLabel.substring(0, 18)}…'
-                : modelLabel,
-            tooltip: _config.configured ? '切换当前会话模型' : 'AI 模型设置',
-            highlighted:
-                !_config.configured ||
-                _activeSession.modelChoice?.serviceId ==
-                    _defaultConfig.serviceId,
-            onTap: busy || _sourceRequests.isNotEmpty ? null : _quickPickModel,
+            label: apiLabel,
+            translate: !_config.configured,
+            tooltip: _config.configured || _needsReselection
+                ? '切换当前会话 API'
+                : 'AI 服务设置',
+            highlighted: !_config.configured || _activeSession.apiId != null,
+            onTap: busy || _restoringSession || _sourceRequests.isNotEmpty
+                ? null
+                : _quickPickApi,
           ),
         ],
       ),
@@ -2950,6 +3004,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                           tooltip: context.ui(busy ? '停止' : '发送'),
                           onPressed: busy
                               ? () => _token?.cancel()
+                              : _restoringSession
+                              ? null
                               : () => _send(),
                           icon: Icon(
                             busy

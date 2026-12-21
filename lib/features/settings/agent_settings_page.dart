@@ -17,8 +17,15 @@ import 'package:night_reader/shared/widgets/skeleton/grouped_list_skeleton.dart'
 import 'agent_model_picker.dart';
 
 class AgentSettingsPage extends StatefulWidget {
-  const AgentSettingsPage({super.key, this.createServices});
+  const AgentSettingsPage({
+    super.key,
+    this.createServices,
+    this.profileId,
+    this.addProfile = false,
+  });
   final AgentServices Function(AgentConfig)? createServices;
+  final String? profileId;
+  final bool addProfile;
   @override
   State<AgentSettingsPage> createState() => _AgentSettingsPageState();
 }
@@ -26,6 +33,7 @@ class AgentSettingsPage extends StatefulWidget {
 class _AgentSettingsPageState extends State<AgentSettingsPage> {
   final _url = TextEditingController(),
       _key = TextEditingController(),
+      _name = TextEditingController(),
       _model = TextEditingController(),
       _search = TextEditingController(),
       _searchKey = TextEditingController();
@@ -41,7 +49,9 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   static const _contextPresets = AgentConfig.contextLengthPresets;
 
   AgentConfig _original = const AgentConfig();
+  AgentProfiles _profiles = const AgentProfiles.empty();
   bool get _dirty =>
+      _name.text != _original.name ||
       _url.text != _original.baseUrl ||
       _key.text != _original.key ||
       _model.text != _original.model ||
@@ -57,6 +67,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   int _contextLengthK = AgentConfig.defaultContextLengthK;
   bool _showProcessDetails = false;
   bool _ready = false, _saving = false, _testing = false;
+  bool _loadFailed = false;
   bool _obscureKey = true;
   String? _testResult;
   bool _testSuccess = false;
@@ -65,14 +76,24 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   @override
   void initState() {
     super.initState();
+    for (final c in [_name, _url, _key, _model, _search, _searchKey]) {
+      c.addListener(_edited);
+    }
     _load();
   }
 
   Future<void> _load() async {
     try {
-      final config = await AgentConfig.load();
+      final profiles = await AgentProfiles.load();
       if (!mounted) return;
+      final config = widget.addProfile
+          ? const AgentConfig()
+          : profiles.find(widget.profileId) ??
+                (throw const AgentFailure('此 API 已删除，请返回设置页重新选择。'));
+      _profiles = profiles;
+      _obscureKey = true;
       _original = config;
+      _name.text = config.name;
       _url.text = config.baseUrl;
       _key.text = config.key;
       _model.text = config.model;
@@ -82,14 +103,15 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       _reasoningEffort = config.reasoningEffort;
       _contextLengthK = config.contextLengthK;
       _showProcessDetails = config.showProcessDetails;
-    } catch (_) {
-      if (mounted) AppNotice.of(context).show('无法读取设置，请重新填写。');
-    }
-    if (mounted) {
-      for (final c in [_url, _key, _model, _search, _searchKey]) {
-        c.addListener(_edited);
-      }
-      setState(() => _ready = true);
+      setState(() {
+        _ready = true;
+        _loadFailed = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadFailed = true);
+      AppNotice.of(context)
+          .show(e is AgentFailure ? e.message : '无法读取 API 设置，请重试。');
     }
   }
 
@@ -112,13 +134,14 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
   @override
   void dispose() {
     _testToken?.cancel();
-    for (final c in [_url, _key, _model, _search, _searchKey]) {
+    for (final c in [_name, _url, _key, _model, _search, _searchKey]) {
       c.dispose();
     }
     super.dispose();
   }
 
   AgentConfig _draftConfig() => _original.copyWith(
+    name: _name.text.trim(),
     baseUrl: _url.text.trim(),
     model: _model.text.trim(),
     key: _key.text.trim(),
@@ -296,13 +319,10 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     setState(() => _saving = true);
     try {
       final config = _draftConfig();
-      if (!config.configured &&
-          (config.key.isNotEmpty ||
-              config.baseUrl.isNotEmpty ||
-              config.model.isNotEmpty)) {
-        throw const AgentFailure('请填写服务地址和模型名称。');
-      }
-      final saved = await config.save();
+      final saved = await config.save(
+        replacing: widget.addProfile ? null : _original,
+        add: widget.addProfile,
+      );
       if (mounted) Navigator.of(context).pop(saved);
     } catch (e) {
       if (mounted) {
@@ -313,9 +333,75 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     }
   }
 
+  Future<void> _openProfile({AgentConfig? profile, bool add = false}) async {
+    await Navigator.of(context).push<AgentConfig>(
+      MaterialPageRoute(
+        builder: (_) => AgentSettingsPage(
+          createServices: widget.createServices,
+          profileId: profile?.serviceId,
+          addProfile: add,
+        ),
+      ),
+    );
+    if (mounted) await _load();
+  }
+
+  Future<void> _manageProfile(AgentConfig profile) async {
+    final action = await showAppActionSheet<String>(
+      context: context,
+      title: profile.label.isEmpty ? 'API' : profile.label,
+      actions: [
+        const AppSheetAction(value: 'edit', label: '编辑 API'),
+        if (_profiles.primary.serviceId != profile.serviceId)
+          const AppSheetAction(value: 'default', label: '设为默认 API'),
+        const AppSheetAction(
+          value: 'delete',
+          label: '删除 API',
+          destructive: true,
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (action == 'edit') {
+      await _openProfile(profile: profile);
+      return;
+    }
+    if (action == 'delete') {
+      final confirmed = await showAppConfirm(
+        context: context,
+        title: '删除此 API？',
+        message: '使用此 API 的会话会保留对话记录，并提示重新选择 API。',
+        confirmLabel: '删除',
+        irreversible: true,
+      );
+      if (!confirmed || !mounted) return;
+    }
+    try {
+      if (action == 'default') {
+        await AgentProfiles.setDefault(profile.serviceId);
+      } else {
+        await AgentProfiles.remove(profile.serviceId);
+      }
+      await _load();
+    } catch (_) {
+      if (mounted) AppNotice.of(context).show('无法更新 API 列表，请重试。');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (_loadFailed) {
+      return Scaffold(
+        appBar: const GlassNavHeader(title: 'AI 服务'),
+        body: Center(
+          child: TextButton(
+            onPressed: _load,
+            child: Text(context.ui('重新读取 API 设置')),
+          ),
+        ),
+      );
+    }
     return DiscardChangesScope(
       dirty: _dirty,
       blocked: _saving,
@@ -325,6 +411,53 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
         body: GroupedListView(
           ready: _ready,
           children: [
+            if (widget.profileId == null && !widget.addProfile)
+              GroupedSection(
+                header: '已保存的 API',
+                children: [
+                  for (var i = 0; i < _profiles.entries.length; i++)
+                    GroupedRow(
+                      leading: GroupedIconTile(
+                        i == 0 ? Icons.star_rounded : Icons.cloud_outlined,
+                        tint: i == 0 ? AppTint.azurite : AppTint.moss,
+                      ),
+                      title: _profiles.entries[i].label.isEmpty
+                          ? 'API ${i + 1}'
+                          : _profiles.entries[i].label,
+                      translateTitle: false,
+                      translateSubtitle: false,
+                      subtitle: _profiles.entries[i].description,
+                      value: i == 0 ? '默认' : null,
+                      onTap: _saving || _dirty
+                          ? null
+                          : () => _manageProfile(_profiles.entries[i]),
+                    ),
+                  GroupedRow(
+                    leading: const GroupedIconTile(
+                      Icons.add_rounded,
+                      tint: AppTint.azurite,
+                    ),
+                    title: '添加 API',
+                    onTap: _saving || _dirty
+                        ? null
+                        : () => _openProfile(add: true),
+                  ),
+                ],
+              ),
+            GroupedSection(
+              header: widget.addProfile
+                  ? '添加 API'
+                  : widget.profileId != null
+                  ? '编辑 API'
+                  : '默认 API',
+              children: [
+                GroupedTextFieldRow(
+                  label: 'API 名称',
+                  controller: _name,
+                  hintText: '例如：个人网关',
+                ),
+              ],
+            ),
             GroupedSection(
               header: 'OpenAI 兼容服务',
               children: [
@@ -463,21 +596,23 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     (
                       heading: '模型请求',
                       items: [
-                        '检测可用模型会使用当前填写的地址和密钥请求模型列表，不发送对话。可用「测试模型连接」验证基本对话，找书还需要模型支持工具调用。',
+                        '检测可用模型会使用当前 API 的地址和密钥请求模型列表，不发送对话。可用「测试模型连接」验证基本对话，找书还需要模型支持工具调用。',
                         '发送当前问题与设定上限内的最近历史对话。找书时模型会查看公开网站标题、目录链接结构与图片分组信息，正文与图片校验在手机本地完成。',
                       ],
                     ),
                     (
                       heading: '跨站搜索',
                       items: [
-                        '「默认」只把搜索关键词发给你配置的 AI 服务或网关。服务需要支持联网搜索并返回来源，自动匹配接口时可能请求两次并产生费用。选择独立引擎时，支持的官方 DeepSeek 和 OpenAI 端点优先用 API 搜索，失败或无结果才转给所选引擎；聚合网关直接用所选引擎。手机直接核对章节，确认后才加入书架。',
+                        '「默认」只把搜索关键词发给当前会话选择的 API。服务需要支持联网搜索并返回来源，自动匹配接口时可能请求两次并产生费用。选择独立引擎时，支持的官方 DeepSeek 和 OpenAI 端点优先用 API 搜索，失败或无结果才转给所选引擎；聚合网关直接用所选引擎。手机直接核对章节，确认后才加入书架。',
                         '搜索结果先在手机上批量过滤。可在「设置 → 网站过滤器」编辑预设和 AI 添加的站点，过滤规则不会发给模型或搜索引擎。',
                         '有两个以上候选站点时，子代理按站点并行核对，最多同时核对 4 站。需要时会分别调用模型，可能增加费用。点选书卡中的站点即可切换目录，无需重新搜索。',
                       ],
                     ),
                     (
                       heading: '本机安全存储',
-                      items: ['API 密钥仅存储在设备安全存储区，不随备份或云同步上传。修改服务地址会自动清空密钥。'],
+                      items: [
+                        '所有 API 密钥均存储在设备安全存储区，不随备份或云同步上传。修改服务地址会自动清空该 API 的密钥。会话只保存服务识别码和所选模型名称，不保存地址或密钥。',
+                      ],
                     ),
                   ],
                 ),

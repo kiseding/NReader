@@ -166,7 +166,12 @@ class AiChatSession {
   final String id;
   final String title;
   final bool isPinned;
+
+  /// Null follows the global default. This stores only a secure-profile ID
+  /// and optional model name; API URLs and credentials never enter a session.
   final SessionModel? modelChoice;
+  String? get apiId => modelChoice?.serviceId;
+  String? get apiModel => modelChoice?.model;
   final List<AiChatTurn> turns;
 
   /// 超出上下文上限时自动压缩生成的早期对话滚动摘要（仅发给模型，不删除界面展示的历史轮次）。
@@ -203,7 +208,7 @@ class AiChatSession {
     'title': title,
     'isPinned': isPinned,
     if (modelChoice case final choice?)
-      'modelChoice': {'serviceId': choice.serviceId, 'model': choice.model},
+      'modelChoice': {'serviceId': choice.serviceId, 'model': ?choice.model},
     'turns': [for (final t in turns) t.toJson()],
     if (contextSummary.isNotEmpty) 'contextSummary': contextSummary,
     if (summarizedTurnCount > 0) 'summarizedTurnCount': summarizedTurnCount,
@@ -213,15 +218,21 @@ class AiChatSession {
 
   factory AiChatSession.fromJson(Map json) {
     final rawTurns = json['turns'];
+    final choice = json['modelChoice'];
     return AiChatSession(
       id: json['id']?.toString() ?? const Uuid().v4(),
       title: json['title']?.toString() ?? '新对话',
       isPinned: json['isPinned'] == true,
-      modelChoice: switch (json['modelChoice']) {
-        {'serviceId': final String id, 'model': final String model}
-            when id.isNotEmpty && model.trim().isNotEmpty =>
-          (serviceId: id, model: model.trim()),
-        _ => null,
+      modelChoice: switch (choice) {
+        {'serviceId': final String id} when id.isNotEmpty => (
+          serviceId: id,
+          model: choice.containsKey('model')
+              ? (choice['model'] is String ? choice['model'] as String : '')
+              : null,
+        ),
+        null => null,
+        // A damaged explicit choice must not redirect history to the default.
+        _ => (serviceId: '', model: null),
       },
       turns: rawTurns is List
           ? [

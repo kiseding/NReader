@@ -17,6 +17,79 @@ class _Models extends AgentServices {
 }
 
 void main() {
+  testWidgets('設定損壞時不顯示空表單覆蓋原資料，重新讀取後恢復', (t) async {
+    FlutterSecureStorage.setMockInitialValues({AgentConfig.preference: '{'});
+    await t.pumpWidget(const MaterialApp(home: AgentSettingsPage()));
+    await t.pumpAndSettle();
+    expect(find.byType(EditableText), findsNothing);
+    expect(
+      await const FlutterSecureStorage().read(key: AgentConfig.preference),
+      '{',
+    );
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      name: 'Restored',
+      baseUrl: 'https://main.example',
+      model: 'first',
+    ).save();
+    await t.tap(find.text('重新读取 API 设置'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<EditableText>(find.byType(EditableText).first).controller.text,
+      'Restored',
+    );
+  });
+
+  testWidgets('新增、編輯、切換預設和刪除 API，換網址清除原密鑰', (t) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      name: 'Primary',
+      baseUrl: 'https://main.example',
+      model: 'first',
+    ).save();
+    t.view.physicalSize = const Size(460, 1250);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(AppStyle.paper, Brightness.dark),
+        home: const AgentSettingsPage(),
+      ),
+    );
+    await t.pumpAndSettle();
+    Future<void> tap(String text) async {
+      final target = find.text(text).first;
+      await t.ensureVisible(target);
+      await t.pumpAndSettle();
+      await t.tap(target);
+      await t.pumpAndSettle();
+    }
+
+    await tap('添加 API');
+    final fields = find.byType(EditableText);
+    await t.enterText(fields.at(0), 'Backup');
+    await t.enterText(fields.at(1), 'https://backup.example');
+    await t.enterText(fields.at(2), 'placeholder');
+    await t.enterText(fields.at(3), 'second');
+    await tap('保存设置');
+    final added = (await AgentProfiles.load()).entries.last;
+    expect(added.name, 'Backup');
+    await tap('Backup');
+    await tap('编辑 API');
+    await t.enterText(fields.at(1), 'https://next.example');
+    expect(t.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
+    await tap('保存设置');
+    expect((await AgentProfiles.load()).find(added.serviceId), isNull);
+    await tap('Backup');
+    await tap('设为默认 API');
+    expect((await AgentConfig.load()).model, 'second');
+    await tap('Backup');
+    await tap('删除 API');
+    await tap('删除');
+    expect((await AgentProfiles.load()).entries.single.name, 'Primary');
+    expect(t.widget<EditableText>(fields.first).controller.text, 'Primary');
+  });
+
   Future<void> draft(
     WidgetTester tester,
     AgentServices Function(AgentConfig) create,
@@ -30,8 +103,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     final fields = find.byType(EditableText);
-    await tester.enterText(fields.at(0), 'https://example.org/v1');
-    await tester.enterText(fields.at(1), 'example');
+    await tester.enterText(fields.at(0), '测试 API');
+    await tester.enterText(fields.at(1), 'https://example.org/v1');
+    await tester.enterText(fields.at(2), 'example');
     await tester.pumpAndSettle();
     await tester.tap(find.text('检测可用模型'));
     await tester.pump();

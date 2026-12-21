@@ -90,7 +90,7 @@ class MobileCatalog {
   }) async {
     if (token.isCancelled) return [];
     if (search != null) return search!(query, token);
-    final config = (await AgentConfig.load()).forSession(modelChoice);
+    final config = await AgentConfig.load(choice: modelChoice);
     if (token.isCancelled) return [];
     if (endpoint != null && endpoint != config.identity) {
       throw const CatalogFailure('服務已變更，請開新對話。');
@@ -452,7 +452,7 @@ class MobileCatalog {
     final previousActivity = services?.onActivity;
     try {
       if (services == null && PublicBook.mapped(book)) {
-        final config = (await AgentConfig.load()).forSession(modelChoice);
+        final config = await AgentConfig.load(choice: modelChoice);
         if (!config.configured ||
             config.engine == SearchEngine.disabled ||
             endpoint != null && endpoint != config.identity) {

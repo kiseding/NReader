@@ -152,6 +152,27 @@ void main() {
     addTearDown(model.close);
   });
 
+  test('會話的 API 已失效時，手動加入源提示重選，背景生成也不改用預設 API', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      baseUrl: 'https://main.example',
+      model: 'main',
+    ).save();
+    const choice = (serviceId: 'removed', model: 'old');
+    await expectLater(
+      manager.generateAndEnable(seed, modelChoice: choice),
+      throwsA(
+        isA<AgentFailure>().having(
+          (e) => e.message,
+          '提示',
+          contains('重新选择 API'),
+        ),
+      ),
+    );
+    await manager.schedule(seed, modelChoice: choice);
+    expect(await dao.getAllPart(), isEmpty);
+  });
+
   test('預設 128K；保留已存的 4K、32K 和不限', () async {
     expect(const AgentConfig().contextTokenBudget, 131072);
     for (final length in [null, 4, 32, 0]) {

@@ -12,6 +12,7 @@ Future<String?> pickAgentModel(
   BuildContext context,
   AgentConfig config, {
   String? sessionModel,
+  bool sessionSelection = false,
   AgentServices Function(AgentConfig)? createServices,
 }) {
   FocusScope.of(context).unfocus();
@@ -25,20 +26,121 @@ Future<String?> pickAgentModel(
       _ModelPicker(
         config: config,
         sessionModel: sessionModel,
+        sessionSelection: sessionSelection,
         createServices: createServices ?? AgentServices.new,
       ),
     ),
   );
 }
 
+/// Selects a saved API profile for a conversation. The returned value is only
+/// the secure profile ID. Credentials stay in secure storage; the model name
+/// is saved separately with the conversation.
+Future<String?> pickAgentApi(
+  BuildContext context,
+  AgentProfiles profiles, {
+  String? sessionApiId,
+}) {
+  FocusScope.of(context).unfocus();
+  final origin = PopupOrigin.of(context);
+  return pushAppSheet<String>(
+    origin: origin,
+    isScrollControlled: true,
+    useSafeArea: true,
+    shape: const RoundedRectangleBorder(borderRadius: AppRadius.topSheetXl),
+    builder: (_) =>
+        origin.wrap(_ApiPicker(profiles: profiles, sessionApiId: sessionApiId)),
+  );
+}
+
+class _ApiPicker extends StatelessWidget {
+  const _ApiPicker({required this.profiles, this.sessionApiId});
+  final AgentProfiles profiles;
+  final String? sessionApiId;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SafeArea(
+      top: false,
+      child: FractionallySizedBox(
+        heightFactor: .52,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 8, 8, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      context.ui('切换当前会话 API'),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: context.ui('取消'),
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: profiles.entries.length + 1,
+                itemBuilder: (context, row) {
+                  if (row == 0) {
+                    return ListTile(
+                      title: Text(context.ui('跟随默认 API')),
+                      subtitle: Text(
+                        profiles.primary.label.isEmpty
+                            ? context.ui('未配置')
+                            : profiles.primary.label,
+                      ),
+                      trailing: sessionApiId == null
+                          ? Icon(Icons.check_rounded, color: scheme.primary)
+                          : null,
+                      onTap: () => Navigator.of(context).pop(''),
+                    );
+                  }
+                  final index = row - 1;
+                  final api = profiles.entries[index];
+                  final selected = sessionApiId == api.serviceId;
+                  return ListTile(
+                    leading: Icon(
+                      index == 0 ? Icons.star_rounded : Icons.cloud_outlined,
+                      color: index == 0 ? scheme.primary : null,
+                    ),
+                    title: Text(
+                      api.label.isEmpty ? 'API ${index + 1}' : api.label,
+                    ),
+                    subtitle: Text(api.description),
+                    trailing: selected
+                        ? Icon(Icons.check_rounded, color: scheme.primary)
+                        : null,
+                    selected: selected,
+                    onTap: () => Navigator.of(context).pop(api.serviceId),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ModelPicker extends StatefulWidget {
   const _ModelPicker({
     required this.config,
     required this.sessionModel,
+    required this.sessionSelection,
     required this.createServices,
   });
   final AgentConfig config;
   final String? sessionModel;
+  final bool sessionSelection;
   final AgentServices Function(AgentConfig) createServices;
 
   @override
@@ -81,8 +183,8 @@ class _ModelPickerState extends State<_ModelPicker> {
 
   @override
   Widget build(BuildContext context) {
-    final session = widget.sessionModel != null;
-    final current = widget.sessionModel ?? widget.config.model;
+    final session = widget.sessionSelection || widget.sessionModel != null;
+    final current = session ? widget.sessionModel : widget.config.model;
     final scheme = Theme.of(context).colorScheme;
     final query = _query.toLowerCase();
     final models = _models
@@ -160,7 +262,7 @@ class _ModelPickerState extends State<_ModelPicker> {
                       child: ListTile(
                         title: Text(context.ui('跟随默认模型')),
                         subtitle: Text(widget.config.model),
-                        trailing: current.isEmpty
+                        trailing: current == null || current.isEmpty
                             ? Icon(Icons.check_rounded, color: scheme.primary)
                             : null,
                         onTap: () => select(''),

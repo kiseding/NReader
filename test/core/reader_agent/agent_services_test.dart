@@ -114,19 +114,116 @@ void main() {
     expect(network.requests, hasLength(3));
   });
 
-  test('首次儲存回傳可綁定的設定，重存同一服務保留會話選擇', () async {
+  test('可保存多個 API，修改其中一項時保留其他 API', () async {
     FlutterSecureStorage.setMockInitialValues({});
-    const draft = AgentConfig(baseUrl: 'https://example.org/v1', model: 'base');
-    final saved = await draft.save();
-    expect(saved.serviceId, isNotEmpty);
-    final choice = (serviceId: saved.serviceId, model: 'chosen');
-    expect(saved.forSession(choice).model, 'chosen');
-    final updated = await saved.copyWith(model: 'next').save();
-    expect(updated.serviceId, saved.serviceId);
-    expect((await AgentConfig.load()).forSession(choice).model, 'chosen');
+    const firstDraft = AgentConfig(
+      name: '主要服務',
+      baseUrl: 'https://example.org/v1',
+      model: 'base',
+    );
+    final first = await firstDraft.save();
+    final second = await const AgentConfig(
+      name: '備用服務',
+      baseUrl: 'https://backup.example/v1',
+      model: 'backup-model',
+      key: 'credential-sentinel',
+    ).save(add: true);
+
+    expect(first.serviceId, isNotEmpty);
+    expect(second.serviceId, isNot(first.serviceId));
+    expect((await AgentConfig.load()).serviceId, first.serviceId);
+    expect(
+      (await AgentConfig.load(
+        choice: (serviceId: second.serviceId, model: null),
+      )).model,
+      'backup-model',
+    );
+
+    final updated = await first.copyWith(model: 'next').save(replacing: first);
+    final profiles = await AgentProfiles.load();
+    expect(updated.serviceId, first.serviceId);
+    expect(profiles.primary.model, 'next');
+    expect(profiles.entries.map((profile) => profile.serviceId), [
+      first.serviceId,
+      second.serviceId,
+    ]);
+    final secureValue = const FlutterSecureStorage().read(
+      key: AgentConfig.preference,
+    );
+    expect(await secureValue, contains('credential-sentinel'));
   });
 
-  test('舊配置與新配置切換預設模型保持會話選擇，更換網址或金鑰後失效', () async {
+  test('可設定預設項與刪除 API，其他服務識別碼維持不變', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final primary = await const AgentConfig(
+      name: '第一項',
+      baseUrl: 'https://first.example/v1',
+      model: 'first-model',
+    ).save();
+    final secondary = await const AgentConfig(
+      name: '第二項',
+      baseUrl: 'https://second.example/v1',
+      model: 'second-model',
+    ).save(add: true);
+
+    await AgentProfiles.setDefault(secondary.serviceId);
+    expect((await AgentConfig.load()).serviceId, secondary.serviceId);
+    expect(
+      (await AgentConfig.load(
+        choice: (serviceId: primary.serviceId, model: null),
+      )).model,
+      'first-model',
+    );
+
+    await AgentProfiles.remove(primary.serviceId);
+    final remaining = await AgentProfiles.load();
+    expect(remaining.entries, hasLength(1));
+    expect(remaining.primary.serviceId, secondary.serviceId);
+    await expectLater(
+      AgentConfig.load(choice: (serviceId: primary.serviceId, model: null)),
+      throwsA(isA<AgentFailure>()),
+    );
+    await AgentProfiles.remove(secondary.serviceId);
+    expect((await AgentProfiles.load()).entries, isEmpty);
+    expect((await AgentConfig.load()).configured, isFalse);
+    await expectLater(
+      secondary.save(replacing: secondary),
+      throwsA(isA<AgentFailure>()),
+    );
+    expect((await AgentProfiles.load()).entries, isEmpty);
+  });
+
+  test('並行新增不漏項，過期草稿不得覆寫新模型或復原舊綁定', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    const draft = AgentConfig(baseUrl: 'https://test.example', model: 'a');
+    final first = await draft.save();
+    await Future.wait([
+      for (final name in ['b', 'c']) draft.copyWith(name: name).save(add: true),
+    ]);
+    final updated = await first.copyWith(model: 'next').save(replacing: first);
+    await expectLater(
+      first.save(replacing: first),
+      throwsA(isA<AgentFailure>()),
+    );
+    await expectLater(
+      draft.save(replacing: const AgentConfig()),
+      throwsA(isA<AgentFailure>()),
+    );
+    final profiles = await AgentProfiles.load();
+    expect(profiles.entries, hasLength(3));
+    expect(
+      profiles.resolve((serviceId: first.serviceId, model: null)).model,
+      updated.model,
+    );
+    for (final invalid in ['', 'a\nb', 'https://test.example']) {
+      expect(
+        () => profiles.resolve((serviceId: first.serviceId, model: invalid)),
+        throwsA(isA<AgentFailure>()),
+      );
+    }
+  });
+
+  test('舊單配置仍可讀取，變更 URL 或密鑰後舊會話 API 綁定失效', () async {
     FlutterSecureStorage.setMockInitialValues({
       AgentConfig.preference: jsonEncode({
         'baseUrl': 'https://example.org/v1',
@@ -134,31 +231,64 @@ void main() {
       }),
     });
     final original = await AgentConfig.load();
-    final choice = (serviceId: original.serviceId, model: 'chosen');
-    await original.copyWith(model: 'updated', contextLengthK: 8).save();
+    final migratedStorage = await const FlutterSecureStorage().read(
+      key: AgentConfig.preference,
+    );
+    expect(migratedStorage, contains('profiles'));
+    expect(migratedStorage, contains(original.serviceId));
+    var current = await original
+        .copyWith(model: 'updated', contextLengthK: 8)
+        .save(replacing: original);
     final changed = await AgentConfig.load();
-    expect(changed.forSession(choice).model, 'chosen');
-    expect(changed.forSession(null).model, 'updated');
-    for (final next in [
-      changed.copyWith(key: 'new'),
-      changed.copyWith(baseUrl: 'https://example.net'),
+    expect(changed.serviceId, original.serviceId);
+    expect(changed.model, 'updated');
+    expect(changed.contextLengthK, 8);
+    for (final mutate in <AgentConfig Function(AgentConfig)>[
+      (config) => config.copyWith(key: 'new'),
+      (config) => config.copyWith(baseUrl: 'https://example.net'),
+      (config) => config.copyWith(
+        engine: SearchEngine.searxng,
+        searchUrl: 'https://search.example',
+      ),
+      (config) => config.copyWith(searchUrl: 'https://other-search.example'),
+      (config) => config.copyWith(
+        engine: SearchEngine.tavily,
+        searchKey: 'mock-search',
+      ),
+      (config) => config.copyWith(searchKey: 'changed-search'),
     ]) {
-      await next.save();
-      final read = await AgentConfig.load();
-      expect(read.serviceId, next.serviceId);
-      expect(read.serviceId, isNotEmpty);
-      expect(read.forSession(choice).model, 'updated');
-      await read.copyWith(model: 'new-default').save();
-      expect((await AgentConfig.load()).serviceId, read.serviceId);
+      final previous = current;
+      final next = await mutate(previous).save(replacing: previous);
+      final profiles = await AgentProfiles.load();
+      expect(profiles.primary.serviceId, next.serviceId);
+      expect(next.serviceId, isNot(previous.serviceId));
+      await expectLater(
+        AgentConfig.load(choice: (serviceId: previous.serviceId, model: null)),
+        throwsA(isA<AgentFailure>()),
+      );
+      current = await AgentConfig.load();
+      await expectLater(
+        AgentConfig.load(choice: (serviceId: original.serviceId, model: null)),
+        throwsA(isA<AgentFailure>()),
+      );
+      expect(current.serviceId, next.serviceId);
     }
   });
 
-  test('會話選擇會寫入實際對話請求，預設保持不變', () async {
-    const base = AgentConfig(
-      baseUrl: 'https://example.org/v1',
-      serviceId: 'test',
-      model: 'original',
-    );
+  test('選定的 API 會用會話指定的模型與自身密鑰送出請求', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      name: '第一個 API',
+      baseUrl: 'https://first.example/v1',
+      model: 'first-model',
+      key: 'first-credential',
+    ).save();
+    final selected = await const AgentConfig(
+      name: '第二個 API',
+      baseUrl: 'https://selected.example/v1',
+      model: 'selected-model',
+      key: 'selected-credential',
+    ).save(add: true);
     final network = _Network(
       (_) => _json({
         'choices': [
@@ -169,13 +299,19 @@ void main() {
       }),
     );
     final services = AgentServices(
-      base.forSession((serviceId: 'test', model: 'selected')),
+      await AgentConfig.load(
+        choice: (serviceId: selected.serviceId, model: 'session-model'),
+      ),
       client: Dio()..httpClientAdapter = network,
     );
     addTearDown(services.close);
     await services.testConnection(CancelToken());
-    expect((network.requests.single.data as Map)['model'], 'selected');
-    expect(base.model, 'original');
+    expect((network.requests.single.data as Map)['model'], 'session-model');
+    expect(network.requests.single.uri.host, 'selected.example');
+    expect(
+      (network.requests.single.headers['Authorization'] as String),
+      'Bearer selected-credential',
+    );
   });
   test('未選預設檔時，僅官方端點與支援的模型可優先使用 API 自帶搜尋', () {
     expect(
