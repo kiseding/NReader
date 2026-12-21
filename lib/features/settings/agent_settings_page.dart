@@ -14,8 +14,11 @@ import 'package:night_reader/shared/widgets/popups/app_notice.dart';
 import 'package:night_reader/shared/widgets/popups/discard_changes_scope.dart';
 import 'package:night_reader/shared/widgets/skeleton/grouped_list_skeleton.dart';
 
+import 'agent_model_picker.dart';
+
 class AgentSettingsPage extends StatefulWidget {
-  const AgentSettingsPage({super.key});
+  const AgentSettingsPage({super.key, this.createServices});
+  final AgentServices Function(AgentConfig)? createServices;
   @override
   State<AgentSettingsPage> createState() => _AgentSettingsPageState();
 }
@@ -90,7 +93,21 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     }
   }
 
-  void _edited() => setState(() {});
+  AgentConfig? _tested;
+
+  void _edited() => setState(() {
+    final tested = _tested;
+    if (tested != null &&
+        (_url.text.trim() != tested.baseUrl ||
+            _key.text.trim() != tested.key ||
+            _model.text.trim() != tested.model)) {
+      _testToken?.cancel();
+      _testToken = null;
+      _testing = false;
+      _tested = null;
+      _testResult = null;
+    }
+  });
 
   @override
   void dispose() {
@@ -101,7 +118,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     super.dispose();
   }
 
-  AgentConfig _draftConfig() => AgentConfig(
+  AgentConfig _draftConfig() => _original.copyWith(
     baseUrl: _url.text.trim(),
     model: _model.text.trim(),
     key: _key.text.trim(),
@@ -112,6 +129,27 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
     contextLengthK: _contextLengthK,
     showProcessDetails: _showProcessDetails,
   );
+
+  Future<void> _pickModel() async {
+    final config = _draftConfig();
+    try {
+      AgentConfig.endpoint(config.baseUrl);
+      final selected = await pickAgentModel(
+        context,
+        config,
+        createServices: widget.createServices,
+      );
+      if (!mounted ||
+          selected == null ||
+          _url.text.trim() != config.baseUrl ||
+          _key.text.trim() != config.key) {
+        return;
+      }
+      _model.text = selected;
+    } on AgentFailure catch (e) {
+      if (mounted) AppNotice.of(context).show(e.message);
+    }
+  }
 
   Future<void> _pickSearchEngine() async {
     final selected = await showAppActionSheet<SearchEngine>(
@@ -221,12 +259,13 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
       return;
     }
     final token = CancelToken();
+    _tested = config;
     _testToken = token;
     setState(() {
       _testing = true;
       _testResult = null;
     });
-    final services = AgentServices(config);
+    final services = (widget.createServices ?? AgentServices.new)(config);
     try {
       AgentConfig.endpoint(config.baseUrl);
       final res = await services.testConnection(token);
@@ -263,8 +302,8 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
               config.model.isNotEmpty)) {
         throw const AgentFailure('请填写服务地址和模型名称。');
       }
-      await config.save();
-      if (mounted) Navigator.of(context).pop(config);
+      final saved = await config.save();
+      if (mounted) Navigator.of(context).pop(saved);
     } catch (e) {
       if (mounted) {
         AppNotice.of(context).show(e is AgentFailure ? e.message : '无法保存设置。');
@@ -314,6 +353,14 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                   label: '模型',
                   controller: _model,
                   hintText: '支持工具调用的模型（如 gpt-4o / deepseek-chat）',
+                ),
+                GroupedRow(
+                  leading: const GroupedIconTile(
+                    Icons.list_alt_rounded,
+                    tint: AppTint.azurite,
+                  ),
+                  title: '检测可用模型',
+                  onTap: _saving ? null : _pickModel,
                 ),
                 GroupedRow(
                   leading: const GroupedIconTile(
@@ -416,6 +463,7 @@ class _AgentSettingsPageState extends State<AgentSettingsPage> {
                     (
                       heading: '模型请求',
                       items: [
+                        '检测可用模型会使用当前填写的地址和密钥请求模型列表，不发送对话。可用「测试模型连接」验证基本对话，找书还需要模型支持工具调用。',
                         '发送当前问题与设定上限内的最近历史对话。找书时模型会查看公开网站标题、目录链接结构与图片分组信息，正文与图片校验在手机本地完成。',
                       ],
                     ),

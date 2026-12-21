@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/core/comic/local_comic_library.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
@@ -24,7 +25,80 @@ const _reply = '''```json
 {"text":"試試這部","books":[{"title":"星河","author":"小雨","kind":"comic"},{"title":"星河","author":"小雨","kind":"comic"},{"title":"錯誤","kind":"other"}]}
 ```''';
 
+class _ChatModels extends AgentServices {
+  _ChatModels(super.config, this.calls);
+  final List<String> calls;
+  @override
+  Future<List<String>> listModels(CancelToken token) async => ['base', 'other'];
+  @override
+  Future<Map> complete(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools,
+    CancelToken token,
+  ) async {
+    calls.add(config.model);
+    return {'content': 'reply from ${config.model}'};
+  }
+}
+
 void main() {
+  testWidgets('會話模型保留草稿和歷史，實際發送、切會話、重開、切回預設都一致', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      baseUrl: 'https://example.org/v1',
+      model: 'base',
+    ).save();
+    final calls = <String>[];
+    Future<void> open() async {
+      await t.pumpWidget(
+        MaterialApp(
+          home: DiscoveryChat(createServices: (c) => _ChatModels(c, calls)),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    Future<void> tap(Finder finder) async {
+      await t.tap(finder);
+      await t.pumpAndSettle();
+    }
+
+    await open();
+    await t.enterText(find.byType(TextField), 'first');
+    await tap(find.byTooltip('切换当前会话模型'));
+    await tap(find.text('other'));
+    expect(find.text('first'), findsOneWidget);
+    expect(find.text('other'), findsOneWidget);
+    await tap(find.byTooltip('思考等级'));
+    await tap(find.text('低'));
+    expect((await AgentConfig.load()).reasoningEffort, ReasoningEffort.low);
+    expect((await AgentConfig.load()).model, 'base');
+    await tap(find.byIcon(Icons.arrow_upward_rounded));
+    expect(calls, ['other']);
+    expect(
+      (await ChatSessionStore().loadAll()).single.modelChoice?.model,
+      'other',
+    );
+    await tap(find.byTooltip('新对话'));
+    expect(find.text('base'), findsOneWidget);
+    await tap(find.byTooltip('会话列表'));
+    await tap(find.text('first').first);
+    expect(find.text('other'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await open();
+    expect(find.text('other'), findsOneWidget);
+    await tap(find.byTooltip('切换当前会话模型'));
+    await tap(find.text('跟随默认模型'));
+    expect(find.text('base'), findsOneWidget);
+    expect(find.text('reply from other'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'second');
+    await tap(find.byIcon(Icons.arrow_upward_rounded));
+    expect(calls, ['other', 'base']);
+    final session = (await ChatSessionStore().loadAll()).single;
+    expect(session.modelChoice, isNull);
+    expect(session.turns, hasLength(2));
+  });
   group('从已保存的对话加入源', () {
     final uri = Uri.parse('https://books.example/novel');
     final blocked = SourceVerificationRequired(uri: uri, statusCode: 403);

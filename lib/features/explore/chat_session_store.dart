@@ -154,6 +154,7 @@ class AiChatSession {
     required this.id,
     required this.title,
     this.isPinned = false,
+    this.modelChoice,
     this.turns = const [],
     this.contextSummary = '',
     this.summarizedTurnCount = 0,
@@ -165,6 +166,7 @@ class AiChatSession {
   final String id;
   final String title;
   final bool isPinned;
+  final SessionModel? modelChoice;
   final List<AiChatTurn> turns;
 
   /// 超出上下文上限时自动压缩生成的早期对话滚动摘要（仅发给模型，不删除界面展示的历史轮次）。
@@ -178,6 +180,8 @@ class AiChatSession {
   AiChatSession copyWith({
     String? title,
     bool? isPinned,
+    SessionModel? modelChoice,
+    bool useDefaultModel = false,
     List<AiChatTurn>? turns,
     String? contextSummary,
     int? summarizedTurnCount,
@@ -186,6 +190,7 @@ class AiChatSession {
     id: id,
     title: title ?? this.title,
     isPinned: isPinned ?? this.isPinned,
+    modelChoice: useDefaultModel ? null : modelChoice ?? this.modelChoice,
     turns: turns ?? this.turns,
     contextSummary: contextSummary ?? this.contextSummary,
     summarizedTurnCount: summarizedTurnCount ?? this.summarizedTurnCount,
@@ -197,6 +202,8 @@ class AiChatSession {
     'id': id,
     'title': title,
     'isPinned': isPinned,
+    if (modelChoice case final choice?)
+      'modelChoice': {'serviceId': choice.serviceId, 'model': choice.model},
     'turns': [for (final t in turns) t.toJson()],
     if (contextSummary.isNotEmpty) 'contextSummary': contextSummary,
     if (summarizedTurnCount > 0) 'summarizedTurnCount': summarizedTurnCount,
@@ -210,6 +217,12 @@ class AiChatSession {
       id: json['id']?.toString() ?? const Uuid().v4(),
       title: json['title']?.toString() ?? '新对话',
       isPinned: json['isPinned'] == true,
+      modelChoice: switch (json['modelChoice']) {
+        {'serviceId': final String id, 'model': final String model}
+            when id.isNotEmpty && model.trim().isNotEmpty =>
+          (serviceId: id, model: model.trim()),
+        _ => null,
+      },
       turns: rawTurns is List
           ? [
               for (final item in rawTurns)

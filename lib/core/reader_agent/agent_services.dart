@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:uuid/uuid.dart';
 import 'package:xml/xml.dart';
 
 import '../chinese/chinese_utils.dart';
@@ -112,10 +113,13 @@ class AgentActivity {
 
 typedef AgentActivityCallback = void Function(AgentActivity activity);
 
+typedef SessionModel = ({String serviceId, String model});
+
 class AgentConfig {
   const AgentConfig({
     this.baseUrl = '',
     this.model = '',
+    this.serviceId = '',
     this.key = '',
     this.engine = SearchEngine.disabled,
     this.searchUrl = '',
@@ -132,6 +136,22 @@ class AgentConfig {
   static const List<int> contextLengthPresets = [4, 8, 16, 32, 64, 128, 256, 0];
 
   final String baseUrl, model, key, searchUrl, searchKey;
+  // Opaque binding for session model choices; never store a key or URL in chat.
+  final String serviceId;
+  static final _control = RegExp(r'[\x00-\x1f\x7f]');
+
+  /// Model IDs may be copied into ordinary chat storage, even when a gateway
+  /// mistakenly echoes part of the request in its list of models.
+  bool acceptsModelId(String id) {
+    if (id.isEmpty || id.contains(_control) || id.contains('://')) return false;
+    for (final secret in [baseUrl, key, searchKey]) {
+      if (id == secret || (secret.length >= 8 && id.contains(secret))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   final SearchEngine engine;
   final ReasoningEffort reasoningEffort;
 
@@ -148,7 +168,17 @@ class AgentConfig {
       '当前 API 未提供可用的联网搜索或来源引用。请检查模型和网关支持，或改选 Bing、SearXNG 或 Tavily。';
   static const _storage = FlutterSecureStorage();
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
-  String get identity => jsonEncode([baseUrl, model, engine.name, searchUrl]);
+  String get identity =>
+      jsonEncode([serviceId, baseUrl, model, engine.name, searchUrl]);
+
+  AgentConfig forSession(SessionModel? choice) =>
+      choice != null &&
+          configured &&
+          serviceId.isNotEmpty &&
+          choice.serviceId == serviceId &&
+          acceptsModelId(choice.model)
+      ? copyWith(model: choice.model)
+      : this;
 
   /// Explicit API search works on any compatible endpoint. Keep the original
   /// opt-in boundary for people who selected an independent search engine.
@@ -200,6 +230,11 @@ class AgentConfig {
     bool? showProcessDetails,
   }) => AgentConfig(
     baseUrl: baseUrl ?? this.baseUrl,
+    serviceId:
+        (baseUrl == null || baseUrl == this.baseUrl) &&
+            (key == null || key == this.key)
+        ? serviceId
+        : const Uuid().v4(),
     model: model ?? this.model,
     key: key ?? this.key,
     engine: engine ?? this.engine,
@@ -291,6 +326,9 @@ class AgentConfig {
     };
     return AgentConfig(
       baseUrl: data['baseUrl']?.toString() ?? '',
+      // A legacy installation has one existing service. Editing its URL or
+      // key allocates a fresh ID, just like a newly configured one.
+      serviceId: data['serviceId']?.toString() ?? 'legacy',
       model: data['model']?.toString() ?? '',
       key: data['key']?.toString() ?? '',
       engine: engine,
@@ -302,7 +340,8 @@ class AgentConfig {
     );
   }
 
-  Future<void> save() async {
+  /// Returns the stored configuration, including the binding for a new service.
+  Future<AgentConfig> save() async {
     if (baseUrl.isNotEmpty) endpoint(baseUrl);
     if (engine == SearchEngine.native && !configured) {
       throw const AgentFailure('请填写服务地址和模型名称。');
@@ -311,10 +350,12 @@ class AgentConfig {
     if (engine == SearchEngine.tavily && searchKey.isEmpty) {
       throw const AgentFailure('请填写 Tavily 搜索密钥。');
     }
+    final binding = serviceId.isEmpty ? const Uuid().v4() : serviceId;
     await _storage.write(
       key: preference,
       value: jsonEncode({
         'baseUrl': baseUrl,
+        'serviceId': binding,
         'model': model,
         'key': key,
         'reasoningEffort': reasoningEffort.name,
@@ -323,6 +364,7 @@ class AgentConfig {
         'search': {'type': engine.name, 'url': searchUrl, 'apiKey': searchKey},
       }),
     );
+    return serviceId.isEmpty ? load() : this;
   }
 }
 
@@ -516,6 +558,28 @@ class AgentServices {
       return message;
     }
     throw const AgentFailure('模型未返回有效的对话结果。');
+  }
+
+  /// List the service's advertised IDs without making any inference requests.
+  Future<List<String>> listModels(CancelToken token) async {
+    final data = await _request(
+      config._apiPath('models'),
+      token,
+      key: config.key,
+      service: '模型列表服务',
+      receiveTimeout: const Duration(seconds: 15),
+    );
+    if (token.isCancelled) throw token.cancelError!;
+    final rows = data['data'];
+    if (rows is! List) throw const AgentFailure('服务未返回兼容的模型列表。');
+    final models = <String>{};
+    for (final row in rows) {
+      if (row case {'id': final String raw}) {
+        final id = raw.trim();
+        if (config.acceptsModelId(id)) models.add(id);
+      }
+    }
+    return models.toList();
   }
 
   /// 测试当前配置的连通性与响应延迟。
