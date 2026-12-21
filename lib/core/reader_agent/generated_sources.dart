@@ -116,7 +116,7 @@ class GeneratedSources {
     AgentServices? agent;
     PublicPages? web;
     try {
-      final config = (await AgentConfig.load()).forSession(modelChoice);
+      final config = await AgentConfig.load(choice: modelChoice);
       if (!config.configured ||
           config.engine == SearchEngine.disabled ||
           endpoint != null && config.identity != endpoint) {
@@ -129,7 +129,7 @@ class GeneratedSources {
         SourceInference(agent, web, token),
         failedSource: failedSource,
         stillConfigured: () async {
-          final current = (await AgentConfig.load()).forSession(modelChoice);
+          final current = await AgentConfig.load(choice: modelChoice);
           return current.identity == config.identity &&
               current.key == config.key &&
               current.searchKey == config.searchKey;
@@ -245,7 +245,7 @@ class GeneratedSources {
         ),
       );
 
-      final config = (await AgentConfig.load()).forSession(modelChoice);
+      final config = await AgentConfig.load(choice: modelChoice);
       if (!config.configured) {
         throw const AgentFailure('请先在设置中配置 AI 服务后再生成书源。');
       }

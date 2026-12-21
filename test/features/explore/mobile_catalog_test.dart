@@ -368,6 +368,32 @@ Disallow: /users/*/private''';
         count: 1,
       ),
     );
+    test('綁定已失效時，跨站搜尋和更新都要求重選，不使用預設服務', () async {
+      await const AgentConfig(
+        baseUrl: 'https://default.example',
+        model: 'default',
+      ).save();
+      final catalog = MobileCatalog(
+        shelf,
+        modelChoice: (serviceId: 'deleted', model: 'other'),
+        openPages: (token) => _Pages(token, html, calls),
+      );
+      final unavailable = throwsA(
+        isA<CatalogFailure>().having(
+          (e) => e.message,
+          '提示',
+          contains('重新选择 API'),
+        ),
+      );
+      await expectLater(
+        catalog.lookup(query('novel'), CancelToken()),
+        unavailable,
+      );
+      final book = PublicBook.create('星河', '', false)
+        ..putVariable('public.mapped', '1');
+      await expectLater(catalog.check(book, CancelToken()), unavailable);
+      expect(calls, isEmpty);
+    });
     for (final fast in [true, false]) {
       test('网站过滤器在预载和 AI 核对前按预设及手动规则排除旧候选（fastPath: $fast）', () async {
         await SiteBlacklist.edit('blocked.example');

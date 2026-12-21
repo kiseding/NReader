@@ -12,24 +12,62 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('會話選擇獨立保存，舊會話、無效資料與清除選擇都跟隨預設', () async {
+  test('會話只保存 API 識別碼和選定模型，舊會話與清除選擇都跟隨預設', () async {
     SharedPreferences.setMockInitialValues({});
     final store = ChatSessionStore();
-    const choice = (serviceId: 'one', model: 'vendor/selected');
-    final first = store.newSession().copyWith(modelChoice: choice);
+    const choice = 'opaque-service-id';
+    const model = 'selected-model';
+    final first = store.newSession().copyWith(
+      modelChoice: (serviceId: choice, model: model),
+    );
+    final serialized = jsonEncode(first.toJson());
+    expect(serialized, contains(choice));
+    expect(serialized, contains(model));
+    expect(serialized, isNot(contains('https://')));
+    expect(serialized, isNot(contains('apiKey')));
     await store.saveSession(first.copyWith(isPinned: true));
     await store.saveSession(store.newSession());
     final restored = await ChatSessionStore().loadAll();
-    expect(restored.first.modelChoice, choice);
+    expect(restored.first.modelChoice, (serviceId: choice, model: model));
     expect(restored.last.modelChoice, isNull);
     final reset = restored.first.copyWith(useDefaultModel: true);
     expect(reset.toJson(), isNot(contains('modelChoice')));
+    expect(jsonEncode(reset.toJson()), isNot(contains('baseUrl')));
+    expect(jsonEncode(reset.toJson()), isNot(contains('key')));
     expect(
       AiChatSession.fromJson({
         ...reset.toJson(),
         'modelChoice': {'model': 'x'},
       }).modelChoice,
-      isNull,
+      (serviceId: '', model: null),
+    );
+    final follow = first.copyWith(
+      modelChoice: (serviceId: choice, model: null),
+    );
+    expect(follow.toJson()['modelChoice'], {'serviceId': choice});
+    expect(
+      AiChatSession.fromJson(follow.toJson()).modelChoice,
+      follow.modelChoice,
+    );
+    expect(
+      AiChatSession.fromJson({
+        'modelChoice': {'serviceId': choice, 'model': 123},
+      }).modelChoice,
+      (serviceId: choice, model: ''),
+    );
+    expect(
+      AiChatSession.fromJson({
+        ...reset.toJson(),
+        'modelChoice': {'serviceId': choice, 'model': 'legacy-model'},
+      }).modelChoice?.serviceId,
+      choice,
+    );
+    expect(
+      AiChatSession.fromJson({
+        ...reset.toJson(),
+        'modelChoice': {'serviceId': choice, 'model': 'legacy-model'},
+      }).modelChoice?.model,
+      'legacy-model',
     );
     await store.saveSession(reset);
     expect((await store.loadAll()).first.modelChoice, isNull);

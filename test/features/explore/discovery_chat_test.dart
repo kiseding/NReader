@@ -29,7 +29,10 @@ class _ChatModels extends AgentServices {
   _ChatModels(super.config, this.calls);
   final List<String> calls;
   @override
-  Future<List<String>> listModels(CancelToken token) async => ['base', 'other'];
+  Future<List<String>> listModels(CancelToken token) async => [
+    'base',
+    'other-model',
+  ];
   @override
   Future<Map> complete(
     List<Map<String, dynamic>> messages,
@@ -42,13 +45,19 @@ class _ChatModels extends AgentServices {
 }
 
 void main() {
-  testWidgets('會話模型保留草稿和歷史，實際發送、切會話、重開、切回預設都一致', (t) async {
+  testWidgets('會話 API 保留草稿和歷史，實際發送、切會話、重開、切回預設都一致', (t) async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     await const AgentConfig(
+      name: 'base',
       baseUrl: 'https://example.org/v1',
       model: 'base',
     ).save();
+    final other = await const AgentConfig(
+      name: 'other',
+      baseUrl: 'https://other.example/v1',
+      model: 'other-default',
+    ).save(add: true);
     final calls = <String>[];
     Future<void> open() async {
       await t.pumpWidget(
@@ -66,38 +75,156 @@ void main() {
 
     await open();
     await t.enterText(find.byType(TextField), 'first');
-    await tap(find.byTooltip('切换当前会话模型'));
+    await tap(find.byTooltip('切换当前会话 API'));
     await tap(find.text('other'));
+    await tap(find.byTooltip('取消'));
+    expect(find.text('base · base'), findsOneWidget);
     expect(find.text('first'), findsOneWidget);
-    expect(find.text('other'), findsOneWidget);
+    expect((await ChatSessionStore().loadAll()), isEmpty);
+    await tap(find.byTooltip('切换当前会话 API'));
+    await tap(find.text('other'));
+    await tap(find.text('other-model'));
+    expect(find.text('first'), findsOneWidget);
+    expect(find.textContaining('other-model'), findsOneWidget);
     await tap(find.byTooltip('思考等级'));
     await tap(find.text('低'));
-    expect((await AgentConfig.load()).reasoningEffort, ReasoningEffort.low);
+    final profiles = await AgentProfiles.load();
+    expect(profiles.primary.reasoningEffort, ReasoningEffort.auto);
+    expect(
+      profiles.find(other.serviceId)?.reasoningEffort,
+      ReasoningEffort.low,
+    );
+    expect(profiles.find(other.serviceId)?.model, 'other-default');
     expect((await AgentConfig.load()).model, 'base');
     await tap(find.byIcon(Icons.arrow_upward_rounded));
-    expect(calls, ['other']);
-    expect(
-      (await ChatSessionStore().loadAll()).single.modelChoice?.model,
-      'other',
-    );
+    expect(calls, ['other-model']);
+    final selectedSession = (await ChatSessionStore().loadAll()).single;
+    expect(selectedSession.modelChoice, (
+      serviceId: other.serviceId,
+      model: 'other-model',
+    ));
     await tap(find.byTooltip('新对话'));
-    expect(find.text('base'), findsOneWidget);
+    expect(find.text('base · base'), findsOneWidget);
     await tap(find.byTooltip('会话列表'));
     await tap(find.text('first').first);
-    expect(find.text('other'), findsOneWidget);
+    expect(find.text('other · other-model'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
     await open();
-    expect(find.text('other'), findsOneWidget);
-    await tap(find.byTooltip('切换当前会话模型'));
-    await tap(find.text('跟随默认模型'));
-    expect(find.text('base'), findsOneWidget);
-    expect(find.text('reply from other'), findsOneWidget);
+    expect(find.text('other · other-model'), findsOneWidget);
+    await tap(find.byTooltip('切换当前会话 API'));
+    await tap(find.text('跟随默认 API'));
+    expect(find.textContaining('base'), findsOneWidget);
+    expect(find.text('reply from other-model'), findsOneWidget);
     await t.enterText(find.byType(TextField), 'second');
     await tap(find.byIcon(Icons.arrow_upward_rounded));
-    expect(calls, ['other', 'base']);
+    expect(calls, ['other-model', 'base']);
     final session = (await ChatSessionStore().loadAll()).single;
     expect(session.modelChoice, isNull);
     expect(session.turns, hasLength(2));
+  });
+
+  testWidgets('會話跟隨指定 API 的預設模型，摘要與回覆使用同一服務，密鑰不進會話', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      baseUrl: 'https://main.example',
+      model: 'main',
+    ).save();
+    final other = await const AgentConfig(
+      baseUrl: 'https://other.example',
+      model: 'other',
+      key: 'mock-value',
+      contextLengthK: 1,
+    ).save(add: true);
+    final store = ChatSessionStore();
+    await t.runAsync(
+      () => store.saveSession(
+        store.newSession().copyWith(
+          modelChoice: (serviceId: other.serviceId, model: null),
+          turns: [
+            for (var i = 0; i < 2; i++)
+              AiChatTurn(
+                id: '$i',
+                question: '问题',
+                raw: '内容' * 500,
+                reply: const ChatReply('回答', []),
+              ),
+          ],
+        ),
+      ),
+    );
+    await other.copyWith(model: 'next').save(replacing: other);
+    final calls = <String>[];
+    final hosts = <String>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: DiscoveryChat(
+          createServices: (c) {
+            hosts.add(c.chat.host);
+            return _ChatModels(c, calls);
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '请继续');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await t.pumpAndSettle();
+    expect(hosts, ['other.example']);
+    expect(calls, ['next', 'next']);
+    final saved = (await store.loadAll()).single;
+    expect(saved.contextSummary, 'reply from next');
+    expect(saved.modelChoice, (serviceId: other.serviceId, model: null));
+    final json = jsonEncode(saved.toJson());
+    expect(json.contains(other.baseUrl), isFalse);
+    expect(json.contains(other.key), isFalse);
+  });
+
+  testWidgets('已選 API 失效、設定讀取失敗時保留草稿且不改投預設或使用快取', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      baseUrl: 'https://main.example',
+      model: 'main',
+    ).save();
+    final other = await const AgentConfig(
+      baseUrl: 'https://other.example',
+      model: 'other',
+    ).save(add: true);
+    final store = ChatSessionStore();
+    await t.runAsync(
+      () => store.saveSession(
+        store.newSession().copyWith(
+          modelChoice: (serviceId: other.serviceId, model: null),
+        ),
+      ),
+    );
+    final calls = <String>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: DiscoveryChat(createServices: (c) => _ChatModels(c, calls)),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('other.example · other'), findsOneWidget);
+    await other.copyWith(key: 'rotated').save(replacing: other);
+    await t.enterText(find.byType(TextField), '草稿');
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await t.pumpAndSettle();
+    expect(find.text('重新选择 API'), findsOneWidget);
+    expect(find.text('草稿'), findsOneWidget);
+    expect(calls, isEmpty);
+    await t.tap(find.byTooltip('切换当前会话 API'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('跟随默认 API'));
+    await t.pumpAndSettle();
+    expect(find.text('main.example · main'), findsOneWidget);
+    FlutterSecureStorage.setMockInitialValues({AgentConfig.preference: '{'});
+    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await t.pumpAndSettle();
+    expect(find.text('草稿'), findsOneWidget);
+    expect(find.text('main.example · main'), findsNothing);
+    expect(calls, isEmpty);
   });
   group('从已保存的对话加入源', () {
     final uri = Uri.parse('https://books.example/novel');
