@@ -5,7 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:xml/xml.dart';
 
 import '../chinese/chinese_utils.dart';
-import '../source/public_pages.dart';
+import 'site_blacklist.dart';
 
 class AgentFailure implements Exception {
   const AgentFailure(this.message, {this.transient = false, this.status});
@@ -503,7 +503,7 @@ class AgentServices {
       final reasoning = (message['reasoning_content'] ?? message['reasoning'])
           ?.toString()
           .trim();
-      if (reasoning != null && reasoning.isNotEmpty) {
+      if (!token.isCancelled && reasoning != null && reasoning.isNotEmpty) {
         onActivity?.call(
           AgentActivity(
             kind: AgentActivityKind.reasoning,
@@ -537,76 +537,6 @@ class AgentServices {
 
   static final _cjk = RegExp(r'[\u3400-\u9fff]');
 
-  /// 百科/社交/视频站点，以及采用付费墙、App 引导或图片加密/拼图保护而无法以公开静态页
-  /// 完整阅读的商业平台主域；在跨站搜索结果中过滤掉，避免占用候选名额或误把试读/引导图当作正文。
-  static const Set<String> _unsupportedHostSuffixes = {
-    // 商业付费/DRM/App 限制漫画与小说平台
-    'ac.qq.com',
-    'manga.bilibili.com',
-    'bilibilicomics.com',
-    'kuaikanmanhua.com',
-    'dongmanmanhua.cn',
-    'webtoons.com',
-    'kanman.com',
-    'manhuatai.com',
-    'mkzhan.com',
-    'zymk.cn',
-    'u17.com',
-    'qidian.com',
-    'jjwxc.net',
-    'fanqienovel.com',
-    'fqnovel.com',
-    'zongheng.com',
-    'faloo.com',
-    '17k.com',
-    'hongxiu.com',
-    'readnovel.com',
-    'xxsy.net',
-    'xs8.cn',
-    'ciweimao.com',
-    'sfacg.com',
-    'weread.qq.com',
-    'book.qq.com',
-    'yuedu.163.com',
-    'ireader.com.cn',
-    'zhangyue.com',
-    'shuqi.com',
-    'heiyan.com',
-    'motie.com',
-    // 百科/影音/社区等非阅读站
-    'baike.baidu.com',
-    'baike.sogou.com',
-    'baike.so.com',
-    'wikipedia.org',
-    'moegirl.org.cn',
-    'douban.com',
-    'zhihu.com',
-    'bilibili.com',
-    'weibo.com',
-    'tieba.baidu.com',
-    'xiaohongshu.com',
-    'youtube.com',
-    'v.qq.com',
-    'iqiyi.com',
-    'youku.com',
-    'mgtv.com',
-    'bgm.tv',
-    'bangumi.tv',
-    'myanimelist.net',
-  };
-
-  /// 判断域名是否属于已知不支持静态公开阅读的商业加密/付费墙或非阅读站点。
-  static bool isUnsupportedPublicHost(String host) {
-    final normalized = host.trim().toLowerCase();
-    if (normalized.isEmpty) return true;
-    for (final suffix in _unsupportedHostSuffixes) {
-      if (normalized == suffix || normalized.endsWith('.$suffix')) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /// Bing RSS reduces some multi-part Chinese queries to the first character.
   /// Keep one leading name phrase; when the known title prefixes a compact
   /// query, collapse it to title plus kind.
@@ -636,6 +566,7 @@ class AgentServices {
   NativeSearch? _workingSearch;
 
   Future<List<Uri>> search(String query, CancelToken token) async {
+    await SiteBlacklist.load();
     final native = config.engine == SearchEngine.disabled
         ? null
         : await _nativeSearch(query, token);
@@ -683,14 +614,8 @@ class AgentServices {
     if (results is! List) throw const AgentFailure('搜索服务未返回结果列表。');
     final urls = <Uri>{};
     for (final row in results) {
-      if (row case {'url': final String value} when value.length <= 4096) {
-        final uri = Uri.tryParse(value)?.removeFragment();
-        if (uri != null &&
-            PublicPages.valid(uri) &&
-            !isUnsupportedPublicHost(uri.host)) {
-          urls.add(uri);
-          if (row['title'] case final String title) searchTitles[uri] = title;
-        }
+      if (row is Map) {
+        _addSearchUrl(urls, row['url'], row['title']);
         if (urls.length == 10) break;
       }
     }
@@ -947,9 +872,7 @@ class AgentServices {
       return;
     }
     final uri = Uri.tryParse(value)?.removeFragment();
-    if (uri == null ||
-        !PublicPages.valid(uri) ||
-        isUnsupportedPublicHost(uri.host)) {
+    if (uri == null || !SiteBlacklist.allows(uri)) {
       return;
     }
     urls.add(uri);

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 
 import 'chat_reply.dart';
 
@@ -72,7 +73,7 @@ class ReaderAgent {
   );
   static final _search = tool(
     'search_web',
-    '搜尋作品名、作者、章號的公開網頁。結果僅是候選來源。',
+    '搜尋作品名、作者、章號的公開網頁。網站過濾器自動傳回不重複的候選網域，尚未核對內容。',
     {
       'query': {'type': 'string', 'maxLength': 200},
     },
@@ -224,28 +225,28 @@ class ReaderAgent {
             ),
           );
         }
-        final urls = allowed
-            ? await services.search(query, token)
-            : const <Uri>[];
+        final batch = await SiteBlacklist.validateResults(
+          allowed ? await services.search(query, token) : const <Uri>[],
+        );
         if (token.isCancelled) throw token.cancelError!;
         if (allowed) {
           onActivity?.call(
             AgentActivity(
               kind: AgentActivityKind.searching,
-              title: 'search_web 返回 ${urls.length} 个候选站点',
-              detail: urls.take(5).map((u) => u.host).join(' · '),
+              title: 'search_web 返回 ${batch.hosts.length} 个候选站点',
+              detail: batch.hosts.take(5).join(' · '),
               done: true,
             ),
           );
         }
         ran = ran || allowed;
-        candidates.addAll(urls);
+        candidates.addAll(batch.pages);
         messages.add({
           'role': 'tool',
           'tool_call_id': id,
           'content': jsonEncode({
             'items': [
-              for (final url in urls) {'host': url.host},
+              for (final host in batch.hosts) {'host': host},
             ],
             'verified': false,
             if (!allowed) 'skipped': true,

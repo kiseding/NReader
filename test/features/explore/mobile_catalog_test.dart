@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -15,6 +16,7 @@ import 'package:night_reader/core/engine/web_book/complete_content_fetcher.dart'
 import 'package:night_reader/core/models/book/book_base.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/source/public_pages.dart';
@@ -62,6 +64,49 @@ class _Model extends AgentServices {
         },
       ],
     };
+  }
+}
+
+class _SiteModel extends _Model {
+  _SiteModel(List<Uri> urls, this.scripts, {this.barrier}) : super(urls, []);
+  final Map<String, _Model> scripts;
+  final Completer<void>? barrier;
+  final fourStarted = Completer<void>();
+  final active = <String, CancelToken>{};
+  @override
+  Future<Map> complete(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools,
+    CancelToken token,
+  ) async {
+    final rows =
+        jsonDecode(messages[1]['content'] as String)['results'] as List;
+    if (rows.isEmpty) {
+      expect(tools.map((t) => t['function']['name']), ['search_web']);
+      return super.complete(messages, tools, token);
+    }
+    final host = rows.map((r) => r['host'] as String).toSet().single;
+    expect(
+      tools.map((t) => t['function']['name']),
+      isNot(contains('search_web')),
+    );
+    active[host] = token;
+    if (active.length == 4 && !fourStarted.isCompleted) fourStarted.complete();
+    if (barrier != null) {
+      if (active.length == scripts.length && !barrier!.isCompleted) {
+        barrier!.complete();
+      }
+      await barrier!.future.timeout(const Duration(seconds: 2));
+    }
+    return scripts[host]!.complete(messages, tools, token);
+  }
+
+  @override
+  void close() {
+    for (final script in scripts.values) {
+      script.close();
+    }
+    super.close();
   }
 }
 
@@ -285,6 +330,7 @@ Disallow: /users/*/private''';
       await getIt.reset();
       setupTestDI();
       SharedPreferences.setMockInitialValues({});
+      SiteBlacklist.resetForTesting();
       FlutterSecureStorage.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       addTearDown(db.close);
@@ -323,6 +369,44 @@ Disallow: /users/*/private''';
       ),
     );
     for (final fast in [true, false]) {
+      test('网站过滤器在预载和 AI 核对前按预设及手动规则排除旧候选（fastPath: $fast）', () async {
+        await SiteBlacklist.edit('blocked.example');
+        final model = _Model(
+          [
+            Uri.parse('https://m.ac.qq.com/book'),
+            Uri.parse('https://new.blocked.example/book'),
+            Uri.parse('https://read.example/book'),
+          ],
+          [
+            (
+              'inspect_pages',
+              {
+                'ids': [0],
+              },
+            ),
+          ],
+        );
+        addTearDown(model.close);
+        final catalog = MobileCatalog(
+          shelf,
+          services: model,
+          fastPath: fast,
+          candidates: [
+            Uri.parse('https://old.blocked.example/book'),
+            Uri.parse('https://tieba.baidu.com/p/1'),
+          ],
+          openPages: (t) => _Pages(t, html, calls),
+        );
+        await expectLater(
+          catalog.lookup(query('novel'), CancelToken()),
+          throwsA(isA<CatalogFailure>()),
+        );
+        expect(calls, isNotEmpty);
+        expect(calls.toSet(), {'https://read.example/book'});
+        expect(model.messagesSeen.first, contains('read.example'));
+        expect(model.messagesSeen.first, isNot(contains('blocked.example')));
+        expect(model.messagesSeen.first, isNot(contains('tieba.baidu.com')));
+      });
       test('沒有其他候選時保留搜尋服務錯誤（fastPath: $fast）', () async {
         final model = _OfflineSearch([], []);
         addTearDown(model.close);
@@ -346,6 +430,287 @@ Disallow: /users/*/private''';
         expect(calls, isEmpty);
       });
     }
+
+    test('不同站点并行核对，单站共享编号空间，结果和缓存独立且可恢复', () async {
+      _Model script() => _Model([], [
+        (
+          'inspect_pages',
+          {
+            'ids': [0, 1],
+          },
+        ),
+        (
+          'arrange_chapters',
+          {
+            'page': 0,
+            'target': 1,
+            'ranges': [
+              [1, 1, 3],
+            ],
+          },
+        ),
+        (
+          'send_to_reader',
+          {
+            'choices': [0],
+          },
+        ),
+      ]);
+      final model = _SiteModel(
+        [
+          Uri.https('a.example', '/book'),
+          Uri.https('b.example', '/book'),
+          Uri.https('a.example', '/other'),
+          Uri.https('ac.qq.com', '/book'),
+        ],
+        {'a.example': script(), 'b.example': script()},
+        barrier: Completer<void>(),
+      );
+      addTearDown(model.close);
+      for (final host in model.scripts.keys) {
+        html['https://$host/book'] =
+            '<h1>星河</h1><main><a href="/3">第三回</a></main>';
+        html['https://$host/3'] =
+            '<h1>第三回</h1><article>${'正文' * 60}$host</article>';
+      }
+      final found = (await MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      ).lookup(query('novel'), CancelToken()))!;
+      expect(model.active.values.toSet(), hasLength(2));
+      expect(model.searches, hasLength(1));
+      expect(found.source, 'a.example');
+      expect(found.alternatives.single.source, 'b.example');
+      for (final item in [found, ...found.alternatives]) {
+        expect(item.inspectedPages.keys.map((url) => url.host).toSet(), {
+          item.source,
+        });
+        expect(item.verifiedText.values.single, contains(item.source));
+        expect(MobileCatalog.sourceSample(item)!.detail.host, item.source);
+      }
+      final restored = ChatCatalog.tryFromJson(
+        jsonDecode(jsonEncode(found.toJson())) as Map,
+      )!;
+      expect(
+        MobileCatalog.sourceSample(restored.alternatives.single)!.chapter.host,
+        'b.example',
+      );
+      expect(restored.alternatives.single.verifiedText, isEmpty);
+      expect(await shelf.books(), isEmpty);
+      final selected = found.alternatives.single;
+      final copy = selected.shelfCopy!;
+      final saved = await shelf.save(
+        copy.info,
+        copy.toc,
+        checkedAgainst: selected.checkedAgainst,
+        verifiedText: selected.verifiedText,
+      );
+      final dao = shelf.provider.chapterDao;
+      final row = (await dao.getByBook(saved.bookUrl)).single;
+      expect(saved.originName, 'b.example');
+      expect(PublicBook.primary(row).host, 'b.example');
+      final store = ReaderChapterContentStore(
+        chapterDao: dao,
+        contentDao: dao.attachedDatabase.readerChapterContentDao,
+      );
+      expect(
+        (await store.getContentEntry(book: saved, chapter: row))!.content,
+        contains('b.example'),
+      );
+    });
+
+    for (final cancel in [true, false]) {
+      test(
+        '六站最多同时核对四站，${cancel ? '取消同时中止四站且不再派工' : '空出名额后继续核对余下站点'}',
+        () async {
+          final urls = [
+            for (var i = 0; i < 6; i++) Uri.https('s$i.example', '/book'),
+          ];
+          final release = Completer<void>();
+          final model = _SiteModel(urls, {
+            for (final url in urls) url.host: _Model([], []),
+          }, barrier: release);
+          addTearDown(model.close);
+          final token = CancelToken();
+          final job = MobileCatalog(
+            shelf,
+            services: model,
+            openPages: (t) => _Pages(t, html, calls),
+          ).lookup(query('novel'), token);
+          final done = expectLater(
+            job,
+            throwsA(cancel ? isA<DioException>() : isA<CatalogFailure>()),
+          );
+          await model.fourStarted.future.timeout(const Duration(seconds: 2));
+          expect(model.active.keys, urls.take(4).map((u) => u.host));
+          if (cancel) {
+            token.cancel();
+          } else {
+            release.complete();
+          }
+          await done.timeout(const Duration(seconds: 2));
+          if (!release.isCompleted) release.complete();
+          expect(model.active, hasLength(cancel ? 4 : 6));
+          expect(model.active.values.every((t) => t.isCancelled), isTrue);
+          expect(await shelf.books(), isEmpty);
+        },
+      );
+    }
+
+    test('多站都未命中后主代理可改用别名，只分派新页面', () async {
+      final initial = [
+        Uri.https('a.example', '/wrong'),
+        Uri.https('b.example', '/wrong'),
+      ];
+      final model = _SiteModel(initial, {
+        for (final host in ['a.example', 'b.example']) host: _Model([], []),
+      });
+      addTearDown(model.close);
+      model.script.add(('search_web', {'query': '星系'}));
+      html['https://a.example/book'] =
+          '<h1>星河</h1><main><a href="/3">第3章</a></main>';
+      html['https://a.example/3'] =
+          '<h1>第3章</h1><article>${'正文' * 60}</article>';
+      final catalog = MobileCatalog(
+        shelf,
+        services: model,
+        fastPath: true,
+        openPages: (t) => _Pages(t, html, calls),
+        onActivity: (event) {
+          if (event.title.startsWith('子代理核对完成')) {
+            initial.add(Uri.https('a.example', '/book'));
+          }
+        },
+      );
+      final result = await catalog.lookup(query('novel'), CancelToken());
+      expect(result!.source, 'a.example');
+      expect(model.searches.toSet(), hasLength(2));
+      expect(
+        model.scripts.values.every((s) => s.messagesSeen.length == 1),
+        isTrue,
+      );
+    });
+
+    test('多个站点按核对章数排序，同数维持搜索顺序', () async {
+      for (final host in ['a.example', 'b.example', 'c.example']) {
+        results.add(Uri.https(host, '/book'));
+        html['https://$host/book'] =
+            '<h1>星河</h1><main><a href="/2">第2章</a><a href="/3">第3章</a></main>';
+        for (final n in [if (host != 'a.example') 2, 3]) {
+          html['https://$host/$n'] =
+              '<h1>第$n章</h1><article>${'正文' * 60}</article>';
+        }
+      }
+      final hit = (await mobile.lookup(
+        CatalogQuery(
+          const ChatReply(
+            '',
+            [(title: '星河', author: '', kind: 'novel')],
+            catalog: true,
+            count: 2,
+          ),
+        ),
+        CancelToken(),
+      ))!;
+      expect(hit.source, 'b.example');
+      expect(hit.alternatives.map((s) => s.source), ['c.example', 'a.example']);
+      expect(hit.alternatives.last.entries, hasLength(1));
+    });
+
+    test('快速通道保留两个可用站，失败站不干扰；锁定的更新章仍阻止旧结果', () async {
+      final model = _Model([
+        for (final host in [
+          'a.example',
+          'www.a.example',
+          'b.example',
+          'bad.example',
+        ])
+          Uri.https(host, '/book'),
+      ], []);
+      addTearDown(model.close);
+      for (final host in ['a.example', 'b.example']) {
+        html['https://$host/book'] =
+            '<h1>星河</h1><main><a href="/3">第3章</a></main>';
+        html['https://$host/3'] = '<h1>第3章</h1><article>${'正文' * 60}</article>';
+      }
+      final catalog = MobileCatalog(
+        shelf,
+        services: model,
+        fastPath: true,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      final hit = (await catalog.lookup(query('novel'), CancelToken()))!;
+      expect(hit.source, 'a.example');
+      expect(hit.alternatives.single.source, 'b.example');
+      expect(model.messagesSeen.single, contains('bad.example'));
+      html['https://bad.example/book'] =
+          '<h1>星河</h1><main><a class="vip" href="/4">第4章</a></main>';
+      final request = query('novel');
+      await expectLater(
+        catalog.lookup(request, CancelToken()),
+        throwsA(isA<CatalogFailure>()),
+      );
+      expect(request.minimumLatest, 4);
+    });
+
+    test('AI 仅可添加已检查的受限页，验证页、无关编号和正常页不受影响', () async {
+      final model = _SiteModel(
+        [
+          for (final host in [
+            'paid.example',
+            'captcha.example',
+            'read.example',
+          ])
+            Uri.https(host, '/book'),
+        ],
+        {
+          for (final host in [
+            'paid.example',
+            'captcha.example',
+            'read.example',
+          ])
+            host: _Model([], [
+              (
+                'inspect_pages',
+                {
+                  'ids': [0, 1, 2],
+                },
+              ),
+              (
+                'block_sites',
+                {
+                  'ids': [0, 1, 2, 999],
+                },
+              ),
+              ('search_web', {'query': '星系'}),
+            ]),
+        },
+      );
+      addTearDown(model.close);
+      html = {
+        'https://paid.example/book': '<div class="paywall">付费阅读</div>',
+        'https://captcha.example/book': '<div class="captcha">验证码</div>',
+        'https://read.example/book': '<h1>星河</h1><a href="/1">第一章</a>',
+      };
+      final catalog = MobileCatalog(
+        shelf,
+        services: model,
+        openPages: (t) => _Pages(t, html, calls),
+      );
+      await expectLater(
+        catalog.lookup(query('novel'), CancelToken()),
+        throwsA(isA<CatalogFailure>()),
+      );
+      expect(
+        SiteBlacklist.entries.where((e) => e.source == 'ai').single.host,
+        'paid.example',
+      );
+      expect(model.searches, hasLength(1));
+      final seen = model.scripts['read.example']!.messagesSeen.last;
+      expect(seen, isNot(contains('paid.example')));
+      expect(seen, contains('read.example'));
+    });
 
     test('工具清單固定可見，尚未編排就送入時回覆清楚狀態', () async {
       const base = 'https://tools.example';

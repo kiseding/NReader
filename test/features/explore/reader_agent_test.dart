@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/core/backup/backup_service.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/sync/settings_sync.dart';
 import 'package:night_reader/features/explore/chat_catalog.dart';
@@ -89,12 +90,18 @@ void main() {
     expect((await SharedPreferences.getInstance()).getKeys(), {
       'ai_repair.service',
     });
-    for (final k in [AgentConfig.preference, 'ai_repair.service']) {
+    for (final k in [
+      AgentConfig.preference,
+      SiteBlacklist.preference,
+      'ai_repair.service',
+    ]) {
       expect(BackupService.deviceOnlyKeys, contains(k));
       expect(SettingsSync.keys, isNot(contains(k)));
     }
   });
   test('跨站工具只將主機名交給模型，金鑰及候選分開', () async {
+    SharedPreferences.setMockInitialValues({});
+    SiteBlacklist.resetForTesting();
     var count = 0;
     final agent = ReaderAgent(
       services((r) {
@@ -103,7 +110,10 @@ void main() {
           expect(r.headers['Authorization'], 'Bearer search-test');
           return json({
             'results': [
+              {'url': 'https://ac.qq.com/comic/1'},
+              {'url': 'https://manga.bilibili.com/book'},
               {'url': 'https://book.example/chapters?signature=opaque'},
+              {'url': 'https://book.example/other'},
               {'url': 'https://127.0.0.1/secret'},
               {'url': 'http://book.example/page'},
             ],
@@ -113,7 +123,9 @@ void main() {
         expect(r.headers['Authorization'], 'Bearer model-test');
         if (count++ == 0) return call('search_web', {'query': '星河 第八話'});
         final text = jsonEncode(r.data);
-        expect(text, contains('book.example'));
+        expect('book.example'.allMatches(text), hasLength(1));
+        expect(text, isNot(contains('ac.qq.com')));
+        expect(text, isNot(contains('manga.bilibili.com')));
         expect(text, isNot(contains('opaque')));
         expect(text, isNot(contains('search-test')));
         return call('find_chapters', {
@@ -125,7 +137,11 @@ void main() {
     final reply = ChatReply.parse(await agent.ask(turns, CancelToken()));
     expect(reply.chapter, 8);
     expect(reply.catalog, isTrue);
-    expect(agent.candidates.single.host, 'book.example');
+    expect(agent.candidates.map((u) => u.host), [
+      'book.example',
+      'book.example',
+    ]);
+    expect(count, 2);
   });
   test('同一輪查章與搜尋只執行一次查章，省去重複的外部搜尋', () async {
     var requests = 0;

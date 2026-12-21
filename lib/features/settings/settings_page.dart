@@ -10,6 +10,7 @@ import 'package:night_reader/features/settings/appearance_settings_page.dart';
 import 'package:night_reader/features/settings/backup_sync_page.dart';
 import 'package:night_reader/features/settings/reading_settings_page.dart';
 import 'package:night_reader/features/settings/tts_settings_page.dart';
+import 'package:night_reader/features/settings/website_filter_page.dart';
 import 'package:night_reader/features/source_manager/source_manager_page.dart';
 import 'package:night_reader/shared/navigation/app_page_transition.dart';
 import 'package:night_reader/shared/theme/app_chrome.dart';
@@ -53,14 +54,12 @@ class SettingsPage extends StatelessWidget {
       final saved = await showAppAlert<bool>(
         context: rowContext,
         title: '自定义图片加速代理',
-        message:
-            '支持 {url} 与 {ref} 占位符，或直接填写前缀（如 https://example.workers.dev/img?url=）',
+        message: '支持 {url} 与 {ref} 占位符，或直接填写前缀（如 https://example.workers.dev/img?url=）',
         content: TextField(
           controller: controller,
           autofocus: true,
           decoration: const InputDecoration(
-            hintText:
-                'https://your-worker.workers.dev/img?url={url}&ref={ref}',
+            hintText: 'https://your-worker.workers.dev/img?url={url}&ref={ref}',
           ),
         ),
         actions: const [
@@ -161,6 +160,12 @@ class SettingsPage extends StatelessWidget {
                 title: 'AI 服务',
                 subtitle: '模型配置、思考等级、上下文与联网搜索',
                 onTap: () => _push(context, const AgentSettingsPage()),
+              ),
+              GroupedRow(
+                leading: const GroupedIconTile(Icons.filter_alt_outlined),
+                title: '网站过滤器',
+                subtitle: '自动过滤搜索结果，管理预设和 AI 添加的站点',
+                onTap: () => _push(context, const WebsiteFilterPage()),
               ),
             ],
           ),

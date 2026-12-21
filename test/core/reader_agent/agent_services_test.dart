@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/site_blacklist.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _Network implements HttpClientAdapter {
   _Network(this.reply);
@@ -33,6 +35,10 @@ ResponseBody _json(Object value, [int status = 200]) => ResponseBody.fromString(
 );
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    SiteBlacklist.resetForTesting();
+  });
   test('未選預設檔時，僅官方端點與支援的模型可優先使用 API 自帶搜尋', () {
     expect(
       const AgentConfig(
@@ -673,5 +679,141 @@ void main() {
       ),
     );
     expect(adapter.requests, isEmpty);
+  });
+
+  test('独立搜索结果在返回前按网站过滤器规则排除主域名及子域名', () async {
+    await SiteBlacklist.edit('paid.example.com', reason: 'VIP');
+    final adapter = _Network((request) {
+      expect(request.uri.host, 'www.bing.com');
+      return ResponseBody.fromString(
+        '''<rss><channel>
+          <item><title>收费</title><link>https://chapter.paid.example.com/a</link></item>
+          <item><title>公开</title><link>https://free.example.org/book</link></item>
+        </channel></rss>''',
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/rss+xml; charset=utf-8'],
+        },
+      );
+    });
+    final services = AgentServices(
+      const AgentConfig(
+        baseUrl: 'https://proxy.example/v1',
+        model: 'custom',
+        engine: SearchEngine.bing,
+      ),
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    final found = await services.search('星河', CancelToken());
+    expect(found, [Uri.parse('https://free.example.org/book')]);
+    expect(services.searchTitles[found.single], '公开');
+  });
+
+  test('原生搜索先排除前十个受限结果，再保留十条有效来源和标题', () async {
+    await SiteBlacklist.edit('paid.example.com');
+    final adapter = _Network(
+      (request) => _json({
+        'search_results': [
+          for (final host in ['m.paid.example.com', 'open.example.org'])
+            for (var i = 0; i < 12; i++)
+              {'url': 'https://$host/book/$i', 'title': '书 $i'},
+        ],
+      }),
+    );
+    final services = AgentServices(
+      const AgentConfig(
+        baseUrl: 'https://proxy.example/v1',
+        model: 'deepseek-flash',
+        engine: SearchEngine.native,
+      ),
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    final found = await services.search('星河', CancelToken());
+    expect(found, hasLength(10));
+    expect(found.every((u) => u.host == 'open.example.org'), isTrue);
+    expect(services.searchTitles.keys, orderedEquals(found));
+    expect(
+      adapter.requests.single.data.toString(),
+      isNot(contains('paid.example.com')),
+    );
+  });
+
+  test('链接导入只读取公开文件，不发送鉴权或已有名单', () async {
+    await SiteBlacklist.edit('existing.example');
+    final adapter = _Network((request) {
+      expect(request.uri.toString(), 'https://list.example/sites.txt');
+      expect(request.data, isNull);
+      expect(request.headers, isNot(contains('Authorization')));
+      expect(request.followRedirects, isFalse);
+      return ResponseBody.fromString('login.example\npaid.example', 200);
+    });
+    expect(
+      await SiteBlacklist.importUrl(
+        'https://list.example/sites.txt',
+        CancelToken(),
+        client: Dio()..httpClientAdapter = adapter,
+      ),
+      2,
+    );
+    expect(SiteBlacklist.entries, hasLength(SiteBlacklist.presets.length + 3));
+  });
+
+  test('链接导入取消或超过 2 MB 均不合并部分内容', () async {
+    const link = 'https://list.example/sites.txt';
+    await SiteBlacklist.load();
+    final before = SiteBlacklist.exportJson();
+    await expectLater(
+      SiteBlacklist.importUrl(
+        link,
+        CancelToken()..cancel(),
+        client: Dio()..httpClientAdapter = _Network((_) => fail('已取消')),
+      ),
+      throwsA(isA<DioException>()),
+    );
+    await expectLater(
+      SiteBlacklist.importUrl(
+        link,
+        CancelToken(),
+        client: Dio()
+          ..httpClientAdapter = _Network(
+            (_) => ResponseBody.fromString(
+              'extra.example\n${' ' * (2 * 1024 * 1024)}',
+              200,
+            ),
+          ),
+      ),
+      throwsFormatException,
+    );
+    expect(SiteBlacklist.exportJson(), before);
+  });
+
+  test('SearXNG 先排除预设，移除后下一次搜索立即生效', () async {
+    final adapter = _Network(
+      (r) => _json({
+        'results': [
+          for (var i = 0; i < 10; i++) {'url': 'https://tieba.baidu.com/p/$i'},
+          {'url': 'https://read.example/book'},
+        ],
+      }),
+    );
+    final services = AgentServices(
+      const AgentConfig(
+        engine: SearchEngine.searxng,
+        searchUrl: 'https://search.example',
+      ),
+      client: Dio()..httpClientAdapter = adapter,
+    );
+    addTearDown(services.close);
+    expect(
+      (await services.search('星河', CancelToken())).single.host,
+      'read.example',
+    );
+    await SiteBlacklist.remove('tieba.baidu.com');
+    expect(
+      (await services.search('星河', CancelToken())).first.host,
+      'tieba.baidu.com',
+    );
   });
 }

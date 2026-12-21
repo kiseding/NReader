@@ -36,8 +36,13 @@ class PublicPageHttpException implements Exception {
 /// Public HTML and comic pages have a separate client. No source rules,
 /// automatic redirects, stored cookies, login headers or model credentials.
 class PublicPages {
-  PublicPages(this.token, {Dio? client, this.respectRobots = false})
-    : _client = client ?? _create();
+  PublicPages(
+    this.token, {
+    Dio? client,
+    this.respectRobots = false,
+    this.maxDocumentBytes = 3000000,
+  }) : _client = client ?? _create();
+  final int maxDocumentBytes;
   final CancelToken? token;
   final Dio _client;
   final bool respectRobots;
@@ -250,7 +255,7 @@ class PublicPages {
         ? 512000
         : image
         ? 16000000
-        : 3000000;
+        : maxDocumentBytes;
     await for (final chunk in response.data!.stream) {
       if (token?.isCancelled == true) throw token!.cancelError!;
       if (bytes.length + chunk.length > max) {

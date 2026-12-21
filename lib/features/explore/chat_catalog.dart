@@ -112,7 +112,21 @@ class ChatCatalog {
     this.checkedAgainst,
     this.verifiedText = const {},
     this.inspectedPages = const {},
+    this.alternatives = const [],
   });
+  // One level only: each alternative owns its own directory and page cache.
+  final List<ChatCatalog> alternatives;
+  ChatCatalog withAlternatives(Iterable<ChatCatalog> sites) => ChatCatalog(
+    source,
+    entries,
+    index: index,
+    local: local,
+    shelfCopy: shelfCopy,
+    checkedAgainst: checkedAgainst,
+    verifiedText: verifiedText,
+    inspectedPages: inspectedPages,
+    alternatives: List.unmodifiable(sites),
+  );
   final List<BookChapter>? checkedAgainst;
   final Map<String, String> verifiedText;
 
@@ -136,6 +150,8 @@ class ChatCatalog {
     'source': source,
     if (index != null) 'index': index.toString(),
     'entries': [for (final e in entries) e.toJson()],
+    if (alternatives.isNotEmpty)
+      'alternatives': [for (final site in alternatives) site.toJson()],
     if (shelfCopy case final copy?)
       'shelfCopy': {
         'info': copy.info.toJson(),
@@ -168,11 +184,20 @@ class ChatCatalog {
         }
       }
       final rawIndex = json['index'];
+      final other = json['alternatives'];
       return ChatCatalog(
         json['source']?.toString() ?? '',
         entries,
         index: rawIndex is String ? Uri.tryParse(rawIndex) : null,
         shelfCopy: shelfCopy,
+        alternatives: [
+          if (other is List)
+            for (final item in other.whereType<Map>().take(31))
+              if (!item.containsKey('alternatives'))
+                if (tryFromJson(item) case final site?
+                    when site.entries.isNotEmpty && site.shelfCopy != null)
+                  site,
+        ],
       );
     } catch (_) {
       return null;

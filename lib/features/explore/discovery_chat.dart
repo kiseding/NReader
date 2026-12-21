@@ -102,6 +102,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   /// 内存缓存已核对的 catalog（按 turnId），用于「加入书架」立即保存。
   final Map<String, ChatCatalog> _liveCatalogs = {};
+  final _selectedSite = <String, String>{};
 
   /// 正在展开「思考与执行过程」的 turnId 集合。
   final Set<String> _expandedProcessTurns = {};
@@ -502,7 +503,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       title: copy.info.name,
       kind: copy.info.bookKind.name,
     );
-    if (existing != null) {
+    final otherSite =
+        existing != null && _differentSite(turn, catalog, existing);
+    if (existing != null && !otherSite) {
       await _resume('', url: existing.bookUrl, chapterUrl: chapterUrl);
       return;
     }
@@ -514,7 +517,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         await provider.sourceDao.upsert(PublicBook.source(copy.info));
       }
       if (!mounted) return;
-      final toc = copy.toc;
+      final previewUrl = otherSite
+          ? '${copy.info.bookUrl}#preview-${Uri.encodeComponent(catalog.source)}'
+          : copy.info.bookUrl;
+      final toc = otherSite
+          ? [for (final row in copy.toc) row.copyWith(bookUrl: previewUrl)]
+          : copy.toc;
       final targetUrl = chapterUrl ?? catalog.entries.firstOrNull?.chapterUrl;
       var startIndex = targetUrl == null
           ? 0
@@ -522,6 +530,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (startIndex < 0) startIndex = 0;
 
       final previewBook = copy.info.copyWith(
+        bookUrl: previewUrl,
         isInBookshelf: false,
         group: 0,
         totalChapterNum: toc.length,
@@ -811,6 +820,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       _activeSession = _sessionStore.newSession();
       _turns.clear();
       _liveCatalogs.clear();
+      _selectedSite.clear();
       _liveActivities.clear();
       _expandedProcessTurns.clear();
       _token = null;
@@ -1429,6 +1439,10 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               );
             } else {
               notice = '只找到外部章节链接，暂不支持直接加入书架。';
+            }
+            if (catalog.alternatives.isNotEmpty) {
+              notice =
+                  '已核对 ${catalog.alternatives.length + 1} 个可用站点，点选站点可切换目录。';
             }
             if (reply.chapter == null && count < reply.count) {
               notice = '$notice 目前只找到 $count 个可免费阅读的章节。';
@@ -2125,6 +2139,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   Widget _buildTurn(AiChatTurn turn, bool busy) {
     final liveCatalog = turn.catalog ?? _liveCatalogs[turn.id];
+    final selected =
+        liveCatalog?.alternatives
+            .where((c) => c.source == _selectedSite[turn.id])
+            .firstOrNull ??
+        liveCatalog;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2133,10 +2152,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         if (turn.reply.text.isNotEmpty) _line(turn.reply.text, false),
         if (turn.notice case final notice?) _line(context.ui(notice), false),
         for (final book in turn.reply.books)
-          _buildBookCard(turn, book, liveCatalog, busy),
+          _buildBookCard(turn, book, selected, busy),
       ],
     );
   }
+
+  bool _differentSite(AiChatTurn turn, ChatCatalog catalog, Book saved) =>
+      (turn.catalog ?? _liveCatalogs[turn.id])?.alternatives.isNotEmpty ==
+          true &&
+      (saved.bookUrl != catalog.shelfCopy?.info.bookUrl ||
+          saved.originName != catalog.source);
 
   Widget _buildBookCard(
     AiChatTurn turn,
@@ -2146,13 +2171,19 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final copy = catalog?.shelfCopy;
-    final snapshot = turn.bookSnapshot;
+    final root = turn.catalog ?? _liveCatalogs[turn.id];
+    final multiple = root != null && root.alternatives.isNotEmpty;
+    final snapshot = multiple ? null : turn.bookSnapshot;
     final bookUrl = copy?.info.bookUrl ?? snapshot?.bookUrl;
-    final inShelfBook = _findInShelf(
+    final saved = _findInShelf(
       bookUrl: bookUrl,
       title: book.title,
       kind: book.kind,
     );
+    final inShelfBook =
+        saved != null && catalog != null && _differentSite(turn, catalog, saved)
+        ? null
+        : saved;
     final inShelf = inShelfBook != null;
     final coverUrl =
         inShelfBook?.getDisplayCover() ??
@@ -2170,8 +2201,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       'audio' => '有声书',
       _ => '小说',
     };
-    final sourceHost =
-        copy?.info.originName ?? snapshot?.sourceName ?? catalog?.source;
+    final sourceHost = multiple
+        ? null
+        : copy?.info.originName ?? snapshot?.sourceName ?? catalog?.source;
     final chapterCount = copy?.toc.length ?? snapshot?.chapterCount ?? 0;
     final intro = copy?.info.intro ?? snapshot?.intro;
     final isAdding = _addingTurnIds.contains(turn.id);
@@ -2301,6 +2333,36 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               ),
             ),
           ),
+          if (multiple) ...[
+            Divider(height: 1, color: AppChrome.of(context).separator),
+            for (final site in [root, ...root.alternatives])
+              ListTile(
+                dense: true,
+                selected: site == catalog,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                leading: Icon(
+                  site == catalog
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 20,
+                ),
+                title: Text(
+                  site.source,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  site.select(turn.reply).map((e) => e.title).join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: busy || isAdding || isAddingSource
+                    ? null
+                    : () =>
+                          setState(() => _selectedSite[turn.id] = site.source),
+              ),
+            const SizedBox(height: 8),
+          ],
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
             child: Row(
@@ -2401,14 +2463,20 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                   Expanded(
                     child: FilledButton.tonalIcon(
                       style: compactButtonStyle,
-                      onPressed: busy || isAdding
+                      onPressed: busy || isAdding || saved != null
                           ? null
                           : () => unawaited(_addToShelf(turn, catalog)),
                       icon: isAdding
                           ? const LoadingSpinner(size: 15, strokeWidth: 2)
                           : const Icon(Icons.bookmark_add_outlined, size: 17),
                       label: Text(
-                        context.ui(isAdding ? '加入中…' : '加入书架'),
+                        context.ui(
+                          saved != null
+                              ? '已在书架'
+                              : isAdding
+                              ? '加入中…'
+                              : '加入书架',
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

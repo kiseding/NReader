@@ -28,21 +28,27 @@ const _floors = '[data-floor],[data-post-no],[data-post-number]';
 const _noise =
     'script,style,svg,iframe,noscript,footer,aside,blockquote,q,.quote,.quoted,.reply,.replies,.comment,.comments,.avatar,.signature,.emoji,.smiley,.ad,.advertisement,[data-quote],.post-quote,.post-signature,.reply-list,.comment-list,[hidden]';
 
+/// Distinguish confirmed reading gates from malformed pages and challenges.
+class PublicReadingGate extends FormatException {
+  const PublicReadingGate(super.message);
+}
+
 /// Parse only a static document. Forum pages never fall through to generic
 /// selectors, even if the markup changed and the first post is missing.
 class PublicChapterPage {
   PublicChapterPage(this.uri, String source) : doc = html.parse(source) {
     // Check gates before stripping sidebars or footers. Discard a hidden
     // login dialog as a whole so its links and images cannot become content.
-    if (doc.querySelector('.paywall,[data-paywall],.captcha') != null) {
-      throw const FormatException();
+    if (doc.querySelector('.captcha') != null) throw const FormatException();
+    if (doc.querySelector('.paywall,[data-paywall]') != null) {
+      throw const PublicReadingGate('付费阅读');
     }
     final hiddenGates = <Element>{};
     for (final gate in doc.querySelectorAll(
       'input[type=password],.login-wall',
     )) {
       final hidden = _hiddenContainer(gate);
-      if (hidden == null) throw const FormatException();
+      if (hidden == null) throw const PublicReadingGate('需要登录');
       hiddenGates.add(hidden);
     }
     for (final hidden in hiddenGates) {
@@ -52,7 +58,13 @@ class PublicChapterPage {
       node.remove();
     }
     if (publicRestricted.hasMatch(heading)) {
-      throw const FormatException();
+      if (RegExp(
+        r'[驗验][證证][碼码]|captcha',
+        caseSensitive: false,
+      ).hasMatch(heading)) {
+        throw const FormatException();
+      }
+      throw const PublicReadingGate('付费、试读或登录限制');
     }
   }
   final Uri uri;
@@ -274,6 +286,7 @@ class PublicChapterPage {
     }
     return null;
   }
+
   late final forum =
       RegExp(
         r'/(threads?|forums?|bbs|viewtopic)([./-]|$)',

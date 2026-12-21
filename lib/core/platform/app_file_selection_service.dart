@@ -33,6 +33,10 @@ class AppFileSelectionService {
     allowedExtensions: ['json', 'txt', 'legado'],
   );
 
+  static const _websiteFilterImport = _FileSelectionSpec(
+    allowedExtensions: ['json', 'txt', 'list'],
+  );
+
   /// 書架加入本地書：可以一次選好幾個檔（L1），取消時是空的清單。
   /// 系統選檔器不一定照副檔名篩選，被篩掉的檔名也一起交回，算進匯入失敗。
   Future<({List<String> paths, List<String> rejected})>
@@ -64,6 +68,8 @@ class AppFileSelectionService {
   Future<String?> pickBackupArchivePath() => _pickPath(_backupArchive);
 
   Future<String?> pickBookSourceImportPath() => _pickPath(_bookSourceImport);
+
+  Future<String?> pickWebsiteFilterPath() => _pickPath(_websiteFilterImport);
 
   /// 一次選一個檔的匯入。選到的檔還是要照副檔名再驗一次：系統選檔器的
   /// 篩選不是界線。

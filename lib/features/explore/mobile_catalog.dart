@@ -5,6 +5,7 @@ import 'package:night_reader/core/reader_agent/generated_sources.dart';
 import 'package:night_reader/core/reader_agent/source_inference.dart';
 import 'package:night_reader/core/chinese/chinese_utils.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/source/public_book.dart';
@@ -186,6 +187,8 @@ class MobileCatalog {
       found.source,
       entries,
       shelfCopy: (info: saved, toc: toc),
+      alternatives: found.alternatives,
+      inspectedPages: found.inspectedPages,
     );
   }
 
@@ -198,25 +201,32 @@ class MobileCatalog {
     void Function(String)? onVerifiedText,
   }) async {
     if (!PublicBook.owns(original)) return null;
+    await SiteBlacklist.load();
     final book = original.copyWith();
     final old = await shelf.provider.chapterDao.getByBook(book.bookUrl);
     final web = (openPages ?? PublicPages.new)(token);
     final reader = PublicBook(web);
     final reply = query.reply;
-    final known = PublicBook.indexes(book).where((u) => u.host != excludedHost);
+    final known = SiteBlacklist.filter(
+      PublicBook.indexes(book).where((u) => u.host != excludedHost),
+    );
     final comic = book.bookKind == BookSourceKind.comic;
     final latest = old
         .map(PublicBook.number)
         .whereType<int>()
         .fold(0, (a, b) => a > b ? a : b);
-    Future<ChatCatalog> read(
+    Future<ChatCatalog> collect(
+      PublicBook reader,
+      Book book,
+      CatalogQuery query,
       Iterable<Uri> urls, {
       bool allowPartial = false,
+      void Function(String)? onVerifiedText,
     }) async {
       try {
         final toc = await reader.collect(
           book,
-          urls.where((u) => u.host != excludedHost),
+          SiteBlacklist.filter(urls).where((u) => u.host != excludedHost),
           previous: old,
           chapter: reply.chapter,
           count: reply.count,
@@ -258,7 +268,186 @@ class MobileCatalog {
       }
     }
 
+    Future<ChatCatalog> read(Iterable<Uri> urls, {bool allowPartial = false}) =>
+        collect(
+          reader,
+          book,
+          query,
+          urls,
+          allowPartial: allowPartial,
+          onVerifiedText: onVerifiedText,
+        );
+
+    Future<ChatCatalog> verifySites(
+      Map<String, List<Uri>> groups,
+      AgentServices? agent,
+    ) async {
+      final sites = groups.entries.toList();
+      final verified = List<ChatCatalog?>.filled(sites.length, null);
+      final baseline = query.minimumLatest;
+      final active = <CancelToken>{};
+      final budget = Stopwatch()..start();
+      final limit = Duration(seconds: comic ? 480 : 135);
+      var cursor = 0;
+      AgentFailure? failure;
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.verifying,
+          title: '子代理并行核对 ${sites.length} 个站点',
+          detail: groups.keys.join(' · '),
+        ),
+      );
+      unawaited(
+        token.whenCancel.then((_) {
+          for (final child in active) {
+            child.cancel();
+          }
+        }),
+      );
+
+      Future<void> worker() async {
+        while (!token.isCancelled &&
+            cursor < sites.length &&
+            budget.elapsed < limit) {
+          final i = cursor++;
+          final site = sites[i];
+          final urls = SiteBlacklist.filter(site.value).toList();
+          if (urls.isEmpty) continue;
+          final child = CancelToken();
+          active.add(child);
+          final pages = (openPages ?? PublicPages.new)(child);
+          final local = CatalogQuery(reply)..minimumLatest = baseline;
+          final copy = original.copyWith();
+          final session = PublicBook(pages);
+          Future<ChatCatalog> deliver(Iterable<Uri> batch) =>
+              collect(session, copy, local, batch, allowPartial: true);
+          Future<ChatCatalog> verify() async {
+            if (fastPath || agent == null) {
+              try {
+                final hit = await deliver(agent == null ? urls : urls.take(6));
+                if (local.accepts(hit)) return hit;
+              } on Exception {
+                if (child.isCancelled || agent == null) rethrow;
+              }
+            }
+            if (agent == null || child.isCancelled) {
+              throw const FormatException();
+            }
+            final tools = ReadingTools(
+              agent,
+              session,
+              local,
+              child,
+              onActivity: (event) {
+                if (!child.isCancelled && !token.isCancelled) {
+                  onActivity?.call(event);
+                }
+              },
+            );
+            return tools.run(
+              site.key,
+              urls,
+              (u) => deliver([u]),
+              skipInitialSearch: true,
+              siteAgent: true,
+              prewarmTop: fastPath,
+            );
+          }
+
+          try {
+            final result = await Future.any<ChatCatalog>([
+              verify(),
+              child.whenCancel.then<ChatCatalog>((e) => throw e),
+            ]).timeout(limit - budget.elapsed);
+            if (!token.isCancelled &&
+                local.accepts(result) &&
+                result.entries.every(
+                  (e) =>
+                      e.url != null &&
+                      SiteBlacklist.normalize(e.url!.host) == site.key,
+                )) {
+              verified[i] = result;
+            }
+          } on AgentFailure catch (error) {
+            failure ??= error;
+          } on Exception {
+            // A failed or slow site cannot discard other verified directories.
+          } finally {
+            if (agent == null) reader.inspected.addAll(session.inspected);
+            child.cancel();
+            active.remove(child);
+            pages.close();
+            final seen = local.minimumLatest;
+            if (!token.isCancelled &&
+                seen != null &&
+                seen > (query.minimumLatest ?? 0)) {
+              query.minimumLatest = seen;
+            }
+          }
+        }
+      }
+
+      await Future.wait([
+        for (var i = 0; i < 4 && i < sites.length; i++) worker(),
+      ]);
+      if (token.isCancelled) throw token.cancelError!;
+      // Resolve the latest chapter across *all* agents, including locked ends,
+      // before selecting by coverage and then original search order.
+      final usable = verified
+          .whereType<ChatCatalog>()
+          .where(
+            (result) =>
+                result.entries.every((e) => SiteBlacklist.allows(e.url!)) &&
+                query.accepts(result),
+          )
+          .toList();
+      onActivity?.call(
+        AgentActivity(
+          kind: AgentActivityKind.verifying,
+          title: '子代理核对完成，${usable.length} 个站点可用',
+          done: true,
+        ),
+      );
+      if (usable.isEmpty) {
+        if (failure != null) throw failure!;
+        throw const CatalogFailure('未找到能核对目标章节的免费站点。');
+      }
+      final rank = {for (final (i, item) in usable.indexed) item: i};
+      usable.sort((a, b) {
+        final coverage = b.entries.length.compareTo(a.entries.length);
+        return coverage != 0 ? coverage : rank[a]!.compareTo(rank[b]!);
+      });
+      final best = usable.first;
+      if (best.verifiedText.values.firstOrNull case final text?) {
+        onVerifiedText?.call(text);
+      }
+      return best.withAlternatives(usable.skip(1));
+    }
+
+    Future<ChatCatalog> readCandidates(
+      Iterable<Uri> urls, {
+      bool allowPartial = false,
+    }) async {
+      final groups = ReadingTools.groupSites(urls, excludedHost);
+      if (groups.length > 1 && !updating && excludedHost == null) {
+        try {
+          final hit = await verifySites(groups, null);
+          if (reply.chapter != null ||
+              hit.entries.length >= reply.count ||
+              hit.alternatives.isNotEmpty) {
+            return hit;
+          }
+          // Keep the existing mixed-directory fallback when no individual site
+          // supplies all requested chapters. Reuse the pages just inspected.
+        } on CatalogFailure {
+          if (token.isCancelled) rethrow;
+        }
+      }
+      return read(urls, allowPartial: allowPartial);
+    }
+
     AgentServices? owned;
+    final previousActivity = services?.onActivity;
     try {
       if (services == null && PublicBook.mapped(book)) {
         final config = await AgentConfig.load();
@@ -271,6 +460,7 @@ class MobileCatalog {
       }
       final agent = services ?? owned;
       if (agent != null) {
+        if (onActivity != null) agent.onActivity = onActivity;
         await ChineseUtils.initialize();
         final initial = bingBookQuery(book.name, comic: comic);
         final hint = query.reply.searchTitle;
@@ -301,20 +491,18 @@ class MobileCatalog {
             if (alternate != null && alternate != initial) searchFor(alternate),
           ];
           final batches = await Future.wait(searches);
-          final merged =
-              <Uri>{
-                    ...known,
-                    ...candidates,
-                    for (final batch in batches) ...batch,
-                  }
-                  .where((u) => u.host != excludedHost && PublicPages.valid(u))
-                  .toList();
+          final merged = SiteBlacklist.filter(<Uri>{
+            ...known,
+            ...candidates,
+            for (final batch in batches) ...batch,
+          }).where((u) => u.host != excludedHost).toList();
           if (merged.isEmpty && searchFailure != null) throw searchFailure!;
           preloadedResults = merged;
-          if (merged.isNotEmpty && !token.isCancelled) {
+          final groups = ReadingTools.groupSites(merged, excludedHost);
+          if (groups.length == 1 && !token.isCancelled) {
             try {
               final fastCatalog = await read(
-                merged.take(6),
+                groups.values.single.take(6),
                 allowPartial: true,
               ).timeout(const Duration(seconds: 12));
               if (!token.isCancelled && query.accepts(fastCatalog)) {
@@ -356,6 +544,7 @@ class MobileCatalog {
           alternate: alternate,
           skipInitialSearch: preloadedResults != null,
           prewarmTop: fastPath,
+          verifySites: (groups) => verifySites(groups, agent),
         );
       }
       if (known.isNotEmpty) {
@@ -379,7 +568,10 @@ class MobileCatalog {
           : '第${reply.chapter}${comic ? '話' : '章'}';
       if (candidates.isNotEmpty) {
         try {
-          return await read({...candidates, ...known});
+          return await readCandidates({
+            ...SiteBlacklist.filter(candidates),
+            ...SiteBlacklist.filter(known),
+          });
         } on FormatException {
           if (token.isCancelled) rethrow;
         }
@@ -400,10 +592,10 @@ class MobileCatalog {
         throw const CatalogFailure('搜尋服務沒有回傳可用的網頁來源。請檢查搜尋服務或已啟用的書源。');
       }
       try {
-        return await read({
+        return await readCandidates({
           ...results,
-          ...candidates,
-          ...known,
+          ...SiteBlacklist.filter(candidates),
+          ...SiteBlacklist.filter(known),
         }, allowPartial: !updating);
       } on FormatException {
         if (excludedHost != null) {
@@ -416,6 +608,7 @@ class MobileCatalog {
     } on AgentFailure catch (e) {
       throw CatalogFailure(e.message);
     } finally {
+      services?.onActivity = previousActivity;
       owned?.close();
       web.close();
     }

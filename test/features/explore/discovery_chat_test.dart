@@ -30,8 +30,10 @@ void main() {
     final blocked = SourceVerificationRequired(uri: uri, statusCode: 403);
     Future<void> start(
       WidgetTester t,
-      Future<GeneratedSourceResult> Function(CancelToken) generate,
-    ) async {
+      Future<GeneratedSourceResult> Function(CancelToken) generate, {
+      bool multiple = false,
+      void Function(Uri)? onSample,
+    }) async {
       SharedPreferences.setMockInitialValues({});
       final store = ChatSessionStore();
       final book = PublicBook.create('星河', '', false)..originName = uri.host;
@@ -43,10 +45,27 @@ void main() {
         bookUrl: book.bookUrl,
       );
       PublicBook.mapChapter(row, 1, null);
+      final other = Uri.https('other.example', '/read/1');
+      final second = row.copyWith(
+        url: '$other',
+        title: '第一章 星夜',
+        baseUrl: '${other.resolve('/read')}',
+      );
       final catalog = ChatCatalog(
         uri.host,
         [CatalogEntry(row.title, url: link, chapterUrl: row.url)],
         shelfCopy: (info: book, toc: [row]),
+        alternatives: [
+          if (multiple)
+            ChatCatalog(
+              other.host,
+              [CatalogEntry(second.title, url: other, chapterUrl: second.url)],
+              shelfCopy: (
+                info: book.copyWith(originName: other.host),
+                toc: [second],
+              ),
+            ),
+        ],
       );
       const reply = ChatReply('', [
         (title: '星河', author: '', kind: 'novel'),
@@ -69,15 +88,37 @@ void main() {
       await t.pumpWidget(
         MaterialApp(
           home: DiscoveryChat(
-            generateSource: (sample, token) => generate(token),
+            generateSource: (sample, token) {
+              onSample?.call(sample.chapter);
+              return generate(token);
+            },
           ),
         ),
       );
       await t.pumpAndSettle();
+      if (multiple) {
+        expect(find.text('第1章'), findsNWidgets(2));
+        expect(find.text('第一章 星夜'), findsOneWidget);
+        await t.tap(find.text('other.example'));
+        await t.pumpAndSettle();
+        expect(find.text('第1章'), findsOneWidget);
+        expect(find.text('第一章 星夜'), findsNWidgets(2));
+      }
       await t.tap(find.text('加入源'));
       await t.pump();
     }
 
+    testWidgets('同一书卡切换站点，章节与生成书源所用样本一起切换', (t) async {
+      Uri? selected;
+      await start(
+        t,
+        (_) async => throw const AgentFailure('测试结束'),
+        multiple: true,
+        onSample: (uri) => selected = uri,
+      );
+      await t.pumpAndSettle();
+      expect(selected, Uri.https('other.example', '/read/1'));
+    });
     for (final action in ['取消', '返回', '完成']) {
       testWidgets('$action：仅明确完成后重试一次', (t) async {
         var calls = 0;
