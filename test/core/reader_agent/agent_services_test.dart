@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/reader_agent/site_blacklist.dart';
@@ -35,9 +36,146 @@ ResponseBody _json(Object value, [int status = 200]) => ResponseBody.fromString(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     SiteBlacklist.resetForTesting();
+  });
+  test('模型列表只用目前服務的網址與金鑰，保留閘道路徑、順序和大小寫', () async {
+    final network = _Network(
+      (_) => _json({
+        'data': [
+          {'id': ' vendor/B '},
+          {'id': 'A'},
+          {'id': 'vendor/B'},
+          {'id': 'a'},
+          {'id': 42},
+          null,
+          {'id': ''},
+          {'id': 'x\ny'},
+          {'id': 'test-credential'},
+          {'id': 'prefix-test-credential'},
+          {'id': 'separate'},
+          {'id': 'https://example.org/tenant/v1'},
+        ],
+      }),
+    );
+    for (final path in ['/', '/chat/completions/', '/responses']) {
+      final services = AgentServices(
+        AgentConfig(
+          baseUrl: 'https://example.org/tenant/v1$path',
+          key: 'test-credential',
+          searchKey: 'separate',
+        ),
+        client: Dio()..httpClientAdapter = network,
+      );
+      addTearDown(services.close);
+      expect(await services.listModels(CancelToken()), ['vendor/B', 'A', 'a']);
+      final request = network.requests.last;
+      expect(request.uri.toString(), 'https://example.org/tenant/v1/models');
+      expect(request.method, 'GET');
+      expect(request.data, isNull);
+      expect(request.followRedirects, isFalse);
+      expect(request.headers['Authorization'], 'Bearer test-credential');
+    }
+    expect(network.requests, hasLength(3));
+  });
+
+  test('無金鑰服務、空列表、錯誤格式、認證失敗和取消', () async {
+    final responses = [
+      _json({'data': []}),
+      _json({'data': {}}),
+      _json({'error': 'private'}, 401),
+    ];
+    final network = _Network((_) => responses.removeAt(0));
+    final services = AgentServices(
+      const AgentConfig(baseUrl: 'https://example.org'),
+      client: Dio()..httpClientAdapter = network,
+    );
+    addTearDown(services.close);
+    expect(await services.listModels(CancelToken()), isEmpty);
+    expect(network.requests.single.headers, isNot(contains('Authorization')));
+    await expectLater(
+      services.listModels(CancelToken()),
+      throwsA(isA<AgentFailure>()),
+    );
+    await expectLater(
+      services.listModels(CancelToken()),
+      throwsA(
+        isA<AgentFailure>()
+            .having((e) => e.status, 'status', 401)
+            .having((e) => e.message, 'message', isNot(contains('private'))),
+      ),
+    );
+    await expectLater(
+      services.listModels(CancelToken()..cancel()),
+      throwsA(isA<DioException>()),
+    );
+    expect(network.requests, hasLength(3));
+  });
+
+  test('首次儲存回傳可綁定的設定，重存同一服務保留會話選擇', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    const draft = AgentConfig(baseUrl: 'https://example.org/v1', model: 'base');
+    final saved = await draft.save();
+    expect(saved.serviceId, isNotEmpty);
+    final choice = (serviceId: saved.serviceId, model: 'chosen');
+    expect(saved.forSession(choice).model, 'chosen');
+    final updated = await saved.copyWith(model: 'next').save();
+    expect(updated.serviceId, saved.serviceId);
+    expect((await AgentConfig.load()).forSession(choice).model, 'chosen');
+  });
+
+  test('舊配置與新配置切換預設模型保持會話選擇，更換網址或金鑰後失效', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      AgentConfig.preference: jsonEncode({
+        'baseUrl': 'https://example.org/v1',
+        'model': 'original',
+      }),
+    });
+    final original = await AgentConfig.load();
+    final choice = (serviceId: original.serviceId, model: 'chosen');
+    await original.copyWith(model: 'updated', contextLengthK: 8).save();
+    final changed = await AgentConfig.load();
+    expect(changed.forSession(choice).model, 'chosen');
+    expect(changed.forSession(null).model, 'updated');
+    for (final next in [
+      changed.copyWith(key: 'new'),
+      changed.copyWith(baseUrl: 'https://example.net'),
+    ]) {
+      await next.save();
+      final read = await AgentConfig.load();
+      expect(read.serviceId, next.serviceId);
+      expect(read.serviceId, isNotEmpty);
+      expect(read.forSession(choice).model, 'updated');
+      await read.copyWith(model: 'new-default').save();
+      expect((await AgentConfig.load()).serviceId, read.serviceId);
+    }
+  });
+
+  test('會話選擇會寫入實際對話請求，預設保持不變', () async {
+    const base = AgentConfig(
+      baseUrl: 'https://example.org/v1',
+      serviceId: 'test',
+      model: 'original',
+    );
+    final network = _Network(
+      (_) => _json({
+        'choices': [
+          {
+            'message': {'content': 'OK'},
+          },
+        ],
+      }),
+    );
+    final services = AgentServices(
+      base.forSession((serviceId: 'test', model: 'selected')),
+      client: Dio()..httpClientAdapter = network,
+    );
+    addTearDown(services.close);
+    await services.testConnection(CancelToken());
+    expect((network.requests.single.data as Map)['model'], 'selected');
+    expect(base.model, 'original');
   });
   test('未選預設檔時，僅官方端點與支援的模型可優先使用 API 自帶搜尋', () {
     expect(

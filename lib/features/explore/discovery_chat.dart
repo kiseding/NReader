@@ -20,6 +20,7 @@ import 'package:night_reader/features/bookshelf/bookshelf_provider.dart';
 import 'package:night_reader/features/reader/session/reader_open_target.dart';
 import 'package:night_reader/features/search/search_page.dart';
 import 'package:night_reader/features/settings/agent_settings_page.dart';
+import 'package:night_reader/features/settings/agent_model_picker.dart';
 import 'package:night_reader/features/source_login/public_verification_page.dart';
 import 'package:night_reader/shared/layout/readable_width.dart';
 import 'package:night_reader/shared/navigation/book_open_route.dart';
@@ -70,9 +71,11 @@ class DiscoveryChat extends StatefulWidget {
     this.generateSource,
     this.launcher,
     this.shelfMode = false,
+    this.createServices,
   });
 
   final bool shelfMode;
+  final AgentServices Function(AgentConfig)? createServices;
   final String initialQuery;
   final Future<String> Function(List<AgentMessage>, CancelToken)? ask;
   final CatalogLookup? lookup;
@@ -138,11 +141,13 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// 已在软件中启用的书源站点键（host|kind）。
   Set<String> _enabledSourceKeys = {};
 
-  AgentConfig _config = const AgentConfig();
+  AgentConfig _defaultConfig = const AgentConfig();
+  AgentConfig get _config =>
+      _defaultConfig.forSession(_activeSession.modelChoice);
   CancelToken? _token;
   String? _pending;
   String? _error;
-  String? _endpoint;
+  String? get _endpoint => _config.configured ? _config.identity : null;
   String? _reading;
   List<Book> _books = const [];
 
@@ -212,7 +217,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   Future<void> _reloadConfig() async {
     try {
       final loaded = await AgentConfig.load();
-      if (mounted) setState(() => _config = loaded);
+      if (mounted) setState(() => _defaultConfig = loaded);
     } catch (_) {}
   }
 
@@ -237,8 +242,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   }
 
   Future<void> _persistActiveSession() async {
-    if (!_persistEnabled || _turns.isEmpty) return;
-    final title = _activeSession.title == '新对话'
+    if (!_persistEnabled) return;
+    final title = _turns.isNotEmpty && _activeSession.title == '新对话'
         ? ChatSessionStore.deriveTitle(_turns.first.question)
         : _activeSession.title;
     final updated = _activeSession.copyWith(
@@ -248,7 +253,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     );
     _activeSession = updated;
     final list = await _sessionStore.saveSession(updated);
-    await _sessionStore.setActiveSessionId(updated.id);
+    if (_activeSession.id == updated.id) {
+      await _sessionStore.setActiveSessionId(updated.id);
+    }
     if (mounted) setState(() => _sessions = list);
   }
 
@@ -385,7 +392,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       if (!mounted || book == null || token.isCancelled) return;
       final selected = book;
       if (switchSource != null) {
-        final catalog = MobileCatalog(shelf, endpoint: _endpoint);
+        final catalog = MobileCatalog(
+          shelf,
+          endpoint: _endpoint,
+          modelChoice: _activeSession.modelChoice,
+        );
         if (selected.isLocal) {
           _error = '本地书没有在线书源。';
           return;
@@ -432,7 +443,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
               token,
               explicitSelection: url != null,
               check: PublicBook.owns(selected)
-                  ? (b) => MobileCatalog(shelf).check(b, checking)
+                  ? (b) => MobileCatalog(
+                      shelf,
+                      endpoint: _endpoint,
+                      modelChoice: _activeSession.modelChoice,
+                    ).check(b, checking)
                   : null,
             );
       checking.cancel();
@@ -703,6 +718,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 .generateAndEnable(
                   sample,
                   endpoint: _endpoint,
+                  modelChoice: _activeSession.modelChoice,
                   cancelToken: request,
                   preloadedPages: catalog.inspectedPages,
                   onActivity: (a) {
@@ -824,7 +840,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       _liveActivities.clear();
       _expandedProcessTurns.clear();
       _token = null;
-      _pending = _error = _endpoint = _reading = null;
+      _pending = _error = _reading = null;
     });
     if (_persistEnabled) {
       unawaited(_sessionStore.setActiveSessionId(null));
@@ -858,6 +874,56 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
   }
 
+  Future<void> _openAgentSettings() =>
+      _page(AgentSettingsPage(createServices: widget.createServices));
+
+  Future<void> _quickPickModel() async {
+    final sessionId = _activeSession.id;
+    bool canChange() =>
+        _activeSession.id == sessionId &&
+        _token == null &&
+        _sourceRequests.isEmpty;
+    try {
+      final saved = await AgentConfig.load();
+      if (!mounted || !canChange()) return;
+      setState(() => _defaultConfig = saved);
+      if (!saved.configured) {
+        await _openAgentSettings();
+        return;
+      }
+      final choice = _activeSession.modelChoice;
+      final selected = await pickAgentModel(
+        context,
+        saved,
+        sessionModel: choice?.serviceId == saved.serviceId ? choice!.model : '',
+        createServices: widget.createServices,
+      );
+      if (!mounted || selected == null || !canChange()) return;
+      final current = await AgentConfig.load();
+      if (!mounted || !canChange()) return;
+      setState(() => _defaultConfig = current);
+      if (!current.configured || current.serviceId != saved.serviceId) {
+        AppNotice.of(context).show('AI 服务已更改，请重新选择模型。');
+        return;
+      }
+      final next = selected.isEmpty
+          ? null
+          : (serviceId: saved.serviceId, model: selected);
+      if (choice == next) return;
+      setState(() {
+        _activeSession = _activeSession.copyWith(
+          modelChoice: next,
+          useDefaultModel: next == null,
+        );
+      });
+      await _persistActiveSession();
+    } catch (_) {
+      if (mounted && canChange()) {
+        AppNotice.of(context).show('无法读写模型设置，请重试。');
+      }
+    }
+  }
+
   Future<void> _quickPickReasoning() async {
     final selected = await showAppActionSheet<ReasoningEffort>(
       context: context,
@@ -876,10 +942,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     if (!mounted || selected == null || selected == _config.reasoningEffort) {
       return;
     }
-    final next = _config.copyWith(reasoningEffort: selected);
-    setState(() => _config = next);
     try {
+      final next = (await AgentConfig.load()).copyWith(
+        reasoningEffort: selected,
+      );
       await next.save();
+      await _reloadConfig();
     } catch (_) {}
   }
 
@@ -900,10 +968,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     if (!mounted || selected == null || selected == _config.contextLengthK) {
       return;
     }
-    final next = _config.copyWith(contextLengthK: selected);
-    setState(() => _config = next);
     try {
+      final next = (await AgentConfig.load()).copyWith(
+        contextLengthK: selected,
+      );
       await next.save();
+      await _reloadConfig();
     } catch (_) {}
   }
 
@@ -1202,16 +1272,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
       // 提前加载 AI 配置，便于在上下文超限时调用模型自动压缩早期对话。
       if (widget.ask == null && !(explicit != null && widget.lookup != null)) {
-        final config = await AgentConfig.load();
+        final saved = await AgentConfig.load();
         if (!mounted || token.isCancelled) return;
-        setState(() => _config = config);
+        setState(() => _defaultConfig = saved);
+        final config = _config;
         if (!config.configured) {
           _error = '请先配置 AI 服务，再发送消息。';
-          await _page(const AgentSettingsPage());
+          await _openAgentSettings();
           return;
         }
-        _endpoint = config.identity;
-        services = AgentServices(config);
+        services = (widget.createServices ?? AgentServices.new)(config);
         agent = ReaderAgent(services);
       }
 
@@ -1394,7 +1464,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         agent.services.config.engine != SearchEngine.disabled)
                       MobileCatalog(
                         AiShelf(context.read<BookshelfProvider>()),
-                        endpoint: _endpoint,
+                        endpoint: agent.services.config.identity,
+                        modelChoice: _activeSession.modelChoice,
                         candidates: agent.candidates.toList(),
                         services: agent.services,
                         onActivity: _recordActivity,
@@ -1634,7 +1705,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             onSelected: (action) => switch (action) {
               _Action.library => _library.open(context),
               _Action.sources => _page(const ExplorePage()),
-              _Action.settings => _page(const AgentSettingsPage()),
+              _Action.settings => _openAgentSettings(),
             },
           ),
         ],
@@ -2759,9 +2830,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             label: modelLabel.length > 18
                 ? '${modelLabel.substring(0, 18)}…'
                 : modelLabel,
-            tooltip: 'AI 模型设置',
-            highlighted: !_config.configured,
-            onTap: busy ? null : () => _page(const AgentSettingsPage()),
+            tooltip: _config.configured ? '切换当前会话模型' : 'AI 模型设置',
+            highlighted:
+                !_config.configured ||
+                _activeSession.modelChoice?.serviceId ==
+                    _defaultConfig.serviceId,
+            onTap: busy || _sourceRequests.isNotEmpty ? null : _quickPickModel,
           ),
         ],
       ),
@@ -3220,79 +3294,84 @@ class _SessionsManagerSheetState extends State<_SessionsManagerSheet> {
   Widget _buildSessionTile(AiChatSession session) {
     final scheme = Theme.of(context).colorScheme;
     final active = session.id == widget.activeId;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
         color: active
             ? scheme.primary.withValues(alpha: 0.12)
             : AppChrome.of(context).groupedBackground,
-        borderRadius: AppRadius.cardLg,
-        border: active
-            ? Border.all(color: scheme.primary.withValues(alpha: 0.45))
-            : null,
-      ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
-        leading: Icon(
-          session.isPinned ? Icons.push_pin_rounded : Icons.chat_bubble_outline,
-          size: 20,
-          color: active ? scheme.primary : scheme.onSurfaceVariant,
+        shape: RoundedRectangleBorder(
+          borderRadius: AppRadius.cardLg,
+          side: active
+              ? BorderSide(color: scheme.primary.withValues(alpha: 0.45))
+              : BorderSide.none,
         ),
-        title: Text(
-          session.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-            color: scheme.onSurface,
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+          leading: Icon(
+            session.isPinned
+                ? Icons.push_pin_rounded
+                : Icons.chat_bubble_outline,
+            size: 20,
+            color: active ? scheme.primary : scheme.onSurfaceVariant,
           ),
-        ),
-        subtitle: Text(
-          '${session.turns.length} 轮对话 · ${_formatTime(session.updatedAt)}',
-          style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
-        ),
-        trailing: GlassMenuButton<String>(
-          tooltip: '会话操作',
-          child: const Padding(
-            padding: EdgeInsets.all(8),
-            child: Icon(Icons.more_vert_rounded, size: 20),
+          title: Text(
+            session.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              color: scheme.onSurface,
+            ),
           ),
-          entriesBuilder: (_) => [
-            GlassMenuItem(
-              value: 'pin',
-              label: session.isPinned ? '取消置顶' : '置顶会话',
-              icon: session.isPinned
-                  ? Icons.push_pin_outlined
-                  : Icons.push_pin_rounded,
+          subtitle: Text(
+            '${session.turns.length} 轮对话 · ${_formatTime(session.updatedAt)}',
+            style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+          ),
+          trailing: GlassMenuButton<String>(
+            tooltip: '会话操作',
+            child: const Padding(
+              padding: EdgeInsets.all(8),
+              child: Icon(Icons.more_vert_rounded, size: 20),
             ),
-            const GlassMenuItem(
-              value: 'rename',
-              label: '重命名',
-              icon: Icons.edit_outlined,
-            ),
-            const GlassMenuDivider(),
-            const GlassMenuItem(
-              value: 'delete',
-              label: '删除',
-              icon: Icons.delete_outline_rounded,
-              destructive: true,
-            ),
-          ],
-          onSelected: (action) async {
-            if (action == 'pin') {
-              final next = await widget.onTogglePin(session);
-              if (mounted) setState(() => _list = next);
-            } else if (action == 'rename') {
-              final next = await widget.onRename(session);
-              if (mounted && next != null) setState(() => _list = next);
-            } else if (action == 'delete') {
-              final next = await widget.onDelete(session);
-              if (mounted) setState(() => _list = next);
-            }
-          },
+            entriesBuilder: (_) => [
+              GlassMenuItem(
+                value: 'pin',
+                label: session.isPinned ? '取消置顶' : '置顶会话',
+                icon: session.isPinned
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
+              ),
+              const GlassMenuItem(
+                value: 'rename',
+                label: '重命名',
+                icon: Icons.edit_outlined,
+              ),
+              const GlassMenuDivider(),
+              const GlassMenuItem(
+                value: 'delete',
+                label: '删除',
+                icon: Icons.delete_outline_rounded,
+                destructive: true,
+              ),
+            ],
+            onSelected: (action) async {
+              if (action == 'pin') {
+                final next = await widget.onTogglePin(session);
+                if (mounted) setState(() => _list = next);
+              } else if (action == 'rename') {
+                final next = await widget.onRename(session);
+                if (mounted && next != null) setState(() => _list = next);
+              } else if (action == 'delete') {
+                final next = await widget.onDelete(session);
+                if (mounted) setState(() => _list = next);
+              }
+            },
+          ),
+          onTap: () => widget.onSelect(session),
         ),
-        onTap: () => widget.onSelect(session),
       ),
     );
   }

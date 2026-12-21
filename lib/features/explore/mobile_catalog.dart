@@ -23,6 +23,7 @@ class MobileCatalog {
   MobileCatalog(
     this.shelf, {
     this.endpoint,
+    this.modelChoice,
     this.search,
     this.openPages,
     this.services,
@@ -34,6 +35,7 @@ class MobileCatalog {
   final AgentServices? services;
   final AiShelf shelf;
   final String? endpoint;
+  final SessionModel? modelChoice;
   final Future<List<Uri>> Function(String, CancelToken)? search;
   final PublicPages Function(CancelToken)? openPages;
   final AgentActivityCallback? onActivity;
@@ -44,7 +46,7 @@ class MobileCatalog {
     if (sample == null) return;
     unawaited(
       GeneratedSources(shelf.provider.sourceDao)
-          .schedule(sample, endpoint: endpoint),
+          .schedule(sample, endpoint: endpoint, modelChoice: modelChoice),
     );
   }
 
@@ -88,7 +90,7 @@ class MobileCatalog {
   }) async {
     if (token.isCancelled) return [];
     if (search != null) return search!(query, token);
-    final config = await AgentConfig.load();
+    final config = (await AgentConfig.load()).forSession(modelChoice);
     if (token.isCancelled) return [];
     if (endpoint != null && endpoint != config.identity) {
       throw const CatalogFailure('服務已變更，請開新對話。');
@@ -450,7 +452,7 @@ class MobileCatalog {
     final previousActivity = services?.onActivity;
     try {
       if (services == null && PublicBook.mapped(book)) {
-        final config = await AgentConfig.load();
+        final config = (await AgentConfig.load()).forSession(modelChoice);
         if (!config.configured ||
             config.engine == SearchEngine.disabled ||
             endpoint != null && endpoint != config.identity) {
