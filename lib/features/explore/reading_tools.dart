@@ -303,7 +303,7 @@ class ReadingTools {
           .skip(1)
           .any((item) => item.url != null && publicNumber(item.label) != null);
       if (!hasOpenChapter && initialLinks.length < 8 && !token.isCancelled) {
-        final html = await reader.web
+        final html = await reader.pages
             .render(url)
             .timeout(const Duration(seconds: 10), onTimeout: () => null);
         if (html != null && html.isNotEmpty && !token.isCancelled) {
