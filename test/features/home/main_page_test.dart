@@ -326,17 +326,16 @@ void main() {
       expect(rebuilt, lessThan(30));
     });
 
-    testWidgets('the capsule moves at once; the page rests only the first '
-        'time a tab is shown', (tester) async {
+    testWidgets('the capsule moves at once; the first frame prepares the '
+        'incoming page under the snapshot', (tester) async {
       await tester.pumpWidget(threeTabs());
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('三'));
-      // 第一幀很重（拍快照、排新分頁）；第一次來到「三」時再停
-      // [AppMotion.stillGap]，換頁前的畫面停在原處，膠囊不等、已經往「三」。
+      // 第一幀拍快照、排新分頁；畫完這一幀就開始換頁。
       await tester.pump();
       expect(capsule(tester), 2);
-      await tester.pump(AppMotion.stillGap - const Duration(milliseconds: 10));
+      expect(transition(tester).held, isTrue);
       expect(left(tester), 0);
       // 新分頁原樣畫在舊頁快照底下：字先上過螢幕。
       expect(tester.getRect(find.text('丙0')).left, greaterThanOrEqualTo(0));

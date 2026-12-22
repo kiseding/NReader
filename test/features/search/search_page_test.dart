@@ -65,6 +65,9 @@ void main() {
   late AppDatabase db;
 
   setUp(() async {
+    final dispatcher = TestWidgetsFlutterBinding.instance.platformDispatcher;
+    dispatcher.localeTestValue = const Locale('zh', 'TW');
+    addTearDown(dispatcher.clearLocaleTestValue);
     SharedPreferences.setMockInitialValues({});
     final getIt = GetIt.instance;
     await getIt.reset();
@@ -130,14 +133,14 @@ void main() {
     await prefs.setBool('precision_search', true);
     final provider = await pushSearch(tester);
 
-    // 預設的平移換頁是 0.5 秒：播到一半，書架、分組與紀錄都還沒讀，範圍與
+    // 平移換頁途中，書架、分組與紀錄都還沒讀，範圍與
     // 精準搜尋已經照偏好設定畫。推入的第一幀 Hero 先把新頁放在畫面外量
     // 位置，第二幀才在畫面上。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
     expect(find.textContaining('精選'), findsWidgets);
     expect(provider().precisionSearch, isTrue);
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 90));
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );

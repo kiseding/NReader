@@ -86,6 +86,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(PreferKey.appLockMode, 'onLeave');
     await prefs.setBool(PreferKey.appCoverOnLeave, true);
+    await prefs.setBool(PreferKey.aiMode, true);
     await prefs.setString('sync.space', 'webdav');
     await prefs.setString('sync.webdav.url', 'https://dav.example/dav');
     await prefs.setString('sync.webdav.user', 'me');
@@ -131,6 +132,7 @@ void main() {
     expect(config['reader.fontSize'], 20);
     expect(config.keys, isNot(contains(PreferKey.appLockMode)));
     expect(config.keys, isNot(contains(PreferKey.appCoverOnLeave)));
+    expect(config.keys, isNot(contains(PreferKey.aiMode)));
     for (final key in SyncSettings.spaceKeys) {
       expect(config.keys, isNot(contains(key)), reason: key);
     }

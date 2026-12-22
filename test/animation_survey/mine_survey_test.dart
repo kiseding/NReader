@@ -38,8 +38,8 @@ void main() {
         final step = survey.step;
         final appearance = find.byType(AppearanceSettingsPage);
         await survey.open();
-        expect(tabSettled(tester, '我的'), isTrue);
-        await survey.row('進入外觀與主題', '外觀與主題');
+        expect(tabSettled(tester, '设置'), isTrue);
+        await survey.row('進入外觀與主題', '外观与主题');
 
         expect(pageSettled(appearance), isTrue);
         BuildContext context() => tester.element(survey.list);
@@ -141,7 +141,7 @@ void main() {
           expect(theme.pageTransition.label, transition);
           await step('返回我的（$transition）', () => goBack(tester));
           expect(appearance, findsNothing);
-          await survey.row('進入外觀與主題（$transition）', '外觀與主題');
+          await survey.row('進入外觀與主題（$transition）', '外观与主题');
           expect(pageSettled(appearance), isTrue);
           expect(AppPageTransition.of(context()).label, transition);
         }

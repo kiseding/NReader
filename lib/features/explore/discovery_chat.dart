@@ -10,6 +10,7 @@ import 'package:night_reader/core/models/source/book_source.dart';
 import 'package:night_reader/core/models/source/source_site.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/reader_agent/generated_sources.dart';
+import 'package:night_reader/core/reader_agent/night_reader_chat_model.dart';
 import 'package:night_reader/core/reader_agent/source_inference.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
@@ -1176,18 +1177,12 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
     }
 
     try {
-      final response = await services.complete(
-        [
-          {
-            'role': 'system',
-            'content': '你是对话上下文压缩助手。请将已有摘要和新增对话合并浓缩为一段简洁的简体中文备忘（不超过 350 字），务必保留：讨论过的书名/作者/作品类型（小说/漫画/有声书）、用户的阅读偏好与筛选条件、已找到或已排除的来源与章节进度。只输出摘要正文，不要额外寒暄。',
-          },
-          {'role': 'user', 'content': transcript.toString()},
-        ],
-        const [],
+      final summary = await summarizeConversation(
+        services,
         token,
+        '你是对话上下文压缩助手。请将已有摘要和新增对话合并浓缩为一段简洁的简体中文备忘（不超过 350 字），务必保留：讨论过的书名/作者/作品类型（小说/漫画/有声书）、用户的阅读偏好与筛选条件、已找到或已排除的来源与章节进度。只输出摘要正文，不要额外寒暄。',
+        transcript.toString(),
       );
-      final summary = (response['content'] ?? '').toString().trim();
       final result = summary.isNotEmpty ? summary : localFallback;
       _recordActivity(
         AgentActivity(

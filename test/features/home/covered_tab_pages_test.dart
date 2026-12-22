@@ -76,7 +76,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(FloatingTabBar),
-          matching: find.text('我的'),
+          matching: find.text('设置'),
         ),
       );
       await settle(tester);
@@ -84,11 +84,12 @@ void main() {
 
       for (final round in ['第一趟', '第二趟']) {
         step = '$round 我的→備份與同步';
-        await navigate(
-          tester,
-          () => tester.tap(find.text('備份與同步')),
-          find.byType(BackupSyncPage),
-        );
+        await navigate(tester, () async {
+          final backup = find.text('备份与同步');
+          await tester.ensureVisible(backup);
+          await tester.pump();
+          await tester.tap(backup);
+        }, find.byType(BackupSyncPage));
         step = '$round 備份與同步返回我的';
         await navigate(tester, () => goBack(tester), find.byType(SettingsPage));
       }

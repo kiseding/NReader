@@ -48,12 +48,12 @@ void main() {
         ),
         bottomNavigationBar: FloatingTabBar(
           items: const [
-            FloatingTabItem(icon: Icons.book_outlined, label: '書'),
-            FloatingTabItem(icon: Icons.explore_outlined, label: '發現'),
+            FloatingTabItem(icon: Icons.book_outlined, label: '書架'),
+            FloatingTabItem(icon: Icons.search_rounded, label: '搜尋'),
+            FloatingTabItem(icon: Icons.settings_outlined, label: '设置'),
           ],
           currentIndex: 0,
           onTap: (_) {},
-          onSearch: () {},
         ),
         body: Stack(
           children: [
@@ -179,13 +179,11 @@ void main() {
     await tester.pumpWidget(host(loading: true));
     expect(shelfSkeleton(tester).alphaAt(0), 0, reason: '和系統啟動畫面一樣只有底色');
     expect(buttonSkeleton(tester, Icons.menu), 0);
-    expect(paintedGlass(tester), 0, reason: '玻璃還沒畫、不取樣背景');
+    expect(paintedGlass(tester), 1, reason: '只有整條頁首取樣背景');
   });
 
   for (final brightness in Brightness.values) {
-    testWidgets('進場時分頁列與搜尋鈕的骨架不透底，換好後照玻璃設定（${brightness.name}）', (
-      tester,
-    ) async {
+    testWidgets('進場時分頁列的骨架不透底，換好後照玻璃設定（${brightness.name}）', (tester) async {
       tester.view
         ..devicePixelRatio = 1
         ..physicalSize = const Size(393, 852);
@@ -209,30 +207,27 @@ void main() {
         matching: find.byType(LaunchSkeleton),
       );
       final bar = tester.getRect(buttons.first);
-      final search = tester.getRect(buttons.last);
+      expect(buttons, findsOneWidget);
 
       Future<double> checkSkeleton() async {
         under.value = Colors.white;
         await tester.pump();
         under.value = Colors.black;
         await tester.pump();
-        expect(bar.right, lessThan(search.left));
-        for (final button in [buttons.first, buttons.last]) {
-          final widget = tester.widget<LaunchSkeleton>(button);
-          expect(widget.backdrop!.a, 1);
-          final backdrop = find.descendant(
-            of: button,
-            matching: find.byWidgetPredicate(
-              (w) =>
-                  w is DecoratedBox &&
-                  w.decoration is BoxDecoration &&
-                  (w.decoration as BoxDecoration).color == widget.backdrop &&
-                  (w.decoration as BoxDecoration).borderRadius ==
-                      widget.borderRadius,
-            ),
-          );
-          expect(tester.getRect(backdrop), tester.getRect(button));
-        }
+        final widget = tester.widget<LaunchSkeleton>(buttons);
+        expect(widget.backdrop!.a, 1);
+        final backdrop = find.descendant(
+          of: buttons,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is DecoratedBox &&
+                w.decoration is BoxDecoration &&
+                (w.decoration as BoxDecoration).color == widget.backdrop &&
+                (w.decoration as BoxDecoration).borderRadius ==
+                    widget.borderRadius,
+          ),
+        );
+        expect(tester.getRect(backdrop), tester.getRect(buttons));
         final tab = find.descendant(
           of: buttons.first,
           matching: find.byType(SkeletonBox),
@@ -253,7 +248,7 @@ void main() {
       expect(growing, isNot(grown));
       await tester.pump(AppMotion.stillGap);
       await tester.pump(AppMotion.launchBreathPause);
-      await tester.pump(AppMotion.launchBreathCycle ~/ 4);
+      await tester.pump(AppMotion.launchBreathCycle ~/ 2);
       expect(await checkSkeleton(), isNot(grown));
       motionOf(tester).revealNow();
       await tester.pump();
@@ -355,7 +350,7 @@ void main() {
   ) async {
     await tester.pumpWidget(host(loading: true));
     await startGrowing(tester);
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(AppMotion.skeletonReveal ~/ 2);
     final growing = shelfSkeleton(tester);
     expect(growing.alphaAt(0), greaterThan(growing.alphaAt(1)));
     expect(
@@ -363,27 +358,28 @@ void main() {
       greaterThan(buttonSkeleton(tester, Icons.add)),
       reason: '左邊的按鈕骨架先長出來',
     );
-    expect(paintedGlass(tester), 0, reason: '玻璃還沒出現');
+    expect(paintedGlass(tester), 1, reason: '只有整條頁首取樣背景');
+    final title = find.descendant(
+      of: find.byType(GlassNavHeader),
+      matching: find.text('書架'),
+    );
     final titleBar = tester.getRect(
       find.descendant(
-        of: find.ancestor(
-          of: find.text('書架'),
-          matching: find.byType(LaunchSkeleton),
-        ),
+        of: find.ancestor(of: title, matching: find.byType(LaunchSkeleton)),
         matching: find.byType(SkeletonBox),
       ),
     );
-    final titleText = tester.getRect(find.text('書架'));
+    final titleText = tester.getRect(title);
     expect(titleBar.width, titleText.width, reason: '長條和字同寬');
     expect(titleBar.height, lessThan(titleText.height), reason: '約字身高');
     expect(titleBar.center.dy, closeTo(titleText.center.dy, 0.5));
 
     // 骨架還在出現時書就到了：先不建內容。
     await tester.pumpWidget(host(loading: false));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(AppMotion.skeletonReveal ~/ 4);
     expect(find.text('內容'), findsNothing);
 
-    // 骨架出現播完（0.6 秒）：長完停的時候拍下骨架畫面、換成內容拍下換好
+    // 骨架出現播完：長完停的時候拍下骨架畫面、換成內容拍下換好
     // 的畫面、換回骨架；停 idle 就換場、不呼吸，之後只貼兩張圖。
     final motion = motionOf(tester);
     while (!motion.screen.captured) {
@@ -400,7 +396,7 @@ void main() {
     await frame(tester);
     await frame(tester);
     await tester.pump(AppMotion.skeletonReveal ~/ 2);
-    expect(crossfading(tester), isTrue, reason: '換場的 0.6 秒裡只貼兩張圖');
+    expect(crossfading(tester), isTrue, reason: '換場期間只貼兩張圖');
     expect(finished, 0);
     // 換場中按下：底下已經是換好的真畫面，換場直接播完，這一下交給它。
     await tester.tap(find.byIcon(Icons.menu), warnIfMissed: false);

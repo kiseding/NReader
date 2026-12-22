@@ -15,6 +15,7 @@ import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
 import 'package:night_reader/shared/theme/context_ext.dart';
 import 'package:night_reader/shared/widgets/popups/app_bottom_sheet.dart';
+import 'package:night_reader/shared/navigation/transition_settled.dart';
 import 'package:night_reader/shared/widgets/popups/app_dialogs.dart';
 import 'package:night_reader/shared/widgets/app_state_view.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
@@ -32,7 +33,6 @@ import 'package:night_reader/features/explore/widgets/explore_book_item.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/features/source_manager/source_manager_page.dart';
 
-import '../explore/discovery_chat.dart';
 import 'widgets/search_app_bar.dart';
 import 'widgets/search_history_view.dart';
 import 'widgets/search_result_item.dart';
@@ -44,6 +44,8 @@ import 'package:night_reader/shared/widgets/text/drag_overflow_text.dart';
 /// SearchPage - 搜尋頁面
 /// (對標 Legado SearchActivity)
 class SearchPage extends StatefulWidget {
+  /// 主頁預建與切換分頁不會關掉路由。只有選中時才接回背景搜尋。
+  final ValueListenable<bool>? tabVisible;
   final String? initialQuery;
   final BookSource? initialSource;
 
@@ -53,6 +55,7 @@ class SearchPage extends StatefulWidget {
 
   const SearchPage({
     super.key,
+    this.tabVisible,
     this.initialQuery,
     this.initialSource,
     this.initialKind,
@@ -69,7 +72,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _entrance ??= Future<void>.value();
+    _entrance ??= TransitionSettled.entered(context);
   }
 
   @override
@@ -78,6 +81,7 @@ class _SearchPageState extends State<SearchPage> {
     return ChangeNotifierProvider(
       create: (_) => SearchProvider(
         entrance: _entrance!,
+        tabVisible: widget.tabVisible,
         initialScope: initialSource != null
             ? SearchScope.fromSource(initialSource)
             : null,
@@ -371,8 +375,6 @@ class _SearchViewState extends State<SearchView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 點通知時這一頁已經在最上面就不再推一頁（ADR 0058）。
-    context.read<SearchProvider>().route = pageRouteOf(context);
     final tickerMode = TickerMode.getValuesNotifier(context);
     if (tickerMode == _tickerMode) return;
     _tickerMode?.removeListener(_onTickerModeChanged);
@@ -381,7 +383,9 @@ class _SearchViewState extends State<SearchView> {
   }
 
   void _onTickerModeChanged() {
-    final provider = context.read<SearchProvider>();
+    final provider = _provider;
+    // 隱藏的搜尋分頁與其他分頁共用主路由，點通知時仍要能開啟搜尋。
+    provider.route = _tickerMode!.value.enabled ? pageRouteOf(context) : null;
     if (_tickerMode!.value.enabled) {
       provider.resumeSearch();
     } else {
@@ -406,17 +410,10 @@ class _SearchViewState extends State<SearchView> {
     }
   }
 
-  void _onBack() => Navigator.maybePop(context);
-
-  void _onAiFind() {
+  void _onBack() {
     _inputFocus.unfocus();
-    unawaited(
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => DiscoveryChat(initialQuery: _controller.text),
-        ),
-      ),
-    );
+    // The root PopScope returns to the shelf; a pushed search pops normally.
+    unawaited(Navigator.maybePop(context));
   }
 
   /// 頁首整塊快取起來：結果批次換上時頁面會重建，但頁首只跟著
@@ -427,7 +424,6 @@ class _SearchViewState extends State<SearchView> {
     onSearch: _onSearch,
     onScopePressed: _openScopeSheet,
     onBack: _onBack,
-    onAiFind: _onAiFind,
   );
 
   void _openScopeSheet() {
@@ -1244,7 +1240,6 @@ class _SearchAppBarSlot extends StatelessWidget implements PreferredSizeWidget {
     required this.onSearch,
     required this.onScopePressed,
     required this.onBack,
-    required this.onAiFind,
   });
 
   final TextEditingController controller;
@@ -1252,7 +1247,6 @@ class _SearchAppBarSlot extends StatelessWidget implements PreferredSizeWidget {
   final ValueChanged<String> onSearch;
   final VoidCallback onScopePressed;
   final VoidCallback onBack;
-  final VoidCallback onAiFind;
 
   @override
   Size get preferredSize =>
@@ -1272,7 +1266,6 @@ class _SearchAppBarSlot extends StatelessWidget implements PreferredSizeWidget {
         onSearch: onSearch,
         onScopePressed: onScopePressed,
         onBack: onBack,
-        onAiFind: onAiFind,
       ),
     );
   }

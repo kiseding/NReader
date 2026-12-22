@@ -195,14 +195,17 @@ class FloatingTabBar extends StatefulWidget {
   }
 
   /// 搜尋鈕右緣離螢幕右邊多遠（收聽圓鈕疊在它正上方）。
-  static double searchRightOf(BuildContext context, {required int tabCount}) {
+  static double searchRightOf(
+    BuildContext context, {
+    required int tabCount,
+    bool search = true,
+  }) {
     final look = TabBarLook.current.value;
     final side = ReadableWidth.cardInsetOf(context).right;
     if (!look.isCentered) return side;
     final group =
-        barWidthOf(context, count: tabCount, search: true) +
-        AppGlass.tabBarGap +
-        look.searchSize;
+        barWidthOf(context, count: tabCount, search: search) +
+        (search ? AppGlass.tabBarGap + look.searchSize : 0);
     final width = MediaQuery.sizeOf(context).width;
     return math.max(side, (width - group) / 2);
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:night_reader/core/constant/app_name.dart';
+import 'package:night_reader/core/reader_agent/agent_mode.dart';
 import 'package:night_reader/core/network/image_proxy.dart';
 import 'package:night_reader/features/about/about_page.dart';
 import 'package:night_reader/features/bookmarks/bookmarks_page.dart';
@@ -151,6 +152,35 @@ class SettingsPage extends StatelessWidget {
                 title: '书源管理',
                 subtitle: '导入、校验与管理在线书源规则',
                 onTap: () => _push(context, const SourceManagerPage()),
+              ),
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  AgentMode.available,
+                  AgentMode.enabled,
+                ]),
+                builder: (context, _) {
+                  final available = AgentMode.available.value;
+                  final value = AgentMode.enabled.value;
+                  void toggle(bool next) =>
+                      unawaited(AgentMode.setEnabled(next));
+                  return GroupedRow(
+                    leading: const GroupedIconTile(
+                      Icons.view_week_outlined,
+                      tint: AppTint.tea,
+                    ),
+                    title: 'AI 模式',
+                    subtitle: '在底部导航栏显示 AI 分页',
+                    enabled: available,
+                    showChevron: false,
+                    onTap: available
+                        ? () => GroupedSwitch.toggle(value, toggle)
+                        : null,
+                    trailing: GroupedSwitch(
+                      value: value,
+                      onChanged: available ? toggle : null,
+                    ),
+                  );
+                },
               ),
               GroupedRow(
                 leading: const GroupedIconTile(

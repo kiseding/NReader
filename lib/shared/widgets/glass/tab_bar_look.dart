@@ -16,9 +16,9 @@ enum TabBarLook {
   /// 每個分頁 [centeredTabWidth] 寬，連同搜尋鈕置中。
   centered('置中', tabItemHeight: 44, searchSize: 52, isCentered: true),
 
-  /// 同 [centered]，搜尋鈕放大成 64。
+  /// 搜尋移入分頁後，這個選項仍放大收聽圓鈕。
   centeredLargeSearch(
-    '置中，搜尋鈕大',
+    '置中，收聽鈕大',
     tabItemHeight: 44,
     searchSize: 64,
     isCentered: true,

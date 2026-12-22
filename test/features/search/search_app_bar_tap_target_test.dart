@@ -17,8 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../support/tap_reach.dart';
 
-/// 搜尋頁頂端的返回、✦ 與下一排膠囊的點擊範圍（docs/design/components.md：
-/// 搜尋頁返回與 ✦ 按得到的範圍照一般鈕 44 高）。
+/// 搜尋頁頂端的返回與下一排膠囊的點擊範圍。
 void main() {
   late AppDatabase db;
 
@@ -59,8 +58,7 @@ void main() {
   Finder pressOf(IconData icon) =>
       find.ancestor(of: find.byIcon(icon), matching: find.byType(PressScale));
 
-  testWidgets('back and the sparkle are 44 wide around icons that did not '
-      'move', (tester) async {
+  testWidgets('返回鈕保留 44 點擊範圍，搜尋框右側沒有重複 AI 入口', (tester) async {
     await pumpSearch(tester);
     final back = find.byIcon(Icons.arrow_back_ios_new_rounded);
     final sparkle = find.byIcon(Icons.auto_awesome_outlined);
@@ -68,19 +66,15 @@ void main() {
 
     // 圖示離螢幕邊與搜尋框的距離：和擴大點擊範圍之前一樣。
     expect(tester.getCenter(back).dx, 30);
-    expect(tester.getCenter(sparkle).dx, 400 - 30);
+    expect(sparkle, findsNothing);
     expect(field.left, 54);
-    expect(field.right, 400 - 54);
+    expect(field.right, 400 - 26);
 
     final y = tester.getCenter(back).dy;
     final backPress = pressOf(Icons.arrow_back_ios_new_rounded);
     expect(tapReaches(tester, Offset(10.5, y), backPress), isTrue);
     expect(tapReaches(tester, Offset(53.5, y), backPress), isTrue);
     expect(tapReaches(tester, Offset(54.5, y), backPress), isFalse);
-    final sparklePress = pressOf(Icons.auto_awesome_outlined);
-    expect(tapReaches(tester, Offset(400 - 10.5, y), sparklePress), isTrue);
-    expect(tapReaches(tester, Offset(400 - 53.5, y), sparklePress), isTrue);
-    expect(tapReaches(tester, Offset(400 - 54.5, y), sparklePress), isFalse);
     expect(tester.getSize(backPress).height, 44);
   });
 

@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import 'package:xml/xml.dart';
 
 import '../chinese/chinese_utils.dart';
+import 'agent_mode.dart';
 import 'site_blacklist.dart';
 
 class AgentFailure implements Exception {
@@ -186,12 +187,15 @@ class AgentProfiles {
         ])._write();
       });
 
-  Future<void> _write() => AgentConfig._storage.write(
-    key: AgentConfig.preference,
-    value: jsonEncode({
-      'profiles': [for (final c in entries) c._encode()],
-    }),
-  );
+  Future<void> _write() async {
+    await AgentConfig._storage.write(
+      key: AgentConfig.preference,
+      value: jsonEncode({
+        'profiles': [for (final c in entries) c._encode()],
+      }),
+    );
+    await AgentMode.updateProfiles(entries);
+  }
 }
 
 class AgentConfig {
@@ -254,6 +258,9 @@ class AgentConfig {
       '当前 API 未提供可用的联网搜索或来源引用。请检查模型和网关支持，或改选 Bing、SearXNG 或 Tavily。';
   static const _storage = FlutterSecureStorage();
   bool get configured => baseUrl.isNotEmpty && model.isNotEmpty;
+
+  /// Full validation used to decide whether AI mode can be enabled.
+  void validateForMode() => _validate();
   String get identity =>
       jsonEncode([serviceId, baseUrl, model, engine.name, searchUrl]);
 

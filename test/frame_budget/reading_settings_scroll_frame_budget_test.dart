@@ -23,10 +23,10 @@ import '../support/screenshot.dart';
 /// 量的頁：名稱、頁面，與從「我的」依序點哪幾列進去。「我的」底下其他的頁
 /// （朗讀與語音、閱讀紀錄、AI 服務、備份與同步）一個畫面放得下，不用捲。
 const _pages = <(String, Type, List<String>)>[
-  ('閱讀偏好', ReadingSettingsPage, ['閱讀偏好']),
-  ('外觀與主題', AppearanceSettingsPage, ['外觀與主題']),
-  ('關於 NReader', AboutPage, ['關於 NReader']),
-  ('書源編輯', SourceEditorPage, ['書源管理', kSiteName]),
+  ('閱讀偏好', ReadingSettingsPage, ['阅读偏好']),
+  ('外觀與主題', AppearanceSettingsPage, ['外观与主题']),
+  ('關於 NReader', AboutPage, ['关于 NReader']),
+  ('書源編輯', SourceEditorPage, ['书源管理', kSiteName]),
 ];
 
 /// 一下接一下拖，每下按住、每幀拖 [step]、拖 [steps] 幀後放開，等 [gap]
@@ -181,7 +181,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(FloatingTabBar),
-          matching: find.text('我的'),
+          matching: find.text('设置'),
         ),
       );
       await rest(tester);
@@ -201,7 +201,7 @@ void main() {
       }
 
       // 閱讀偏好：從背景回來、往右拖返回。
-      const row = '閱讀偏好';
+      const row = '阅读偏好';
       final page = find.byType(ReadingSettingsPage);
       await _open(tester, [row], page);
       await rest(tester);

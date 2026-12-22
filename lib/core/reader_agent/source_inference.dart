@@ -11,6 +11,7 @@ import 'package:night_reader/core/source/public_pages.dart';
 import 'package:night_reader/core/source/static_source.dart';
 
 import 'agent_services.dart';
+import 'night_reader_chat_model.dart';
 
 typedef SourceSample = ({
   String title,
@@ -71,10 +72,15 @@ class SourceInference {
     }
     final prevOnActivity = agent.onActivity;
     if (onActivity != null) agent.onActivity = onActivity;
-    final Map message;
+    final Object result;
     try {
-      message = await agent.complete(
-        [
+      result = await runNightReaderAgent(
+        services: agent,
+        token: token,
+        maxIterations: 1,
+        maxToolCalls: 1,
+        invoke: (_, args) async => AgentDone(args),
+        history: [
           {
             'role': 'system',
             'content':
@@ -82,7 +88,7 @@ class SourceInference {
           },
           {'role': 'user', 'content': jsonEncode(_summary(data))},
         ],
-        [
+        tools: [
           {
             'type': 'function',
             'function': {
@@ -145,16 +151,13 @@ class SourceInference {
             },
           },
         ],
-        token,
       );
     } finally {
       agent.onActivity = prevOnActivity;
     }
-    if (message['tool_calls'] case [
-      {'function': {'name': 'select_rules', 'arguments': final String raw}},
-    ]) {
-      final args = jsonDecode(raw);
-      if (ties.isNotEmpty && args is Map) {
+    if (result is AgentDone<Map<String, dynamic>>) {
+      final args = result.value;
+      if (ties.isNotEmpty) {
         final keep = args.remove('keep');
         if (keep is! List || keep.length != ties.length) {
           throw const FormatException('未確認重號');
@@ -170,9 +173,7 @@ class SourceInference {
           kept![StaticSource.tieKey(group)] = indexes.cast<int>();
         }
       }
-      if (args is Map &&
-          alternatives != null &&
-          args.containsKey('alternatives')) {
+      if (alternatives != null && args.containsKey('alternatives')) {
         final list = args.remove('alternatives');
         if (list is! List ||
             list.length > 2 ||
@@ -181,7 +182,7 @@ class SourceInference {
         }
         alternatives.addAll(list.cast<int>());
       }
-      if (priority != null && args is Map) {
+      if (priority != null) {
         final list = args.remove('priority');
         if (list is! List ||
             list.isEmpty ||
@@ -192,8 +193,7 @@ class SourceInference {
         }
         priority.addAll(list.cast<int>());
       }
-      if (args is Map &&
-          args.length == counts.length &&
+      if (args.length == counts.length &&
           counts.entries.every((e) {
             final i = args[e.key];
             return i is int && i >= (e.key == 'site' ? -1 : 0) && i < e.value;
@@ -224,9 +224,7 @@ class SourceInference {
           !RegExp(r'^/[a-zA-Z0-9_./-]{0,120}$').hasMatch(url.path)) {
         return;
       }
-      target.add(
-        url.replace(queryParameters: {key: StaticSource.placeholder}),
-      );
+      target.add(url.replace(queryParameters: {key: StaticSource.placeholder}));
     }
 
     for (final page in pages) {
@@ -470,8 +468,7 @@ class SourceInference {
             AgentActivity(
               kind: AgentActivityKind.inspecting,
               title: '后台 WebView 渲染成功',
-              detail:
-                  '已提取 $renderedBest ${comic ? '张漫画图片' : '字正文'}',
+              detail: '已提取 $renderedBest ${comic ? '张漫画图片' : '字正文'}',
               done: true,
             ),
           );

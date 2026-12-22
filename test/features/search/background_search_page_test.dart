@@ -39,6 +39,9 @@ void main() {
   late Directory dir;
 
   setUp(() async {
+    final dispatcher = TestWidgetsFlutterBinding.instance.platformDispatcher;
+    dispatcher.localeTestValue = const Locale('zh', 'TW');
+    addTearDown(dispatcher.clearLocaleTestValue);
     SharedPreferences.setMockInitialValues({});
     final getIt = GetIt.instance;
     await getIt.reset();

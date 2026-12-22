@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/night_reader_chat_model.dart';
 import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
@@ -66,6 +67,28 @@ class ReadingTools {
     'minItems': 1,
     'maxItems': 4,
   };
+
+  // Keep the model's strict schema, but let the local catalogue validator handle
+  // individual bad entries: ignore non-IDs and report the exact bad range.
+  static Map<String, dynamic> _validateItemsLocally(
+    Map<String, dynamic> tool,
+    String field,
+  ) {
+    final schema = tool['function']['parameters'] as Map;
+    final properties = schema['properties'] as Map;
+    return {
+      ...tool,
+      'mcpParameters': <String, dynamic>{
+        ...schema.cast<String, dynamic>(),
+        'properties': <String, dynamic>{
+          ...properties.cast<String, dynamic>(),
+          field: Map<String, dynamic>.from(properties[field] as Map)
+            ..remove('items'),
+        },
+      },
+    };
+  }
+
   static final _inspect = ReaderAgent.tool(
     'inspect_pages',
     '查看搜尋結果頁的標題和原始連結清單。ids 只填搜尋結果 id。',
@@ -767,49 +790,44 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
     final tools = dispatched.isNotEmpty
         ? [_search]
         : [
-            _inspect,
+            _validateItemsLocally(_inspect, 'ids'),
             _browse,
-            _arrange,
+            _validateItemsLocally(_arrange, 'ranges'),
             _deliver,
             _reject,
             if (!siteAgent) _search,
             _blockSites,
           ];
-    for (var step = 0; step < 20; step++) {
-      if (token.isCancelled) throw token.cancelError!;
-      onActivity?.call(
-        AgentActivity(
-          kind: AgentActivityKind.thinking,
-          title: 'AI 正在分析站点与目录（第 ${step + 1} 步）…',
-        ),
-      );
-      final message = await _retryTransient(
-        () => services.complete(messages, tools, token),
-      );
-      if (token.isCancelled) throw token.cancelError!;
-      final calls = message['tool_calls'];
-      if (calls is! List || calls.isEmpty || calls.length > 4) break;
-      final availableChoices = {
-        for (final key in _choices.keys)
-          if (!_rejected.contains(key)) key,
-      };
-      messages.add({
-        'role': 'assistant',
-        'content': null,
-        'tool_calls': calls,
-        if (message['reasoning_content'] is String)
-          'reasoning_content': message['reasoning_content'],
-      });
-      for (final call in calls) {
-        if (call is! Map || call['id'] is! String || call['function'] is! Map) {
-          throw const FormatException();
+    late Set<int> availableChoices;
+    CatalogFailure failure() =>
+        CatalogFailure(comic ? '未找到能核對這一話和完整頁序的公開圖片。' : '未找到符合書名和章號的公開正文。');
+    final output = await runNightReaderAgent(
+      services: services,
+      token: token,
+      history: messages,
+      tools: tools,
+      maxIterations: 20,
+      retry: _retryTransient,
+      beforePlan: (step) {
+        if (_plans >= 14 &&
+            _attempted.length + _rejected.length == _choices.length) {
+          throw failure();
         }
-        final fn = call['function'] as Map;
-        if (fn['arguments'] is! String) throw const FormatException();
-        final args = jsonDecode(fn['arguments'] as String);
-        if (args is! Map) throw const FormatException();
+        onActivity?.call(
+          AgentActivity(
+            kind: AgentActivityKind.thinking,
+            title: 'AI 正在分析站点与目录（第 ${step + 1} 步）…',
+          ),
+        );
+        // A tool may only deliver choices shown to the model in a previous round.
+        availableChoices = {
+          for (final key in _choices.keys)
+            if (!_rejected.contains(key)) key,
+        };
+      },
+      invoke: (name, args) async {
         Object result = 'invalid reference';
-        switch (fn['name']) {
+        switch (name) {
           case 'block_sites':
             result = await _block(args);
           case 'search_web':
@@ -850,7 +868,7 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                     (dispatched.isNotEmpty || next.length > 1)) {
                   if (next.isNotEmpty) {
                     final hit = await dispatch(next);
-                    if (hit != null) return hit;
+                    if (hit != null) return AgentDone(hit);
                   }
                   result = 'no new verified chapter; try a different alias';
                   break;
@@ -1028,7 +1046,7 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
                     final catalog = await deliver(url);
                     if (token.isCancelled) throw token.cancelError!;
                     if (query.accepts(catalog)) {
-                      return catalog;
+                      return AgentDone(catalog);
                     }
                   } on FormatException {
                     if (token.isCancelled) rethrow;
@@ -1074,17 +1092,10 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
               result = 'invalid choices';
             }
         }
-        messages.add({
-          'role': 'tool',
-          'tool_call_id': call['id'],
-          'content': jsonEncode(result),
-        });
-      }
-      if (_plans >= 14 &&
-          _attempted.length + _rejected.length == _choices.length) {
-        break;
-      }
-    }
-    throw CatalogFailure(comic ? '未找到能核對這一話和完整頁序的公開圖片。' : '未找到符合書名和章號的公開正文。');
+        return result;
+      },
+    );
+    if (output is AgentDone<ChatCatalog>) return output.value;
+    throw failure();
   }
 }

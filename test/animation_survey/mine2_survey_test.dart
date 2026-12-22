@@ -53,7 +53,7 @@ void main() {
         }
 
         await survey.open();
-        await survey.row('進入閱讀偏好', '閱讀偏好');
+        await survey.row('進入閱讀偏好', '阅读偏好');
         await step(
           '向上捲動閱讀偏好',
           () => tester.fling(survey.list, const Offset(0, -700), 3000),
@@ -122,7 +122,7 @@ void main() {
         await step('返回我的（離開閱讀偏好）', () => goBack(tester));
 
         // ---------- 朗讀與語音 ----------
-        await survey.row('進入朗讀與語音', '朗讀與語音');
+        await survey.row('進入朗讀與語音', '朗读与语音');
         await survey.tap('語速：加', _plus('語速'));
         await survey.tap('音調：加', _plus('音調'));
         await survey.row('語音引擎：開選單', '語音引擎');
@@ -142,7 +142,7 @@ void main() {
             ),
           ),
         );
-        await survey.row('進入閱讀紀錄', '閱讀紀錄');
+        await survey.row('進入閱讀紀錄', '阅读记录');
         // 進入閱讀紀錄預設已在統計。先切到書籤，再量真正切回統計的過程。
         final stats = find.byType(ReadingStatsView);
         expect(stats, findsOneWidget);
@@ -162,11 +162,11 @@ void main() {
         await step('返回我的（離開閱讀紀錄）', () => goBack(tester));
 
         // ---------- 備份與同步（建立備份、還原會開系統分享與選檔，不碰） ----------
-        await survey.row('進入備份與同步', '備份與同步');
+        await survey.row('進入備份與同步', '备份与同步');
         await step('返回我的（離開備份與同步）', () => goBack(tester));
 
         // ---------- 關於 NReader ----------
-        await survey.row('進入關於 NReader', '關於 NReader');
+        await survey.row('進入關於 NReader', '关于 NReader');
         await survey.row('開源許可證', '開源許可證');
         await step('返回關於 NReader（許可證）', () => goBack(tester));
         await survey.row('免責聲明：開', '免責聲明');

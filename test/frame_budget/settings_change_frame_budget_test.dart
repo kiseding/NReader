@@ -41,7 +41,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(FloatingTabBar),
-        matching: find.text('我的'),
+        matching: find.text('设置'),
       ),
     );
     await rest(tester);
@@ -91,7 +91,7 @@ void main() {
     await rest(tester);
 
     // 閱讀偏好：步進與開關走頁面自己的控制器。
-    await _open(tester, '閱讀偏好', find.byType(ReadingSettingsPage));
+    await _open(tester, '阅读偏好', find.byType(ReadingSettingsPage));
     await increase('閱讀偏好 字級「＋」', '字號');
     await toggle('閱讀偏好 切換「左右對齊」', '左右對齊');
     await goBack(tester);

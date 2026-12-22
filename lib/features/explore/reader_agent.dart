@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
+import 'package:night_reader/core/reader_agent/night_reader_chat_model.dart';
 import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 
 import 'chat_reply.dart';
@@ -90,57 +91,37 @@ class ReaderAgent {
         <String, dynamic>{'role': m.role, 'content': m.content},
     ];
     final searches = <String>{};
-    for (var round = 0; round < 3; round++) {
-      onActivity?.call(
-        AgentActivity(
-          kind: AgentActivityKind.thinking,
-          title: round == 0 ? '正在理解你的需求…' : '正在综合搜索结果…',
-        ),
-      );
-      final tools = [
-        _catalog,
-        _recommend,
-        if (services.config.engine != SearchEngine.disabled &&
-            searches.length < 2)
-          _search,
-      ];
-      final prevOnActivity = services.onActivity;
-      if (onActivity != null) services.onActivity = onActivity;
-      final Map message;
-      try {
-        message = await services.complete(messages, tools, token);
-      } finally {
-        services.onActivity = prevOnActivity;
-      }
-      if (token.isCancelled) throw token.cancelError!;
-      final calls = message['tool_calls'];
-      if (calls == null || calls is List && calls.isEmpty) {
-        final text = message['content'];
-        if (text is! String || text.trim().isEmpty) {
-          throw const AgentFailure('模型沒有回覆，請確認支援工具呼叫。');
-        }
-        // Plain model text never constitutes a command, even if it looks like JSON.
-        return jsonEncode({
-          'action': 'chat',
-          'text': discoveryText(text),
-          'books': [],
-        });
-      }
-      if (calls is! List || calls.length > 6) {
-        throw const AgentFailure('工具呼叫過多，請縮小查詢範圍。');
-      }
-      final pending = <String, String>{};
-      final results = <String>{};
-      for (final call in calls) {
-        if (call case {
-          'id': final String id,
-          'function': {
-            'name': final String name,
-            'arguments': final String arguments,
-          },
-        }) {
-          final args = jsonDecode(arguments);
-          if (args is! Map || id.isEmpty) throw const FormatException();
+    final tools = [
+      _catalog,
+      _recommend,
+      if (services.config.engine != SearchEngine.disabled) _search,
+    ];
+    final previousActivity = services.onActivity;
+    if (onActivity != null) services.onActivity = onActivity;
+    try {
+      var previousSearches = 0;
+      final result = await runNightReaderAgent(
+        services: services,
+        token: token,
+        history: messages,
+        tools: tools,
+        maxToolCalls: 6,
+        maxIterations: 3,
+        priority: const {'find_chapters', 'recommend_books'},
+        available: (name) => name != 'search_web' || searches.length < 2,
+        beforePlan: (round) {
+          if (round > 0 && searches.length == previousSearches) {
+            throw const AgentFailure('搜尋指令重複或已達上限，請指定作品和章號。');
+          }
+          previousSearches = searches.length;
+          onActivity?.call(
+            AgentActivity(
+              kind: AgentActivityKind.thinking,
+              title: round == 0 ? '正在理解你的需求…' : '正在综合搜索结果…',
+            ),
+          );
+        },
+        invoke: (name, args) async {
           switch (name) {
             case 'search_web':
               final query = args['query'];
@@ -148,114 +129,99 @@ class ReaderAgent {
                   query is! String ||
                   query.trim().isEmpty ||
                   query.length > 200 ||
-                  discoveryText(query) != query ||
-                  pending.containsKey(id)) {
-                throw const AgentFailure('搜尋指令重複或無效，請指定作品和章號。');
+                  discoveryText(query) != query) {
+                throw const AgentFailure('搜尋指令無效，請指定作品和章號。');
               }
-              pending[id] = query.trim();
+              final normalized = query.trim();
+              final allowed = searches.length < 2 && searches.add(normalized);
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.searching,
+                  title: allowed
+                      ? '调用 search_web：$normalized'
+                      : '已略過重複或超出上限的搜尋',
+                ),
+              );
+              final batch = await SiteBlacklist.validateResults(
+                allowed
+                    ? await services.search(normalized, token)
+                    : const <Uri>[],
+              );
+              if (token.isCancelled) throw token.cancelError!;
+              candidates.addAll(batch.pages);
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.searching,
+                  title: 'search_web 返回 ${batch.hosts.length} 個候選站點',
+                  detail: batch.hosts.take(5).join(' · '),
+                  done: true,
+                ),
+              );
+              return {
+                'items': [
+                  for (final host in batch.hosts) {'host': host},
+                ],
+                'verified': false,
+                if (!allowed) 'skipped': true,
+              };
             case 'find_chapters':
               final chapter = args['chapter'];
+              final book = args['book'];
               if (chapter != null &&
-                  (chapter is! int || chapter < 1 || chapter > 999999)) {
+                      (chapter is! int || chapter < 1 || chapter > 999999) ||
+                  book is! Map) {
                 throw const FormatException();
               }
-              final bookArg = args['book'];
-              final bookTitle = bookArg is Map
-                  ? bookArg['title']?.toString() ?? ''
-                  : '';
+              final title = book['title']?.toString() ?? '';
               onActivity?.call(
                 AgentActivity(
                   kind: AgentActivityKind.verifying,
                   title: '调用 find_chapters（查找目录）',
                   detail: [
-                    if (bookTitle.isNotEmpty) '《$bookTitle》',
+                    if (title.isNotEmpty) '《$title》',
                     if (chapter != null) '第 $chapter 章',
                   ].join(' · '),
                   done: true,
                 ),
               );
-              results.add(
+              return AgentDone(
                 _result(
                   'catalog',
-                  [args['book']],
+                  [book],
                   count: args['count'] ?? 3,
                   searchTitle: args['searchTitle'],
                   chapter: chapter,
                 ),
               );
             case 'recommend_books':
-              final recBooks = args['books'];
+              final books = args['books'];
               onActivity?.call(
                 AgentActivity(
                   kind: AgentActivityKind.verifying,
                   title: '调用 recommend_books（推荐书单）',
-                  detail: recBooks is List ? '返回 ${recBooks.length} 部作品' : null,
+                  detail: books is List ? '返回 ${books.length} 部作品' : null,
                   done: true,
                 ),
               );
-              results.add(
-                _result('recommend', args['books'], text: args['text']),
-              );
+              return AgentDone(_result('recommend', books, text: args['text']));
             default:
               throw const AgentFailure('模型要求了不支援的工具。');
           }
-        } else {
-          throw const FormatException();
-        }
+        },
+      );
+      if (result is AgentDone<String>) return result.value;
+      if (result is! String || result.trim().isEmpty) {
+        throw const AgentFailure('模型沒有回覆，請確認支援工具呼叫。');
       }
-      if (results.length > 1) throw const AgentFailure('請一次查詢一部作品。');
-      // A terminal chapter lookup already includes independent search. Avoid
-      // dispatching extra billable queries alongside the same lookup.
-      if (results.isNotEmpty) return results.single;
-      messages.add({
-        'role': 'assistant',
-        'content': null,
-        'tool_calls': calls,
-        if (message['reasoning_content'] is String)
-          'reasoning_content': message['reasoning_content'],
+      // Plain model text never constitutes a command, even if it looks like JSON.
+      return jsonEncode({
+        'action': 'chat',
+        'text': discoveryText(result),
+        'books': [],
       });
-      var ran = false;
-      for (final MapEntry(key: id, value: query) in pending.entries) {
-        final allowed = searches.length < 2 && searches.add(query);
-        if (allowed) {
-          onActivity?.call(
-            AgentActivity(
-              kind: AgentActivityKind.searching,
-              title: '调用 search_web：$query',
-            ),
-          );
-        }
-        final batch = await SiteBlacklist.validateResults(
-          allowed ? await services.search(query, token) : const <Uri>[],
-        );
-        if (token.isCancelled) throw token.cancelError!;
-        if (allowed) {
-          onActivity?.call(
-            AgentActivity(
-              kind: AgentActivityKind.searching,
-              title: 'search_web 返回 ${batch.hosts.length} 个候选站点',
-              detail: batch.hosts.take(5).join(' · '),
-              done: true,
-            ),
-          );
-        }
-        ran = ran || allowed;
-        candidates.addAll(batch.pages);
-        messages.add({
-          'role': 'tool',
-          'tool_call_id': id,
-          'content': jsonEncode({
-            'items': [
-              for (final host in batch.hosts) {'host': host},
-            ],
-            'verified': false,
-            if (!allowed) 'skipped': true,
-          }),
-        });
-      }
-      if (!ran) throw const AgentFailure('搜尋指令重複或已達上限，請指定作品和章號。');
+    } finally {
+      services.onActivity = previousActivity;
     }
-    throw const AgentFailure('搜尋次數已達上限，請縮小範圍。');
   }
 
   String _result(

@@ -22,6 +22,9 @@ dependencies:
   dio_cookie_manager: ^3.5.0
   cookie_jar: ^4.0.9
   convert: ^3.1.2
+  # AI agent runtime: model abstractions, tool calling and agent execution.
+  langchain: ^0.9.0
+  langchain_openai: ^0.9.0
 
   # === Text ===
   # 照使用者看到的一個字（字素）切段：下載字型的中日文字分段（ADR 0045）。
@@ -71,7 +74,7 @@ dependencies:
   cached_network_image: ^4.0.4
   # 網路封面換成不驗憑證的書源連線（lib/core/network/source_tls.dart）。
   flutter_cache_manager: ^3.4.5
-  http: ^1.6.0
+  http: ^1.7.0
 
   # === Image Picker ===
   image_picker: ^1.2.4
@@ -129,6 +132,7 @@ dependencies:
   # 中文網域照 UTS #46 換 punycode 時的 NFC（lib/core/utils/idna.dart），同 OkHttp。
   unorm_dart: ^0.3.3
   local_auth: ^3.0.2
+  mcp_dart: ^2.4.5
 
 dependency_overrides:
   # xpath_selector_html_parser 也用夜讀維護的這一份（見上面的 xpath_selector）。

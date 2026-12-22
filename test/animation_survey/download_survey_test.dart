@@ -97,7 +97,7 @@ void main() {
           action: () => tester.tap(
             find.descendant(
               of: find.byType(FloatingTabBar),
-              matching: find.text('我的'),
+              matching: find.text('设置'),
             ),
           ),
         );
@@ -106,7 +106,7 @@ void main() {
           area: _area,
           key: 'download02',
           label: '點「關於 NReader」',
-          action: () => tester.tap(find.text('關於 NReader')),
+          action: () => tester.tap(find.text('关于 NReader')),
         );
         final queue = find.text('背景下載佇列');
         await showSurveyTarget(tester, queue);
