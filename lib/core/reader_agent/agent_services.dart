@@ -766,6 +766,7 @@ class AgentServices {
           Uri.https('www.bing.com', '/search', {
             'q': bingQuery(query),
             'format': 'rss',
+            'count': '30',
           }),
           token,
           service: 'Bing 搜索',
@@ -788,7 +789,7 @@ class AgentServices {
           token,
           service: 'Tavily 搜索',
           key: config.searchKey,
-          body: {'query': query, 'max_results': 10, 'include_answer': false},
+          body: {'query': query, 'max_results': 20, 'include_answer': false},
         );
     }
     final results = data['results'];
@@ -797,7 +798,7 @@ class AgentServices {
     for (final row in results) {
       if (row is Map) {
         _addSearchUrl(urls, row['url'], row['title']);
-        if (urls.length == 10) break;
+        if (urls.length >= 16) break;
       }
     }
     return urls.toList();
@@ -842,7 +843,8 @@ class AgentServices {
     return null;
   }
 
-  static const _searchPrompt = '你是找书搜索助手。必须使用联网搜索查找与查询相关的公开网页，只返回搜索结果中的来源。';
+  static const _searchPrompt =
+      '你是找书搜索助手。必须使用联网搜索查找可直接免费在线阅读该作品目录和正文的公开网页，优先返回免费小说/漫画阅读站，避开付费官网、百科、豆瓣和视频站，只返回搜索结果中的来源。';
 
   Future<Map?> _searchRequest(
     NativeSearch protocol,
@@ -1046,7 +1048,7 @@ class AgentServices {
   }
 
   void _addSearchUrl(Set<Uri> urls, Object? value, [Object? title]) {
-    if (urls.length >= 10 ||
+    if (urls.length >= 16 ||
         value is! String ||
         value.isEmpty ||
         value.length > 4096) {

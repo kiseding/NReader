@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
+import 'package:night_reader/core/chinese/chinese_utils.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/models/search/search_book.dart';
@@ -29,9 +30,14 @@ class StaticSource {
   static bool handles(BookSource source) =>
       PublicBook.isStaticOrigin(source.bookSourceUrl);
   static final _selector = RegExp(
-    r'^(?:[a-z][a-z0-9]{0,15}(?:[.#][a-zA-Z_][\w-]{0,63})?[ >])?a(?:\.[a-zA-Z_][\w-]{0,63})?$',
+    r'^(?:[a-z][a-z0-9]{0,15}(?:[.#][a-zA-Z_][\w-]{0,63})?[ >]){0,3}a(?:\.[a-zA-Z_][\w-]{0,63})?$',
   );
   static bool allowedSelector(String selector) => _selector.hasMatch(selector);
+  static bool usesWebView(String? rule) =>
+      rule != null && rule.endsWith(':webview');
+  static String stripRuleFlags(String rule) => rule.endsWith(':webview')
+      ? rule.substring(0, rule.length - ':webview'.length)
+      : rule;
   static Future<T> run<T>(
     BookSource source,
     CancelToken? token,
@@ -53,19 +59,93 @@ class StaticSource {
     return url;
   }
 
-  Uri query(String key) {
-    final template = checked(Uri.parse(source.searchUrl ?? ''));
+  /// 解析搜索模板，支持三种格式：
+  /// 1. GET 查询参数：`https://host/search?q=NREADERKEY`
+  /// 2. GET 路径占位：`https://host/search/NREADERKEY`
+  /// 3. POST 表单：`https://host/search.php,{"method":"POST","body":"searchkey=NREADERKEY&..."}`
+  ({Uri uri, String? postBody}) searchRequest(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty || trimmed.length > 180) {
+      throw const FormatException();
+    }
+    final raw = (source.searchUrl ?? '').trim();
+    if (raw.isEmpty) throw const FormatException();
+    final comma = raw.indexOf(',{');
+    if (comma > 0) {
+      final urlPart = raw.substring(0, comma).trim();
+      final metaPart = raw.substring(comma + 1).trim();
+      final meta = jsonDecode(metaPart);
+      if (meta is! Map ||
+          (meta['method']?.toString().toUpperCase() != 'POST') ||
+          meta['body'] is! String) {
+        throw const FormatException();
+      }
+      final bodyTemplate = meta['body'] as String;
+      if (!bodyTemplate.contains(placeholder)) {
+        throw const FormatException();
+      }
+      final uri = checked(Uri.parse(urlPart));
+      final encoded = Uri.encodeQueryComponent(trimmed);
+      return (
+        uri: uri,
+        postBody: bodyTemplate.replaceAll(placeholder, encoded),
+      );
+    }
+    final template = checked(Uri.parse(raw));
     final field = template.queryParameters.entries
         .where((e) => e.value == placeholder)
         .singleOrNull;
-    if (field == null || key.trim().isEmpty || key.length > 180) {
-      throw const FormatException();
+    if (field != null) {
+      return (
+        uri: checked(
+          template.replace(
+            queryParameters: {...template.queryParameters, field.key: trimmed},
+          ),
+        ),
+        postBody: null,
+      );
     }
-    return checked(
-      template.replace(
-        queryParameters: {...template.queryParameters, field.key: key.trim()},
-      ),
-    );
+    if (template.path.contains(placeholder)) {
+      final replacedPath = template.path.replaceFirst(
+        placeholder,
+        Uri.encodeComponent(trimmed),
+      );
+      return (
+        uri: checked(template.replace(path: replacedPath)),
+        postBody: null,
+      );
+    }
+    throw const FormatException();
+  }
+
+  Uri query(String key) => searchRequest(key).uri;
+
+  Future<PublicChapterPage> openSearch(
+    String key, {
+    bool preferWebView = false,
+  }) async {
+    final req = searchRequest(key);
+    if (req.postBody != null) {
+      final res = await web.postPage(req.uri, req.postBody!);
+      final doc = PublicChapterPage(res.finalUri, res.body);
+      if (res.finalUri != req.uri) {
+        pageCache?[res.finalUri] = doc;
+      }
+      return doc;
+    }
+    if (preferWebView) {
+      final rendered = await openRendered(req.uri);
+      if (rendered != null) return rendered;
+    }
+    final cached = pageCache?[req.uri];
+    if (cached != null) return cached;
+    final res = await web.readPage(req.uri);
+    final doc = PublicChapterPage(res.finalUri, res.body);
+    pageCache?[req.uri] = doc;
+    if (res.finalUri != req.uri) {
+      pageCache?[res.finalUri] = doc;
+    }
+    return doc;
   }
 
   Future<PublicChapterPage> open(Uri url) async {
@@ -110,45 +190,83 @@ class StaticSource {
         (h.startsWith(e) || e.startsWith(h));
   }
 
+  static String? _extractHeadingTag(
+    PublicChapterPage page,
+    String tag, {
+    String? expected,
+  }) {
+    final els = page.doc.querySelectorAll(tag);
+    if (expected != null && expected.isNotEmpty) {
+      final target = publicKey(expected);
+      for (final el in els) {
+        final text = el.text.trim();
+        if (text.isNotEmpty && publicKey(text) == target) return text;
+      }
+      // 次选：正文区域内以前缀包含书名的主标题（例如带括号副标题或「漫画」后缀）
+      for (final el in els) {
+        final text = el.text.trim();
+        if (text.isNotEmpty &&
+            !_inChrome(el) &&
+            headingMatches(text, expected)) {
+          return text;
+        }
+      }
+    }
+    String? fallback;
+    for (final el in els) {
+      final text = el.text.trim();
+      if (text.isEmpty) continue;
+      fallback ??= text;
+      if (!_inChrome(el)) return text;
+    }
+    return fallback;
+  }
+
+  static String? _extractTitleText(String? raw, {String? expected}) {
+    final text = raw?.trim();
+    if (text == null || text.isEmpty) return null;
+    final parts = text
+        .split(RegExp('[-|｜—_·]'))
+        .map((v) => v.trim())
+        .where((v) => v.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return null;
+    if (expected != null && expected.isNotEmpty) {
+      for (final part in parts) {
+        if (publicKey(part) == publicKey(expected)) return part;
+      }
+      for (final part in parts) {
+        if (headingMatches(part, expected)) return part;
+      }
+    }
+    return parts.first;
+  }
+
   /// 提取详情页作品标题。许多现代站点会把顶部导航栏 Logo 放在第一个 `<h1>` 中，
-  /// 真正的作品标题在后面的 `<h1>` 里，因此这里会遍历所有 `<h1>` 进行匹配。
+  /// 真正的作品标题在后面的 `<h1>`/`<h2>` 或 `<meta>`/`<title>` 里。
   static String? extractHeading(
     PublicChapterPage page,
     String? rule, {
     String? expected,
   }) {
-    if (rule == 'h1') {
-      final h1s = page.doc.querySelectorAll('h1');
-      if (expected != null && expected.isNotEmpty) {
-        final target = publicKey(expected);
-        for (final el in h1s) {
-          final text = el.text.trim();
-          if (text.isNotEmpty && publicKey(text) == target) return text;
-        }
-        // 次选：正文区域内以前缀包含书名的主标题（例如带括号副标题或「漫画」后缀）
-        for (final el in h1s) {
-          final text = el.text.trim();
-          if (text.isNotEmpty &&
-              !_inChrome(el) &&
-              headingMatches(text, expected)) {
-            return text;
-          }
-        }
-      }
-      String? fallback;
-      for (final el in h1s) {
-        final text = el.text.trim();
-        if (text.isEmpty) continue;
-        fallback ??= text;
-        if (!_inChrome(el)) return text;
-      }
-      return fallback;
+    if (rule == 'h1' || rule == 'h2') {
+      return _extractHeadingTag(page, rule!, expected: expected);
     }
     if (rule == 'meta') {
       return page.doc
           .querySelector('meta[property="og:novel:book_name"]')
           ?.attributes['content']
           ?.trim();
+    }
+    if (rule == 'og_title') {
+      final raw = page.doc
+          .querySelector('meta[property="og:title"]')
+          ?.attributes['content'];
+      return _extractTitleText(raw, expected: expected);
+    }
+    if (rule == 'title') {
+      final raw = page.doc.querySelector('title')?.text;
+      return _extractTitleText(raw, expected: expected);
     }
     return null;
   }
@@ -265,79 +383,158 @@ class StaticSource {
     bool Function(String, String)? filter,
     bool Function(int)? shouldBreak,
   }) async {
-    final page = await open(query(key));
-    final results = <SearchBook>[];
-    // A missing known work is evidence of a stale selector. A random query
-    // with no matches, or a caller filtering out the author, is not.
-    final sample = source.ruleSearch?.checkKeyWord;
-    var expectSample = key.trim() == sample;
-    final selector = source.ruleSearch?.bookList;
-    if (selector == null || !allowedSelector(selector)) {
+    final rawSelector = source.ruleSearch?.bookList;
+    if (rawSelector == null) {
       throw const FormatException('書源規則無效');
     }
-    final matchedAnchors = page.doc.querySelectorAll(selector);
-    final resultUrls = <Uri>{
-      for (final a in matchedAnchors) ?link(page, a),
-    };
-    final coverByUrl = <Uri, String>{};
-    // 优先检查搜索页中指向同一作品链接的任意 <a><img>（如封面图链接与标题链接分离）
-    for (final a in page.doc.querySelectorAll('a[href]')) {
-      final url = link(page, a);
-      if (url == null ||
-          !resultUrls.contains(url) ||
-          coverByUrl.containsKey(url)) {
-        continue;
+    final useWebView = usesWebView(rawSelector);
+    final selector = stripRuleFlags(rawSelector);
+    if (!allowedSelector(selector)) {
+      throw const FormatException('書源規則無效');
+    }
+    final sample = source.ruleSearch?.checkKeyWord;
+    final expectSample = key.trim() == sample;
+
+    Future<({List<SearchBook> results, bool matchedSample})> runQuery(
+      String queryKey,
+    ) async {
+      final req = searchRequest(queryKey);
+      var page = await openSearch(queryKey, preferWebView: useWebView);
+      Future<List<SearchBook>> extractFrom(PublicChapterPage target) async {
+        final results = <SearchBook>[];
+        final matchedAnchors = target.doc.querySelectorAll(selector);
+        final resultUrls = <Uri>{
+          for (final a in matchedAnchors) ?link(target, a),
+        };
+        final coverByUrl = <Uri, String>{};
+        // 优先检查搜索页中指向同一作品链接的任意 <a><img>（如封面图链接与标题链接分离）
+        for (final a in target.doc.querySelectorAll('a[href]')) {
+          final url = link(target, a);
+          if (url == null ||
+              !resultUrls.contains(url) ||
+              coverByUrl.containsKey(url)) {
+            continue;
+          }
+          for (final img in a.querySelectorAll('img')) {
+            final cover = _imgUrl(target, img);
+            if (cover != null) {
+              coverByUrl[url] = cover;
+              break;
+            }
+          }
+        }
+        // 再从标题链接自身或其所属单书卡片容器提取封面
+        for (final a in matchedAnchors) {
+          final url = link(target, a);
+          if (url == null || coverByUrl.containsKey(url)) continue;
+          final cover = _cardCover(target, a, resultUrls: resultUrls);
+          if (cover != null) coverByUrl[url] = cover;
+        }
+        for (final item in links(target, selector).take(100)) {
+          if (item.locked) continue;
+          final hit = SearchBook(
+            bookUrl: '${item.url}',
+            tocUrl: '${item.url}',
+            name: item.name,
+            coverUrl: coverByUrl[item.url],
+            origin: source.bookSourceUrl,
+            originName: source.bookSourceName,
+            originOrder: source.customOrder,
+            type: source.sourceKind.bookType,
+          );
+          if (headingMatches(item.name, queryKey)) {
+            final book = hit.toBook();
+            await detail(book);
+            hit.author = book.author;
+            hit.tocUrl = book.tocUrl;
+            if ((hit.coverUrl == null || hit.coverUrl!.isEmpty) &&
+                book.coverUrl != null &&
+                book.coverUrl!.isNotEmpty) {
+              hit.coverUrl = book.coverUrl;
+            }
+            if ((hit.intro == null || hit.intro!.isEmpty) &&
+                book.intro != null &&
+                book.intro!.isNotEmpty) {
+              hit.intro = book.intro;
+            }
+          }
+          if (filter?.call(item.name, hit.author ?? '') == false) continue;
+          results.add(hit);
+          if (shouldBreak?.call(results.length) == true) return results;
+        }
+        return results;
       }
-      for (final img in a.querySelectorAll('img')) {
-        final cover = _imgUrl(page, img);
-        if (cover != null) {
-          coverByUrl[url] = cover;
-          break;
+
+      var results = await extractFrom(page);
+      // 处理站内搜索精准命中后 302 直接跳转到作品详情页的情况
+      if (results.isEmpty && page.uri != req.uri) {
+        final directName = extractHeading(
+          page,
+          source.ruleBookInfo?.name,
+          expected: queryKey,
+        );
+        if (directName != null &&
+            directName.isNotEmpty &&
+            headingMatches(directName, queryKey)) {
+          final hit = SearchBook(
+            bookUrl: '${page.uri}',
+            tocUrl: '${page.uri}',
+            name: directName,
+            coverUrl: page.coverUrl == null ? null : '${page.coverUrl}',
+            intro: page.intro,
+            origin: source.bookSourceUrl,
+            originName: source.bookSourceName,
+            originOrder: source.customOrder,
+            type: source.sourceKind.bookType,
+          );
+          try {
+            final book = hit.toBook();
+            await detail(book);
+            hit.author = book.author;
+            hit.tocUrl = book.tocUrl;
+            if (filter?.call(hit.name, hit.author ?? '') != false) {
+              results = [hit];
+            }
+          } on FormatException {
+            // 跳转页不符合详情页结构，忽略
+          }
+        }
+      }
+      // 静态搜索结果为空且为 GET 时，尝试后台 WebView 渲染一次
+      if (results.isEmpty && !useWebView && req.postBody == null) {
+        final rendered = await openRendered(req.uri);
+        if (rendered != null) {
+          page = rendered;
+          results = await extractFrom(page);
+        }
+      }
+      final matched = results.any((h) => headingMatches(h.name, queryKey));
+      return (results: results, matchedSample: matched);
+    }
+
+    var attempt = await runQuery(key);
+    if (attempt.results.isEmpty || (expectSample && !attempt.matchedSample)) {
+      await ChineseUtils.initialize();
+      final simplified = ChineseUtils.t2s(key.trim());
+      final traditional = ChineseUtils.s2t(key.trim());
+      final alt = simplified != key.trim()
+          ? simplified
+          : traditional != key.trim()
+          ? traditional
+          : null;
+      if (alt != null && alt.isNotEmpty) {
+        try {
+          final retry = await runQuery(alt);
+          if (retry.results.isNotEmpty) attempt = retry;
+        } on Exception {
+          // 简繁回退失败时保留原始结果
         }
       }
     }
-    // 再从标题链接自身或其所属单书卡片容器提取封面
-    for (final a in matchedAnchors) {
-      final url = link(page, a);
-      if (url == null || coverByUrl.containsKey(url)) continue;
-      final cover = _cardCover(page, a, resultUrls: resultUrls);
-      if (cover != null) coverByUrl[url] = cover;
+    if (expectSample && !attempt.matchedSample) {
+      throw const FormatException('搜尋結果缺少已驗證的作品');
     }
-    for (final item in links(page, selector).take(100)) {
-      if (item.locked) continue;
-      final hit = SearchBook(
-        bookUrl: '${item.url}',
-        tocUrl: '${item.url}',
-        name: item.name,
-        coverUrl: coverByUrl[item.url],
-        origin: source.bookSourceUrl,
-        originName: source.bookSourceName,
-        originOrder: source.customOrder,
-        type: source.sourceKind.bookType,
-      );
-      if (headingMatches(item.name, key)) {
-        expectSample = false;
-        final book = hit.toBook();
-        await detail(book);
-        hit.author = book.author;
-        hit.tocUrl = book.tocUrl;
-        if ((hit.coverUrl == null || hit.coverUrl!.isEmpty) &&
-            book.coverUrl != null &&
-            book.coverUrl!.isNotEmpty) {
-          hit.coverUrl = book.coverUrl;
-        }
-        if ((hit.intro == null || hit.intro!.isEmpty) &&
-            book.intro != null &&
-            book.intro!.isNotEmpty) {
-          hit.intro = book.intro;
-        }
-      }
-      if (filter?.call(item.name, hit.author ?? '') == false) continue;
-      results.add(hit);
-      if (shouldBreak?.call(results.length) == true) return results;
-    }
-    if (expectSample) throw const FormatException('搜尋結果缺少已驗證的作品');
-    return results;
+    return attempt.results;
   }
 
   Future<PublicChapterPage> detail(Book book) async {
@@ -353,7 +550,7 @@ class StaticSource {
     );
     if (name == null ||
         name.isEmpty ||
-        publicKey(name) != publicKey(book.name) ||
+        !headingMatches(name, book.name) ||
         page.forum ||
         page.incomplete ||
         !page.matches(name, book.author)) {
@@ -510,21 +707,38 @@ class StaticSource {
 
   Future<List<BookChapter>> chapters(Book book, {int? limit}) async {
     final detailPage = await detail(book);
-    final page = book.tocUrl.isNotEmpty && book.tocUrl != book.bookUrl
-        ? await open(Uri.parse(book.tocUrl))
-        : detailPage;
+    final rawRule = source.ruleToc?.chapterList ?? '';
+    final useWebView = usesWebView(rawRule);
+    final rule = stripRuleFlags(rawRule);
+    final reverse = rule.startsWith('-');
+    final selector = reverse ? rule.substring(1) : rule;
+    final tocUri = Uri.parse(
+      book.tocUrl.isNotEmpty && book.tocUrl != book.bookUrl
+          ? book.tocUrl
+          : book.bookUrl,
+    );
+    var page = useWebView
+        ? (await openRendered(tocUri) ??
+              (tocUri.toString() == book.bookUrl
+                  ? detailPage
+                  : await open(tocUri)))
+        : (tocUri.toString() == book.bookUrl
+              ? detailPage
+              : await open(tocUri));
     if (page != detailPage &&
         (page.forum ||
             page.incomplete ||
             !page.matches(book.name, book.author))) {
       throw const FormatException('無法確認完整目錄');
     }
-    final rule = source.ruleToc?.chapterList ?? '';
-    final reverse = rule.startsWith('-');
-    final items = links(
-      page,
-      reverse ? rule.substring(1) : rule,
-    ).take(10001).toList();
+    var items = links(page, selector).take(10001).toList();
+    if (items.isEmpty && !useWebView) {
+      final rendered = await openRendered(tocUri);
+      if (rendered != null) {
+        page = rendered;
+        items = links(page, selector).take(10001).toList();
+      }
+    }
     if (items.isEmpty || items.length > 10000) {
       throw const FormatException('無有效目錄');
     }

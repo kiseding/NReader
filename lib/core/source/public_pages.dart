@@ -47,6 +47,7 @@ class PublicPages {
   final Dio _client;
   final bool respectRobots;
   final _rules = <String, Future<String>>{};
+  final _lastFinalUri = <Uri, Uri>{};
 
   static const _defaultUserAgent =
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
@@ -160,19 +161,31 @@ class PublicPages {
     _ => false,
   };
 
+  static String _stripSingleSitePrefix(String host) {
+    for (final prefix in const ['www.', 'm.', 'wap.']) {
+      if (host.startsWith(prefix)) return host.substring(prefix.length);
+    }
+    return host;
+  }
+
   static bool _sameSiteHost(String a, String b) =>
-      a == b || a == 'www.$b' || b == 'www.$a';
+      a == b || _stripSingleSitePrefix(a) == _stripSingleSitePrefix(b);
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
   static const _inspectErrorCodes = {403, 429, 503};
 
-  Future<Uint8List> _transfer(
+  Future<({Uint8List bytes, Uri finalUri})> _transferWithUri(
     Uri uri,
     Uri? document,
     bool robots,
-    bool image,
-  ) async {
+    bool image, {
+    String method = 'GET',
+    String? postBody,
+    String? contentType,
+  }) async {
     var current = uri;
+    var currentMethod = method;
+    var currentBody = postBody;
     late Response<ResponseBody> response;
     for (var hop = 0; ; hop++) {
       final headers = <String, Object>{};
@@ -181,21 +194,39 @@ class PublicPages {
         // disclose the document path, query, user info or fragment.
         headers['Referer'] = '${document.origin}/';
       }
-      response = await _client.getUri<ResponseBody>(
-        current,
-        cancelToken: token,
-        options: Options(
-          headers: headers.isEmpty ? null : headers,
-          responseType: ResponseType.stream,
-          receiveTimeout: image ? const Duration(seconds: 20) : null,
-          followRedirects: false,
-          validateStatus: (s) =>
-              s == 200 ||
-              (s != null && _redirectCodes.contains(s)) ||
-              (!robots && s != null && _inspectErrorCodes.contains(s)) ||
-              (robots && s != null && s >= 400 && s < 500 && s != 429),
-        ),
-      );
+      if (currentMethod == 'POST' && contentType != null) {
+        headers['Content-Type'] = contentType;
+      }
+      response = currentMethod == 'POST'
+          ? await _client.postUri<ResponseBody>(
+              current,
+              data: currentBody,
+              cancelToken: token,
+              options: Options(
+                headers: headers.isEmpty ? null : headers,
+                responseType: ResponseType.stream,
+                followRedirects: false,
+                validateStatus: (s) =>
+                    s == 200 ||
+                    (s != null && _redirectCodes.contains(s)) ||
+                    (!robots && s != null && _inspectErrorCodes.contains(s)),
+              ),
+            )
+          : await _client.getUri<ResponseBody>(
+              current,
+              cancelToken: token,
+              options: Options(
+                headers: headers.isEmpty ? null : headers,
+                responseType: ResponseType.stream,
+                receiveTimeout: image ? const Duration(seconds: 20) : null,
+                followRedirects: false,
+                validateStatus: (s) =>
+                    s == 200 ||
+                    (s != null && _redirectCodes.contains(s)) ||
+                    (!robots && s != null && _inspectErrorCodes.contains(s)) ||
+                    (robots && s != null && s >= 400 && s < 500 && s != 429),
+              ),
+            );
       final status = response.statusCode ?? 0;
       if (!_redirectCodes.contains(status)) break;
       final loc = response.headers.value('location')?.trim() ?? '';
@@ -213,6 +244,12 @@ class PublicPages {
         throw const FormatException('網站不開放自動存取');
       }
       current = next;
+      // HTTP 301/302/303 after POST converts to GET per RFC 9110.
+      if (currentMethod == 'POST' &&
+          (status == 301 || status == 302 || status == 303)) {
+        currentMethod = 'GET';
+        currentBody = null;
+      }
     }
     final status = response.statusCode ?? 0;
     if (!robots && status != 200) {
@@ -265,13 +302,58 @@ class PublicPages {
     }
     // RFC 9309 §2.3.1.3 permits access for unavailable robots.txt. Respect
     // rate limiting (429) and keep the normal 200 requirement for content.
-    return robots && response.statusCode! >= 400
-        ? Uint8List(0)
-        : bytes.takeBytes();
+    if (!robots && !image && current != uri) {
+      _lastFinalUri[uri] = current;
+    }
+    return (
+      bytes: robots && response.statusCode! >= 400
+          ? Uint8List(0)
+          : bytes.takeBytes(),
+      finalUri: current,
+    );
   }
+
+  Future<Uint8List> _transfer(
+    Uri uri,
+    Uri? document,
+    bool robots,
+    bool image,
+  ) async => (await _transferWithUri(uri, document, robots, image)).bytes;
 
   Future<String> read(Uri uri) async =>
       EncodingDetect.decodeResponse(await _get(uri), null);
+
+  /// 读取公开网页并返回最终跳转后的 URL（用于识别站内搜索 302 直跳作品详情页）。
+  /// 经由 [read] 调用以兼容仅覆写 [read] 的测试替身。
+  Future<({String body, Uri finalUri})> readPage(Uri uri) async {
+    _lastFinalUri.remove(uri);
+    final body = await read(uri);
+    final finalUri = _lastFinalUri.remove(uri) ?? uri;
+    return (body: body, finalUri: finalUri);
+  }
+
+  /// 以 POST 表单提交站内搜索并返回最终页面与跳转后的 URL。
+  Future<({String body, Uri finalUri})> postPage(
+    Uri uri,
+    String formBody, {
+    String contentType = 'application/x-www-form-urlencoded',
+  }) async {
+    if (token?.isCancelled == true) throw token!.cancelError!;
+    if (!valid(uri)) throw const FormatException();
+    final res = await _transferWithUri(
+      uri,
+      null,
+      false,
+      false,
+      method: 'POST',
+      postBody: formBody,
+      contentType: contentType,
+    );
+    return (
+      body: EncodingDetect.decodeResponse(res.bytes, null),
+      finalUri: res.finalUri,
+    );
+  }
 
   /// 通用前端渲染补全脚本：
   /// 1. 触发滚动并将懒加载属性补齐到空的或 blob: 的 <img> 上；

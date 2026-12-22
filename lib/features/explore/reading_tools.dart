@@ -231,65 +231,88 @@ class ReadingTools {
   Future<Map> _view(int id) async {
     final url = _urls[id];
     try {
-      // 單頁探測限時 6 秒：避免其中 1 個死站/卡住的網站拖慢整批 inspect_pages（原本重試可卡 25s+）。
-      final page = await _open(url).timeout(const Duration(seconds: 6));
-      final links = _links[id] = [
-        (url: url, label: _label(page.heading), section: ''),
-      ];
-      var section = '';
-      var blocked = false;
-      var lockedChapters = 0;
-      var openChapters = 0;
-      for (final a in page.doc.querySelectorAll(
-        'h1,h2,h3,h4,h5,h6,legend,a[href]',
-      )) {
-        if (a.localName != 'a') {
-          section = _label(a.text.trim());
-          blocked = page.lockedLink(a);
-          continue;
-        }
-        // A list row can contain an ordinal, the title, a date and a price.
-        // Preserve lock checks on the entire row even when the title is marked up.
-        final title = a.querySelectorAll('strong').singleOrNull?.text.trim();
-        final label = _label(
-          title != null &&
-                  title.isNotEmpty &&
-                  a.querySelector('small,time') != null
-              ? title
-              : a.text.trim().isEmpty
-              ? a.attributes['title'] ??
-                    a.querySelector('img')?.attributes['alt'] ??
-                    ''
-              : a.text.trim(),
-        );
-        if (label.isEmpty) continue;
-        Uri? dest;
-        final locked = blocked || page.lockedLink(a);
-        if (!locked &&
-            !RegExp(
-              r'登[入录錄]|註冊|注册|登出|退出|收藏|刪除|删除|login|logout|sign.?up',
-              caseSensitive: false,
-            ).hasMatch(label)) {
-          try {
-            final link = page.link(a.attributes['href']!);
-            if (link.origin == url.origin && link != url) dest = link;
-          } on FormatException {
-            // This slot is still visible so unavailable links do not shift the sequence.
+      // 單頁探測限時 8 秒：兼顧稍慢的免費站，同時避免死站拖慢整批 inspect_pages。
+      var page = await _open(url).timeout(const Duration(seconds: 8));
+      Map? buildLinks(PublicChapterPage target) {
+        final links = _links[id] = [
+          (url: url, label: _label(target.heading), section: ''),
+        ];
+        var section = '';
+        var blocked = false;
+        var lockedChapters = 0;
+        var openChapters = 0;
+        for (final a in target.doc.querySelectorAll(
+          'h1,h2,h3,h4,h5,h6,legend,a[href]',
+        )) {
+          if (a.localName != 'a') {
+            section = _label(a.text.trim());
+            blocked = target.lockedLink(a);
+            continue;
           }
-        }
-        if (publicNumber(label) != null) {
-          if (locked) {
-            lockedChapters++;
-          } else if (dest != null) {
-            openChapters++;
+          // A list row can contain an ordinal, the title, a date and a price.
+          // Preserve lock checks on the entire row even when the title is marked up.
+          final title = a.querySelectorAll('strong').singleOrNull?.text.trim();
+          final label = _label(
+            title != null &&
+                    title.isNotEmpty &&
+                    a.querySelector('small,time') != null
+                ? title
+                : a.text.trim().isEmpty
+                ? a.attributes['title'] ??
+                      a.querySelector('img')?.attributes['alt'] ??
+                      ''
+                : a.text.trim(),
+          );
+          if (label.isEmpty) continue;
+          Uri? dest;
+          final locked = blocked || target.lockedLink(a);
+          if (!locked &&
+              !RegExp(
+                r'登[入录錄]|註冊|注册|登出|退出|收藏|刪除|删除|login|logout|sign.?up',
+                caseSensitive: false,
+              ).hasMatch(label)) {
+            try {
+              final link = target.link(a.attributes['href']!);
+              if (link.origin == url.origin && link != url) dest = link;
+            } on FormatException {
+              // This slot is still visible so unavailable links do not shift the sequence.
+            }
           }
+          if (publicNumber(label) != null) {
+            if (locked) {
+              lockedChapters++;
+            } else if (dest != null) {
+              openChapters++;
+            }
+          }
+          links.add((url: dest, label: label, section: section));
+          if (links.length > 10000) break;
         }
-        links.add((url: dest, label: label, section: section));
-        if (links.length > 10000) break;
+        if (lockedChapters >= 2 && openChapters == 0) {
+          _links.remove(id);
+          return _gate(id, '目录章节均已锁定');
+        }
+        return null;
       }
-      if (lockedChapters >= 2 && openChapters == 0) {
-        _links.remove(id);
-        return _gate(id, '目录章节均已锁定');
+
+      final gate = buildLinks(page);
+      if (gate != null) return gate;
+      // 静态 HTML 几乎没有可用目录链接时，按需用后台 WebView 渲染一次以支持前端动态目录页。
+      final initialLinks = _links[id]!;
+      final hasOpenChapter = initialLinks
+          .skip(1)
+          .any((item) => item.url != null && publicNumber(item.label) != null);
+      if (!hasOpenChapter && initialLinks.length < 8 && !token.isCancelled) {
+        final html = await reader.web
+            .render(url)
+            .timeout(const Duration(seconds: 10), onTimeout: () => null);
+        if (html != null && html.isNotEmpty && !token.isCancelled) {
+          final rendered = PublicChapterPage(url, html);
+          reader.inspected[url] = rendered;
+          page = rendered;
+          final renderedGate = buildLinks(page);
+          if (renderedGate != null) return renderedGate;
+        }
       }
       return _window(id, 1);
     } on PublicReadingGate catch (error) {

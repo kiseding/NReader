@@ -114,4 +114,20 @@ void main() {
       }
     },
   );
+
+  test('redirects between www/m/wap subdomains on same site are allowed', () async {
+    network.replies.addAll([
+      ResponseBody.fromString(
+        '',
+        302,
+        headers: {
+          'location': ['https://m.read.example/book'],
+        },
+      ),
+      ResponseBody.fromString('mobile-book', 200),
+    ]);
+    final page = await pages.readPage(uri);
+    expect(page.body, 'mobile-book');
+    expect(page.finalUri, Uri.parse('https://m.read.example/book'));
+  });
 }

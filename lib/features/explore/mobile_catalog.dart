@@ -394,11 +394,21 @@ class MobileCatalog {
                 )) {
               verified[i] = result;
               if (targeted) {
-                // Keep nearby alternatives without waiting for a stalled site.
-                alternativesTimer ??= Timer(
-                  const Duration(milliseconds: 600),
-                  stop,
-                );
+                // Keep nearby alternatives without waiting for a stalled site,
+                // while giving slightly slower complete sites enough time to land.
+                final verifiedCount = verified.whereType<ChatCatalog>().length;
+                if (verifiedCount >= 2) {
+                  alternativesTimer?.cancel();
+                  alternativesTimer = Timer(
+                    const Duration(milliseconds: 600),
+                    stop,
+                  );
+                } else {
+                  alternativesTimer ??= Timer(
+                    const Duration(milliseconds: 2500),
+                    stop,
+                  );
+                }
               }
             }
           } on AgentFailure catch (error) {
@@ -523,9 +533,16 @@ class MobileCatalog {
             }
           }
 
+          final freeIntent = agent.config.engine != SearchEngine.bing
+              ? '${book.name} ${comic ? '漫画 免费 在线' : '小说 免费 在线阅读'}'
+              : null;
           final searches = <Future<List<Uri>>>[
             searchFor(initial),
             if (alternate != null && alternate != initial) searchFor(alternate),
+            if (freeIntent != null &&
+                freeIntent != initial &&
+                freeIntent != alternate)
+              searchFor(freeIntent),
           ];
           final batches = await Future.wait(searches);
           final merged = SiteBlacklist.filter(<Uri>{
