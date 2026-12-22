@@ -763,10 +763,9 @@ class AgentServices {
         return native;
       case SearchEngine.bing:
         data = await _request(
-          Uri.https('www.bing.com', '/search', {
+          Uri.https('cn.bing.com', '/search', {
             'q': bingQuery(query),
             'format': 'rss',
-            'count': '30',
           }),
           token,
           service: 'Bing 搜索',

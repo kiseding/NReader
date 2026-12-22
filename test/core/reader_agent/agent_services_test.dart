@@ -459,7 +459,7 @@ void main() {
           'error': {'message': 'tool not supported'},
         }, 400);
       }
-      expect(options.uri.host, 'www.bing.com');
+      expect(options.uri.host, 'cn.bing.com');
       bing++;
       return ResponseBody.fromString(
         '<rss><channel><item><link>https://book.example/bing$bing</link>'
@@ -512,7 +512,7 @@ void main() {
           ],
         });
       }
-      expect(options.uri.host, 'www.bing.com');
+      expect(options.uri.host, 'cn.bing.com');
       return ResponseBody.fromString(
         '<rss><channel><item><link>https://book.example/bing</link>'
         '<title>Bing</title></item></channel></rss>',
@@ -911,7 +911,7 @@ void main() {
 
   test('閘道已選 Bing 時不會嘗試任何 API 搜尋協議', () async {
     final adapter = _Network((request) {
-      expect(request.uri.host, 'www.bing.com');
+      expect(request.uri.host, 'cn.bing.com');
       expect(request.headers, isNot(contains('Authorization')));
       return ResponseBody.fromString('<rss><channel/></rss>', 200);
     });
@@ -958,7 +958,7 @@ void main() {
   test('独立搜索结果在返回前按网站过滤器规则排除主域名及子域名', () async {
     await SiteBlacklist.edit('paid.example.com', reason: 'VIP');
     final adapter = _Network((request) {
-      expect(request.uri.host, 'www.bing.com');
+      expect(request.uri.host, 'cn.bing.com');
       return ResponseBody.fromString(
         '''<rss><channel>
           <item><title>收费</title><link>https://chapter.paid.example.com/a</link></item>

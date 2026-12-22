@@ -533,15 +533,16 @@ class MobileCatalog {
             }
           }
 
-          final freeIntent = agent.config.engine != SearchEngine.bing
-              ? '${book.name} ${comic ? '漫画 免费 在线' : '小说 免费 在线阅读'}'
-              : null;
+          final compactName = ChineseUtils.t2s(discoveryText(book.name.trim()));
+          final freeIntent = agent.config.engine == SearchEngine.bing
+              ? (RegExp(r'[\u3400-\u9fff]').hasMatch(compactName)
+                    ? '$compactName${comic ? '免费漫画' : '全文免费'}'
+                    : '$compactName ${comic ? 'free manga' : 'free novel'}')
+              : '${book.name} ${comic ? '漫画 免费 在线' : '小说 免费 在线阅读'}';
           final searches = <Future<List<Uri>>>[
             searchFor(initial),
             if (alternate != null && alternate != initial) searchFor(alternate),
-            if (freeIntent != null &&
-                freeIntent != initial &&
-                freeIntent != alternate)
+            if (freeIntent != initial && freeIntent != alternate)
               searchFor(freeIntent),
           ];
           final batches = await Future.wait(searches);
