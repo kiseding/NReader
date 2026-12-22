@@ -37,6 +37,48 @@ void main() {
   });
   final novel = Uri.https('stories.example', '/book/30');
   final comic = Uri.https('pictures.example', '/comic/30');
+  test('忽略已收起的登入遮罩，保留公開漫畫的第一話並排除卷、外傳與續作', () {
+    const dialog = '''<div id="login" class="mask none">
+      <div class="login-modal register-modal">
+        <div class="login-close"><img src="/close.png"></div>
+        <input type="password"><a href="/wrong">第1话</a>
+      </div></div>''';
+    const markup = '''<title>拳愿阿修罗-在线漫画</title>$dialog
+      <div class="chapter-wrap">
+        <a href="/volume"><p>第1卷</p></a>
+        <a href="/chapter636456/"><p>第1话 修罗</p></a>
+        <a href="/chapter636457/"><p>第2话 拳愿</p></a>
+        <a href="/extra"><p>外传：第1话</p></a>
+        <a href="/zero"><p>zero第01话</p></a>
+      </div>''';
+    final page = PublicChapterPage(comic, markup);
+    expect(page.matches('拳愿阿修罗', ''), isTrue);
+    expect(page.doc.querySelector('#login'), isNull);
+    final rows = page.directory(comic: true);
+    expect(rows.map((r) => r.title), ['第1话 修罗', '第2话 拳愿']);
+    expect(rows.first.url, '${comic.origin}/chapter636456/');
+    expect(rows.first.isVip, isFalse);
+    final sequel = PublicChapterPage(
+      comic,
+      '<h1>拳愿奥米伽</h1><p>接续《拳愿阿修罗》</p><a href="/1">第01話 拳愿比赛</a>',
+    );
+    expect(sequel.matches('拳愿阿修罗', ''), isFalse);
+    for (final blocked in [
+      markup.replaceFirst('mask none', 'mask'),
+      markup.replaceFirst('mask none', 'none'),
+      markup.replaceFirst('login-close', 'other'),
+      markup.replaceFirst('id="login"', 'style="display:block"'),
+      markup.replaceFirst('id="login"', 'aria-hidden="false"'),
+      markup.replaceFirst('login-modal', 'login-wall'),
+      '$markup<input type="password">',
+      '$markup<div class="paywall"></div>',
+    ]) {
+      expect(
+        () => PublicChapterPage(comic, blocked),
+        throwsA(isA<PublicReadingGate>()),
+      );
+    }
+  });
   test('分卷重編從一開始，跨卷核對卷號，斷卷不猜偏移', () {
     const markup =
         '<h2>第一卷</h2><a href="/p">第一章</a><a href="/q">第二章</a><h2>第二卷</h2><a href="/r">第一章</a>';
