@@ -198,27 +198,16 @@ class PublicChapterPage {
       return null;
     }
 
-    // 1. Open Graph / Twitter Card / Schema.org 頁面級封面宣告。
-    const metaSelectors = [
-      'meta[property="og:image"]',
-      'meta[property="og:novel:image"]',
-      'meta[name="og:image"]',
-      'meta[name="twitter:image"]',
-      'meta[property="twitter:image"]',
-      'meta[itemprop="image"]',
-    ];
-    for (final selector in metaSelectors) {
-      final candidate = tryResolve(
-        doc.querySelector(selector)?.attributes['content'],
-      );
-      if (candidate != null) return candidate;
-    }
-    final linkImg = tryResolve(
-      doc.querySelector('link[rel="image_src"]')?.attributes['href'],
+    // 1. 小说专用 Open Graph 封面宣告（书籍专属，不会被全站默认 og:image 污染）。
+    final novelOg = tryResolve(
+      doc
+          .querySelector('meta[property="og:novel:image"]')
+          ?.attributes['content'],
     );
-    if (linkImg != null) return linkImg;
+    if (novelOg != null) return novelOg;
 
-    // 2. 優先尋找 alt/title 與目標書名或本頁 <h1> 匹配的圖片（排除推薦區）。
+    // 2. 優先尋找 alt/title 與目標書名或本頁 <h1> 匹配的圖片（排除推薦區），
+    // 優先於通用 og:image，避免站點把全站預設橫幅圖寫死在 og:image 導致全部書共用同一張封面。
     final targetKeys = <String>[
       if (bookName != null && bookName.trim().isNotEmpty) publicKey(bookName),
       if (heading.isNotEmpty) publicKey(heading),
@@ -259,7 +248,26 @@ class PublicChapterPage {
       }
     }
 
-    // 4. 最後退回常見書封選擇器，但嚴格跳過導覽列/側欄/推薦區塊。
+    // 4. 通用 Open Graph / Twitter Card / Schema.org 頁面級封面宣告（作為次選）。
+    const metaSelectors = [
+      'meta[property="og:image"]',
+      'meta[name="og:image"]',
+      'meta[name="twitter:image"]',
+      'meta[property="twitter:image"]',
+      'meta[itemprop="image"]',
+    ];
+    for (final selector in metaSelectors) {
+      final candidate = tryResolve(
+        doc.querySelector(selector)?.attributes['content'],
+      );
+      if (candidate != null) return candidate;
+    }
+    final linkImg = tryResolve(
+      doc.querySelector('link[rel="image_src"]')?.attributes['href'],
+    );
+    if (linkImg != null) return linkImg;
+
+    // 5. 最後退回常見書封選擇器，但嚴格跳過導覽列/側欄/推薦區塊。
     const imgSelectors = [
       '#fmimg img',
       '.book-img img',

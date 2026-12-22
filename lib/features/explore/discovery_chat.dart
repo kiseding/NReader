@@ -2441,11 +2441,18 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         ? null
         : saved;
     final inShelf = inShelfBook != null;
+    final copyMatches =
+        copy != null && publicKey(copy.info.name) == publicKey(book.title);
+    final snapshotMatches =
+        snapshot != null && publicKey(snapshot.title) == publicKey(book.title);
     final coverUrl =
         inShelfBook?.getDisplayCover() ??
-        copy?.info.coverUrl ??
-        snapshot?.coverUrl ??
-        catalog?.local?.coverUrl;
+        (copyMatches ? copy.info.coverUrl : null) ??
+        (snapshotMatches ? snapshot.coverUrl : null) ??
+        (catalog?.local != null &&
+                publicKey(catalog!.local!.name) == publicKey(book.title)
+            ? catalog.local!.coverUrl
+            : null);
     final origin = inShelfBook?.origin ?? copy?.info.origin;
     final kind = switch (book.kind) {
       'comic' => BookSourceKind.comic,

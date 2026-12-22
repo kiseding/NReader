@@ -293,6 +293,8 @@ class StaticSource {
 
   static const _imgAttrs = [
     'data-original',
+    'data-original-src',
+    'data-actualsrc',
     'data-src',
     'data-lazy-src',
     'data-echo',
@@ -302,10 +304,41 @@ class StaticSource {
     'src',
   ];
 
+  static final _noiseImgParent = RegExp(
+    r'(recommend|related|guess|like|hot|rank|history|recent|sidebar|footer|navbar|nav-|menu|banner|slider|swiper|carousel|ad-|advert)',
+    caseSensitive: false,
+  );
+
+  static bool _inNoiseImgArea(Element el) {
+    for (var p = el.parent; p != null; p = p.parent) {
+      final tag = p.localName?.toLowerCase();
+      if (tag == 'header' || tag == 'nav' || tag == 'footer' || tag == 'aside') {
+        return true;
+      }
+      final cls = p.attributes['class'] ?? '';
+      final id = p.attributes['id'] ?? '';
+      if ((cls.isNotEmpty && _noiseImgParent.hasMatch(cls)) ||
+          (id.isNotEmpty && _noiseImgParent.hasMatch(id))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static String? _imgUrl(PublicChapterPage page, Element img) {
     for (final attr in _imgAttrs) {
       final raw = img.attributes[attr]?.trim();
       if (raw == null || raw.isEmpty || raw.startsWith('data:')) continue;
+      final lower = raw.toLowerCase();
+      if (lower.contains('avatar') ||
+          lower.contains('logo') ||
+          lower.contains('favicon') ||
+          lower.contains('placeholder') ||
+          lower.contains('loading') ||
+          lower.contains('nocover') ||
+          lower.endsWith('.svg')) {
+        continue;
+      }
       try {
         final resolved = page.uri.resolve(raw).removeFragment();
         if (PublicPages.valid(resolved)) return '$resolved';
@@ -323,6 +356,7 @@ class StaticSource {
   }) {
     // 1. 链接自身内部直接包含 <img>（整卡式 <a>）
     for (final img in a.querySelectorAll('img')) {
+      if (_inNoiseImgArea(img)) continue;
       final url = _imgUrl(page, img);
       if (url != null) return url;
     }
@@ -343,6 +377,7 @@ class StaticSource {
       if (cardUrls.length > 1) break;
       if (selfUrl != null && !cardUrls.contains(selfUrl)) continue;
       for (final img in parent.querySelectorAll('img')) {
+        if (_inNoiseImgArea(img)) continue;
         final url = _imgUrl(page, img);
         if (url != null) return url;
       }
@@ -429,6 +464,15 @@ class StaticSource {
           if (url == null || coverByUrl.containsKey(url)) continue;
           final cover = _cardCover(target, a, resultUrls: resultUrls);
           if (cover != null) coverByUrl[url] = cover;
+        }
+        // 多本不同作品若提取到完全相同的图片地址（常见于占位图、懒加载默认图或侧栏热门图），
+        // 统一丢弃该重复地址，避免整页搜索结果全部显示同一张错误封面。
+        if (coverByUrl.length > 1) {
+          final counts = <String, int>{};
+          for (final cover in coverByUrl.values) {
+            counts[cover] = (counts[cover] ?? 0) + 1;
+          }
+          coverByUrl.removeWhere((_, cover) => (counts[cover] ?? 0) > 1);
         }
         for (final item in links(target, selector).take(100)) {
           if (item.locked) continue;
