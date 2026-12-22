@@ -787,7 +787,7 @@ class BookshelfGridTile extends StatelessWidget {
             : () => onLongPress!(_coverOf(globalRectOf(context))),
         // 點封面或書名都從封面長出來。
         child: TransitionSource(
-          radius: AppRadius.xs,
+          radius: AppRadius.sm,
           area: _coverOf,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -807,18 +807,36 @@ class BookshelfGridTile extends StatelessWidget {
                         // 封面另外排一塊：一幀建一塊時（[CoverReveal.paced]）
                         // 書卡的字和封面分在不同幀建。
                         child: CoverRevealSlot(
-                          child: ValueListenableBuilder<bool>(
-                            valueListenable: UnifiedCovers.enabled,
-                            builder: (context, _, _) => BookCoverWidget(
-                              bookName: name,
-                              bookUrl: book.bookUrl,
-                              kind: book.bookKind,
-                              author: book.author,
-                              coverUrl: UnifiedCovers.coverOf(book),
-                              origin: book.origin,
-                              width: double.infinity,
-                              height: double.infinity,
-                              borderRadius: AppRadius.cardXs,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: AppRadius.cardSm,
+                              boxShadow:
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? null
+                                  : [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.10,
+                                        ),
+                                        blurRadius: 10,
+                                        offset: const Offset(0, 4),
+                                      ),
+                                    ],
+                            ),
+                            child: ValueListenableBuilder<bool>(
+                              valueListenable: UnifiedCovers.enabled,
+                              builder: (context, _, _) => BookCoverWidget(
+                                bookName: name,
+                                bookUrl: book.bookUrl,
+                                kind: book.bookKind,
+                                author: book.author,
+                                coverUrl: UnifiedCovers.coverOf(book),
+                                origin: book.origin,
+                                width: double.infinity,
+                                height: double.infinity,
+                                borderRadius: AppRadius.cardSm,
+                              ),
                             ),
                           ),
                         ),

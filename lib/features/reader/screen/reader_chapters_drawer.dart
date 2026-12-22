@@ -839,8 +839,9 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
     final chrome = AppChrome.of(context);
 
     Widget sortBar() {
+      final isDark = theme.brightness == Brightness.dark;
       return Container(
-        height: 44,
+        height: 48,
         padding: const EdgeInsets.symmetric(horizontal: AppGrouped.margin),
         decoration: BoxDecoration(
           border: Border(
@@ -849,64 +850,86 @@ class _ReaderChaptersDrawerState extends State<ReaderChaptersDrawer> {
         ),
         child: Row(
           children: [
-            InkWell(
-              key: const Key('toc_sort_toggle'),
-              borderRadius: AppRadius.pillShape,
-              onTap: _toggleSortOrder,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _descending
-                          ? Icons.arrow_upward_rounded
-                          : Icons.arrow_downward_rounded,
-                      size: 16,
-                      color: _descending
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    UiText(
-                      _descending ? '倒序' : '正序',
-                      style: AppTextStyles.uiSm.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: _descending
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const Spacer(),
-            if (_query.isEmpty && widget.chapters.isNotEmpty)
-              InkWell(
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: const Key('toc_sort_toggle'),
                 borderRadius: AppRadius.pillShape,
-                onTap: _locateCurrentChapter,
-                child: Padding(
+                onTap: _toggleSortOrder,
+                child: AnimatedContainer(
+                  duration: AppMotion.fade,
+                  curve: AppMotion.fadeCurve,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
+                    horizontal: 12,
                     vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _descending
+                        ? scheme.primary.withValues(alpha: isDark ? 0.18 : 0.10)
+                        : chrome.selectionLens.withValues(alpha: 0.7),
+                    borderRadius: AppRadius.pillShape,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        Icons.my_location_rounded,
+                        _descending
+                            ? Icons.arrow_upward_rounded
+                            : Icons.arrow_downward_rounded,
                         size: 15,
-                        color: scheme.onSurfaceVariant,
+                        color: _descending
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 5),
                       UiText(
-                        '定位当前',
+                        _descending ? '倒序' : '正序',
                         style: AppTextStyles.uiSm.copyWith(
-                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                          color: _descending
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
+                  ),
+                ),
+              ),
+            ),
+            const Spacer(),
+            if (_query.isEmpty && widget.chapters.isNotEmpty)
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: AppRadius.pillShape,
+                  onTap: _locateCurrentChapter,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: chrome.selectionLens.withValues(alpha: 0.7),
+                      borderRadius: AppRadius.pillShape,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.my_location_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 5),
+                        UiText(
+                          '定位当前',
+                          style: AppTextStyles.uiSm.copyWith(
+                            fontWeight: FontWeight.w500,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

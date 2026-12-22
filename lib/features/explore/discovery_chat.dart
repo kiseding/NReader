@@ -1890,13 +1890,54 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   Widget _buildEmptyHero(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final chrome = AppChrome.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final suggestions = switch (_preferredKind) {
+      _ChatWorkKind.comic => const [
+        '高分完结国漫推荐',
+        '热血冒险日漫推荐',
+        '找《海贼王》免费漫画',
+      ],
+      _ChatWorkKind.audio => const [
+        '热门悬疑有声书推荐',
+        '经典科幻有声小说',
+        '历史架空有声书',
+      ],
+      _ChatWorkKind.novel => const [
+        '高分完结玄幻小说推荐',
+        '口碑最好的科幻小说',
+        '找《诡秘之主》免费来源',
+      ],
+    };
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 20),
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: scheme.surface,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.alphaBlend(
+              scheme.primary.withValues(alpha: isDark ? 0.12 : 0.06),
+              scheme.surface,
+            ),
+            scheme.surface,
+          ],
+        ),
         borderRadius: AppRadius.cardXl,
-        border: Border.all(color: AppChrome.of(context).separator),
+        border: Border.all(
+          color: chrome.separator.withValues(alpha: isDark ? 0.6 : 0.5),
+          width: 0.8,
+        ),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1904,39 +1945,114 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           Row(
             children: [
               Container(
-                width: 38,
-                height: 38,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
-                  color: scheme.primary.withValues(alpha: 0.14),
-                  borderRadius: AppRadius.cardMd,
+                  color: scheme.primary.withValues(alpha: isDark ? 0.20 : 0.12),
+                  borderRadius: AppRadius.cardLg,
                 ),
                 child: Icon(
-                  Icons.auto_awesome_outlined,
+                  Icons.auto_awesome_rounded,
                   color: scheme.primary,
-                  size: 20,
+                  size: 22,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 14),
               Expanded(
-                child: Text(
-                  context.ui(widget.shelfMode ? 'AI 阅读助手' : '今天想看什么？'),
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurface,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      context.ui(widget.shelfMode ? 'AI 阅读助手' : '今天想看什么？'),
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      context.ui('支持按书名直找免费站点，或按口味推荐作品'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Text(
             context.ui('告诉我书名、类型或想看的故事方向，找到后由你决定阅读、加入书架或生成书源。'),
             style: TextStyle(
-              fontSize: 14.5,
+              fontSize: 14,
               height: 1.55,
               color: scheme.onSurfaceVariant,
             ),
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final prompt in suggestions)
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: AppRadius.pillShape,
+                    onTap: () {
+                      final text = context.ui(prompt);
+                      _draft.text = text;
+                      _draft.selection = TextSelection.collapsed(
+                        offset: text.length,
+                      );
+                      if (_config.configured && _token == null) {
+                        unawaited(_send(text));
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(
+                          alpha: isDark ? 0.14 : 0.07,
+                        ),
+                        borderRadius: AppRadius.pillShape,
+                        border: Border.all(
+                          color: scheme.primary.withValues(
+                            alpha: isDark ? 0.28 : 0.16,
+                          ),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.north_east_rounded,
+                            size: 13,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            context.ui(prompt),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -1991,6 +2107,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
   /// 实时展示 AI 调用工具与读写过程：默认折叠为单行，点击可展开查看实时明细。
   Widget _buildLiveActivityPanel() {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final elapsedSec = (_elapsedMs / 1000).toStringAsFixed(1);
     final items = _visibleActivities(_liveActivities);
     final canExpand = items.isNotEmpty;
@@ -2000,46 +2117,71 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       margin: const EdgeInsets.only(bottom: 14, right: 20),
       decoration: BoxDecoration(
         color: scheme.surface,
-        borderRadius: AppRadius.cardMd,
-        border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+        borderRadius: AppRadius.cardLg,
+        border: Border.all(
+          color: scheme.primary.withValues(alpha: isDark ? 0.30 : 0.22),
+          width: 0.8,
+        ),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.03),
+                  blurRadius: 12,
+                  offset: const Offset(0, 3),
+                ),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            borderRadius: AppRadius.cardMd,
+            borderRadius: AppRadius.cardLg,
             onTap: canExpand
                 ? () => setState(
                     () => _liveProcessExpanded = !_liveProcessExpanded,
                   )
                 : null,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
               child: Row(
                 children: [
                   const LoadingSpinner(size: 14, strokeWidth: 2),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       context.ui(_conciseLiveStatus()),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: scheme.onSurface,
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    canExpand
-                        ? '${items.length} 步 · ${elapsedSec}s'
-                        : '${elapsedSec}s',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: scheme.onSurfaceVariant,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(
+                        alpha: isDark ? 0.16 : 0.08,
+                      ),
+                      borderRadius: AppRadius.pillShape,
+                    ),
+                    child: Text(
+                      canExpand
+                          ? '${items.length} 步 · ${elapsedSec}s'
+                          : '${elapsedSec}s',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: scheme.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                   if (canExpand) ...[
@@ -2333,56 +2475,85 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         sourceKey != null && _enabledSourceKeys.contains(sourceKey);
     const compactButtonStyle = ButtonStyle(
       padding: WidgetStatePropertyAll(
-        EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       ),
-      minimumSize: WidgetStatePropertyAll(Size(0, 40)),
+      minimumSize: WidgetStatePropertyAll(Size(0, 42)),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(borderRadius: AppRadius.cardMd),
+      ),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final chrome = AppChrome.of(context);
 
-    return Card(
+    return Container(
       margin: const EdgeInsets.only(bottom: 14),
-      elevation: 0,
-      color: scheme.surface,
-      shape: RoundedRectangleBorder(
+      decoration: BoxDecoration(
+        color: scheme.surface,
         borderRadius: AppGrouped.cardRadius,
-        side: BorderSide(
-          color: AppChrome.of(context).separator.withValues(alpha: 0.75),
-          width: 0.8,
+        border: Border.all(
+          color: chrome.separator.withValues(alpha: isDark ? 0.65 : 0.55),
+          width: 0.7,
         ),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            onTap: busy
-                ? null
-                : () {
-                    if (inShelf) {
-                      _resume('', url: inShelfBook.bookUrl);
-                    } else if (catalog != null && copy != null) {
-                      unawaited(_readWithoutAdding(turn, catalog));
-                    } else {
-                      _openSuggestion(book);
-                    }
-                  },
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  BookCoverWidget(
-                    coverUrl: coverUrl,
-                    bookName: book.title,
-                    bookUrl: bookUrl,
-                    origin: origin,
-                    kind: kind,
-                    author: book.author,
-                    width: 58,
-                    height: 80,
-                    borderRadius: AppRadius.cardSm,
-                  ),
-                  const SizedBox(width: 14),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: busy
+                  ? null
+                  : () {
+                      if (inShelf) {
+                        _resume('', url: inShelfBook.bookUrl);
+                      } else if (catalog != null && copy != null) {
+                        unawaited(_readWithoutAdding(turn, catalog));
+                      } else {
+                        _openSuggestion(book);
+                      }
+                    },
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: AppRadius.cardMd,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: isDark ? 0.28 : 0.12,
+                            ),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: BookCoverWidget(
+                        coverUrl: coverUrl,
+                        bookName: book.title,
+                        bookUrl: bookUrl,
+                        origin: origin,
+                        kind: kind,
+                        author: book.author,
+                        width: 64,
+                        height: 88,
+                        borderRadius: AppRadius.cardMd,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2448,34 +2619,111 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             ),
           ),
           if (multiple) ...[
-            Divider(height: 1, color: AppChrome.of(context).separator),
-            for (final site in [root, ...root.alternatives])
-              ListTile(
-                dense: true,
-                selected: site == catalog,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-                leading: Icon(
-                  site == catalog
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
-                  size: 20,
-                ),
-                title: Text(
-                  site.source,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  site.select(turn.reply).map((e) => e.title).join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: busy || isAdding || isAddingSource
-                    ? null
-                    : () =>
-                          setState(() => _selectedSite[turn.id] = site.source),
+            Divider(height: 1, color: chrome.separator),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8, left: 2),
+                    child: Text(
+                      context.ui('已核对 ${1 + root.alternatives.length} 个可用站点，点选切换'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  for (final (i, site) in [root, ...root.alternatives].indexed) ...[
+                    if (i > 0) const SizedBox(height: 6),
+                    InkWell(
+                      borderRadius: AppRadius.cardMd,
+                      onTap: busy || isAdding || isAddingSource
+                          ? null
+                          : () => setState(
+                              () => _selectedSite[turn.id] = site.source,
+                            ),
+                      child: AnimatedContainer(
+                        duration: AppMotion.fade,
+                        curve: AppMotion.fadeCurve,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: site == catalog
+                              ? scheme.primary.withValues(
+                                  alpha: isDark ? 0.16 : 0.08,
+                                )
+                              : chrome.groupedBackground.withValues(
+                                  alpha: isDark ? 0.55 : 0.65,
+                                ),
+                          borderRadius: AppRadius.cardMd,
+                          border: Border.all(
+                            color: site == catalog
+                                ? scheme.primary.withValues(alpha: 0.45)
+                                : chrome.separator.withValues(alpha: 0.45),
+                            width: site == catalog ? 1.0 : 0.6,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    site.source,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: site == catalog
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: site == catalog
+                                          ? scheme.primary
+                                          : scheme.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    site
+                                        .select(turn.reply)
+                                        .map((e) => e.title)
+                                        .join(' · '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              site == catalog
+                                  ? Icons.check_circle_rounded
+                                  : Icons.radio_button_unchecked_rounded,
+                              size: 19,
+                              color: site == catalog
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant.withValues(
+                                      alpha: 0.55,
+                                    ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            const SizedBox(height: 8),
+            ),
           ],
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -2655,6 +2903,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             _buildSourceGenProcessCard(sourceKey, isAddingSource),
           if (catalog != null) ..._rows(turn, catalog, turn.reply, inShelfBook),
         ],
+      ),
       ),
     );
   }
@@ -3146,18 +3395,40 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
 
   Widget _line(String text, bool mine) {
     final scheme = Theme.of(context).colorScheme;
+    final chrome = AppChrome.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: EdgeInsets.only(
           bottom: 14,
-          left: mine ? 28 : 0,
+          left: mine ? 32 : 0,
           right: mine ? 0 : 28,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: mine ? scheme.primaryContainer : scheme.surface,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(18),
+            topRight: const Radius.circular(18),
+            bottomLeft: Radius.circular(mine ? 18 : 6),
+            bottomRight: Radius.circular(mine ? 6 : 18),
+          ),
+          border: mine
+              ? null
+              : Border.all(
+                  color: chrome.separator.withValues(alpha: isDark ? 0.55 : 0.5),
+                  width: 0.6,
+                ),
+          boxShadow: isDark
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: mine ? 0.05 : 0.03),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
         ),
         child: SelectableText(
           text,

@@ -115,6 +115,15 @@ class GroupedSection extends StatelessWidget {
                   ),
                   width: 0.6,
                 ),
+                boxShadow: isDark
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.035),
+                          blurRadius: 14,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
               ),
               child: ClipRRect(
                 borderRadius: AppGrouped.cardRadius,

@@ -78,16 +78,32 @@ class BookInfoHeader extends StatelessWidget {
               showPhotoView(context, coverUrl, book.origin);
             }
           },
-          child: BookCoverWidget(
-            coverUrl: coverUrl,
-            origin: book.origin,
-            bookName: context.zh(book.name),
-            bookUrl: book.bookUrl,
-            kind: book.bookKind,
-            author: author,
-            width: coverWidth,
-            height: coverHeight,
-            borderRadius: AppRadius.cardXs,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: AppRadius.cardMd,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: Theme.of(context).brightness == Brightness.dark
+                        ? 0.36
+                        : 0.14,
+                  ),
+                  blurRadius: 18,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: BookCoverWidget(
+              coverUrl: coverUrl,
+              origin: book.origin,
+              bookName: context.zh(book.name),
+              bookUrl: book.bookUrl,
+              kind: book.bookKind,
+              author: author,
+              width: coverWidth,
+              height: coverHeight,
+              borderRadius: AppRadius.cardMd,
+            ),
           ),
         ),
         const SizedBox(height: AppSpacing.lg),
@@ -107,7 +123,7 @@ class BookInfoHeader extends StatelessWidget {
           ),
         ),
         if (author.isNotEmpty) ...[
-          const SizedBox(height: 2),
+          const SizedBox(height: 6),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxl),
             child: DragOverflowText(
@@ -134,7 +150,7 @@ class BookInfoHeader extends StatelessWidget {
                 for (var i = 0; i < 3; i++)
                   const SkeletonBox(
                     height: _ActionButton.height,
-                    borderRadius: AppRadius.cardMd,
+                    borderRadius: AppRadius.cardLg,
                   ),
               ]),
               builder: (_) => _actionRow(_actionButtons()),
@@ -211,28 +227,45 @@ class _ActionButton extends StatelessWidget {
         onTap: onTap,
         child: SizedBox(
           height: height,
-          child: GlassSurface(
-            borderRadius: AppRadius.cardMd,
-            blur: false,
-            tint: AppChrome.of(context).groupedSurface,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 22, color: color),
-                const SizedBox(height: 3),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.xs,
-                  ),
-                  child: DragOverflowText(
-                    child: UiText(
-                      label,
-                      maxLines: 1,
-                      style: AppTextStyles.uiXs.copyWith(color: color),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: AppRadius.cardLg,
+              boxShadow: Theme.of(context).brightness == Brightness.dark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.04),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+            ),
+            child: GlassSurface(
+              borderRadius: AppRadius.cardLg,
+              blur: false,
+              tint: AppChrome.of(context).groupedSurface,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 22, color: color),
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.xs,
+                    ),
+                    child: DragOverflowText(
+                      child: UiText(
+                        label,
+                        maxLines: 1,
+                        style: AppTextStyles.uiXs.copyWith(
+                          color: color,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
