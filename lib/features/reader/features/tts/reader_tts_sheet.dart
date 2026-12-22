@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/hit_slop.dart';
@@ -265,10 +266,11 @@ class _HighlightSectionState extends State<_HighlightSection> {
               Expanded(
                 child: Semantics(
                   label: context.ui('高亮深淺'),
-                  child: Slider(
+                  child: CupertinoSlider(
                     value: strength,
                     min: ReaderHighlightStrength.min,
                     max: ReaderHighlightStrength.max,
+                    activeColor: Theme.of(context).colorScheme.primary,
                     onChanged: (value) => setState(() => _dragging = value),
                     onChangeEnd: (value) {
                       setState(() => _dragging = null);

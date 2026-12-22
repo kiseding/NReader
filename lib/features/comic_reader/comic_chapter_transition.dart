@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
@@ -292,12 +293,23 @@ class ComicChapterTransition extends StatelessWidget {
 
   Widget _failedActions() {
     final remedy = remedyLabel;
-    final retry = TextButton(onPressed: onRetry, child: const UiText('重試'));
+    final retry = CupertinoButton(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      minimumSize: const Size(0, 38),
+      onPressed: onRetry,
+      child: const UiText('重試'),
+    );
     if (remedy == null) return retry;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        FilledButton(onPressed: onRemedy, child: UiText(remedy)),
+        CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          minimumSize: const Size(0, 38),
+          borderRadius: AppRadius.cardMd,
+          onPressed: onRemedy,
+          child: UiText(remedy),
+        ),
         const SizedBox(width: _messageGap),
         retry,
       ],

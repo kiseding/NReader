@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/core/backup/backup_service.dart';
 import 'package:night_reader/core/backup/restore_service.dart';
@@ -248,20 +249,46 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    OutlinedButton.icon(
+                    CupertinoButton.tinted(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      minimumSize: const Size(0, 38),
+                      borderRadius: AppRadius.cardMd,
                       onPressed: testing ? null : runTest,
-                      icon: testing
-                          ? const LoadingSpinner(size: 15, strokeWidth: 2)
-                          : const Icon(Icons.wifi_tethering_rounded, size: 18),
-                      label: Text(context.ui('测试连接')),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          testing
+                              ? const LoadingSpinner(size: 15, strokeWidth: 2)
+                              : const Icon(
+                                  Icons.wifi_tethering_rounded,
+                                  size: 18,
+                                ),
+                          const SizedBox(width: 6),
+                          Text(context.ui('测试连接')),
+                        ],
+                      ),
                     ),
                     const Spacer(),
-                    TextButton(
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      minimumSize: const Size(0, 38),
                       onPressed: () => Navigator.of(sheetCtx).pop(),
                       child: Text(context.ui('取消')),
                     ),
                     const SizedBox(width: 6),
-                    FilledButton(
+                    CupertinoButton.filled(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      minimumSize: const Size(0, 38),
+                      borderRadius: AppRadius.cardMd,
                       onPressed: () {
                         final raw = ctrl.text.trim();
                         if (raw.isEmpty) return;
@@ -638,15 +665,12 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
                         const SizedBox(height: 14),
                         SizedBox(
                           height: 48,
-                          child: FilledButton(
+                          child: CupertinoButton.filled(
+                            borderRadius: AppRadius.cardMd,
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
                             onPressed: _authBusy
                                 ? null
                                 : () => unawaited(_submitAuth()),
-                            style: FilledButton.styleFrom(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: AppRadius.cardMd,
-                              ),
-                            ),
                             child: _authBusy
                                 ? const LoadingSpinner(size: 18, strokeWidth: 2)
                                 : Text(

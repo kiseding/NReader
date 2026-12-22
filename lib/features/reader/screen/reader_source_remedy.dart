@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:night_reader/core/chinese/ui_language.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/core/exception/app_exception.dart';
 import 'package:night_reader/core/exception/user_error.dart';
@@ -104,48 +105,92 @@ final class ReaderSourceRemedy {
     ({String label, IconData icon, VoidCallback onPressed})? first,
   }) {
     void retry() => unawaited(_retryReader(runtime));
+    Widget cupertinoBtn({
+      required VoidCallback? onPressed,
+      required IconData icon,
+      required String label,
+      bool primary = false,
+      bool plain = false,
+    }) {
+      final content = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 17),
+          const SizedBox(width: 6),
+          UiText(label),
+        ],
+      );
+      if (primary) {
+        return CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          minimumSize: const Size(0, 40),
+          borderRadius: BorderRadius.circular(10),
+          onPressed: onPressed,
+          child: content,
+        );
+      }
+      if (plain) {
+        return CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          minimumSize: const Size(0, 40),
+          onPressed: onPressed,
+          child: content,
+        );
+      }
+      return CupertinoButton.tinted(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        minimumSize: const Size(0, 40),
+        borderRadius: BorderRadius.circular(10),
+        onPressed: onPressed,
+        child: content,
+      );
+    }
+
     return Wrap(
       alignment: WrapAlignment.center,
       spacing: 8,
       runSpacing: 8,
       children: [
         if (first != null) ...[
-          FilledButton.icon(
+          cupertinoBtn(
+            primary: true,
             onPressed: first.onPressed,
-            icon: Icon(first.icon),
-            label: UiText(first.label),
+            icon: first.icon,
+            label: first.label,
           ),
-          OutlinedButton.icon(
+          cupertinoBtn(
             onPressed: retry,
-            icon: const Icon(Icons.refresh),
-            label: const UiText('重試'),
+            icon: Icons.refresh,
+            label: '重試',
           ),
         ] else
-          FilledButton.icon(
+          cupertinoBtn(
+            primary: true,
             onPressed: retry,
-            icon: const Icon(Icons.refresh),
-            label: const UiText('重試'),
+            icon: Icons.refresh,
+            label: '重試',
           ),
         // 本地書沒有換源，灰著留在原位（ADR 0059）。
-        OutlinedButton.icon(
+        cupertinoBtn(
           onPressed: _book.isLocal ? null : _changeSource.show,
-          icon: const Icon(Icons.swap_horiz),
-          label: const UiText('換源'),
+          icon: Icons.swap_horiz,
+          label: '換源',
         ),
         // 開不起來的那一章（ADR 0080）；本地書、還沒有目錄、付費章節灰著。
-        OutlinedButton.icon(
+        cupertinoBtn(
           onPressed: switch (runtime.unavailableLocation) {
             final failed? when _canBorrow(runtime, failed.chapterIndex) =>
               () => unawaited(_borrowUnavailable(runtime, failed)),
             _ => null,
           },
-          icon: const Icon(Icons.content_paste_go_rounded),
-          label: const UiText('單章借源'),
+          icon: Icons.content_paste_go_rounded,
+          label: '單章借源',
         ),
-        TextButton.icon(
+        cupertinoBtn(
+          plain: true,
           onPressed: _exit,
-          icon: const Icon(Icons.arrow_back),
-          label: const UiText('返回'),
+          icon: Icons.arrow_back,
+          label: '返回',
         ),
       ],
     );

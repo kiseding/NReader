@@ -3588,10 +3588,22 @@ class _SessionsManagerSheetState extends State<_SessionsManagerSheet> {
                       if (mounted && next != null) setState(() => _list = next);
                     },
                   ),
-                FilledButton.tonalIcon(
+                CupertinoButton.tinted(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  minimumSize: const Size(0, 36),
+                  borderRadius: AppRadius.cardMd,
                   onPressed: widget.onNew,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: Text(context.ui('新对话')),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.add_rounded, size: 18),
+                      const SizedBox(width: 4),
+                      Text(context.ui('新对话')),
+                    ],
+                  ),
                 ),
               ],
             ),

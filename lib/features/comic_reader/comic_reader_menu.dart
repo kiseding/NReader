@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/popups/popup_routes.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
@@ -217,28 +218,25 @@ class _ComicReaderBottomMenuState extends State<ComicReaderBottomMenu> {
               child: const UiText('上一話'),
             ),
             Expanded(
-              child: SliderTheme(
-                data: ReaderBottomMenu.sliderThemeOf(context, menuStyle),
-                child: SizedBox(
-                  height: AppGlass.buttonSize,
-                  child: Semantics(
-                    label: context.ui('本話第幾張'),
-                    child: Slider(
-                      value: count > 1 ? shown.toDouble() : 0,
-                      max: count > 1 ? (count - 1).toDouble() : 1,
-                      divisions: count > 1 ? count - 1 : null,
-                      semanticFormatterCallback: (v) =>
-                          context.ui('第 ${v.round() + 1} / $count 張'),
-                      onChanged: count > 1
-                          ? (v) => setState(() => _scrubbing = v.round())
-                          : null,
-                      onChangeEnd: count > 1
-                          ? (v) {
-                              setState(() => _scrubbing = null);
-                              widget.onSeekPage(v.round());
-                            }
-                          : null,
-                    ),
+              child: SizedBox(
+                height: AppGlass.buttonSize,
+                child: Semantics(
+                  label: context.ui('本話第幾張'),
+                  value: context.ui('第 ${shown + 1} / $count 張'),
+                  child: CupertinoSlider(
+                    value: count > 1 ? shown.toDouble() : 0,
+                    max: count > 1 ? (count - 1).toDouble() : 1,
+                    divisions: count > 1 ? count - 1 : null,
+                    activeColor: Theme.of(context).colorScheme.primary,
+                    onChanged: count > 1
+                        ? (v) => setState(() => _scrubbing = v.round())
+                        : null,
+                    onChangeEnd: count > 1
+                        ? (v) {
+                            setState(() => _scrubbing = null);
+                            widget.onSeekPage(v.round());
+                          }
+                        : null,
                   ),
                 ),
               ),

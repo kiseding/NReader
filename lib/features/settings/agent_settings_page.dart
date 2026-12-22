@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
@@ -693,15 +694,19 @@ class _SaveButtonBlock extends StatelessWidget implements GroupedSkeletonItem {
     ),
     child: SizedBox(
       height: 52,
-      child: FilledButton(
+      child: CupertinoButton.filled(
         onPressed: onPressed,
-        style: FilledButton.styleFrom(
-          shape: RoundedRectangleBorder(borderRadius: AppRadius.cardLg),
-          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
+        borderRadius: AppRadius.cardLg,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
         child: saving
             ? const LoadingSpinner(size: 20, strokeWidth: 2)
-            : Text(label),
+            : Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
       ),
     ),
   );

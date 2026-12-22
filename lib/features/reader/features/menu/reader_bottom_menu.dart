@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/popups/popup_routes.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
@@ -409,14 +410,13 @@ class ReaderBottomMenu extends StatelessWidget {
         .toDouble();
     return Semantics(
       label: context.ui('本章進度'),
-      child: Slider(
+      value: context.ui('本章 ${(value / 10).round()}/10'),
+      child: CupertinoSlider(
         value: value,
         min: 0,
         max: 100,
         divisions: 10,
-        // 讀屏念出「本章 n/10」，和拖動時的提示一致，而不只是百分比。
-        semanticFormatterCallback: (v) =>
-            context.ui('本章 ${(v / 10).round()}/10'),
+        activeColor: Theme.of(context).colorScheme.primary,
         onChangeStart: canScrub ? onScrubStart : null,
         onChanged: canScrub ? onScrubbing : null,
         onChangeEnd: canScrub ? onScrubEnd : null,
