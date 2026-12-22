@@ -306,7 +306,7 @@ class ComicChapterTransition extends StatelessWidget {
         CupertinoButton.filled(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           minimumSize: const Size(0, 38),
-          borderRadius: AppRadius.cardMd,
+          borderRadius: const BorderRadius.all(Radius.circular(10)),
           onPressed: onRemedy,
           child: UiText(remedy),
         ),
