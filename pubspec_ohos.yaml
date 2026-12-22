@@ -29,6 +29,11 @@ dependencies:
   cookie_jar: ^4.0.9
   convert: ^3.1.2
 
+  # === Reader agent ===
+  langchain: ^0.9.0
+  langchain_openai: ^0.9.0
+  mcp_dart: ^2.4.5
+
   # === Text ===
   characters: ^1.4.1
 
@@ -70,7 +75,7 @@ dependencies:
   # 3.4.1 使用 fork 自帶的 Material，保留 defaultCacheManager 和封面快取鍵。
   cached_network_image: 3.4.1
   flutter_cache_manager: ^3.4.5
-  http: ^1.6.0
+  http: ^1.7.0
 
   # === Image Picker ===
   image_picker: ^1.2.4
