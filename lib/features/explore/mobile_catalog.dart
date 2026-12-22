@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/reader_agent/generated_sources.dart';
@@ -290,7 +291,17 @@ class MobileCatalog {
       final active = <CancelToken>{};
       final budget = Stopwatch()..start();
       final limit = Duration(seconds: comic ? 480 : 135);
-      var cursor = 0;
+      // A title-only search asks for chapter one. Give every queued site a
+      // local attempt before spending a worker on another site's model calls.
+      // Latest-chapter queries must still compare all observed chapter numbers.
+      final targeted = fastPath && agent != null && reply.chapter != null;
+      // A non-null cache marks a model retry, even if no page was readable.
+      final queue = Queue<(int, Map<Uri, PublicChapterPage>?)>();
+      for (var i = 0; i < sites.length; i++) {
+        queue.add((i, null));
+      }
+      Timer? alternativesTimer;
+      var stopped = false;
       AgentFailure? failure;
       onActivity?.call(
         AgentActivity(
@@ -299,19 +310,22 @@ class MobileCatalog {
           detail: groups.keys.join(' · '),
         ),
       );
-      unawaited(
-        token.whenCancel.then((_) {
-          for (final child in active) {
-            child.cancel();
-          }
-        }),
-      );
+      void stop() {
+        stopped = true;
+        for (final child in active) {
+          child.cancel();
+        }
+      }
+
+      unawaited(token.whenCancel.then((_) => stop()));
 
       Future<void> worker() async {
-        while (!token.isCancelled &&
-            cursor < sites.length &&
+        while (!stopped &&
+            !token.isCancelled &&
+            queue.isNotEmpty &&
             budget.elapsed < limit) {
-          final i = cursor++;
+          final (i, cached) = queue.removeFirst();
+          if (cached != null && alternativesTimer != null) return;
           final site = sites[i];
           final urls = SiteBlacklist.filter(site.value).toList();
           if (urls.isEmpty) continue;
@@ -321,15 +335,22 @@ class MobileCatalog {
           final local = CatalogQuery(reply)..minimumLatest = baseline;
           final copy = original.copyWith();
           final session = PublicBook(pages);
+          if (cached != null) session.inspected.addAll(cached);
           Future<ChatCatalog> deliver(Iterable<Uri> batch) =>
               collect(session, copy, local, batch, allowPartial: true);
-          Future<ChatCatalog> verify() async {
-            if (fastPath || agent == null) {
+          Future<ChatCatalog?> verify() async {
+            if (cached == null && (fastPath || agent == null)) {
               try {
                 final hit = await deliver(agent == null ? urls : urls.take(6));
                 if (local.accepts(hit)) return hit;
               } on Exception {
                 if (child.isCancelled || agent == null) rethrow;
+              }
+              if (targeted) {
+                if (!child.isCancelled && alternativesTimer == null) {
+                  queue.add((i, session.inspected));
+                }
+                return null;
               }
             }
             if (agent == null || child.isCancelled) {
@@ -357,18 +378,28 @@ class MobileCatalog {
           }
 
           try {
-            final result = await Future.any<ChatCatalog>([
+            final result = await Future.any<ChatCatalog?>([
               verify(),
               child.whenCancel.then<ChatCatalog>((e) => throw e),
             ]).timeout(limit - budget.elapsed);
-            if (!token.isCancelled &&
+            if (result != null &&
+                !child.isCancelled &&
+                !token.isCancelled &&
                 local.accepts(result) &&
                 result.entries.every(
                   (e) =>
                       e.url != null &&
+                      SiteBlacklist.allows(e.url!) &&
                       SiteBlacklist.normalize(e.url!.host) == site.key,
                 )) {
               verified[i] = result;
+              if (targeted) {
+                // Keep nearby alternatives without waiting for a stalled site.
+                alternativesTimer ??= Timer(
+                  const Duration(milliseconds: 600),
+                  stop,
+                );
+              }
             }
           } on AgentFailure catch (error) {
             failure ??= error;
@@ -389,9 +420,13 @@ class MobileCatalog {
         }
       }
 
-      await Future.wait([
-        for (var i = 0; i < 4 && i < sites.length; i++) worker(),
-      ]);
+      try {
+        await Future.wait([
+          for (var i = 0; i < 4 && i < sites.length; i++) worker(),
+        ]);
+      } finally {
+        alternativesTimer?.cancel();
+      }
       if (token.isCancelled) throw token.cancelError!;
       // Resolve the latest chapter across *all* agents, including locked ends,
       // before selecting by coverage and then original search order.
