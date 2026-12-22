@@ -1770,7 +1770,8 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                         child: ListView.builder(
                           shrinkWrap: true,
                           padding:
-                              EdgeInsets.only(top: safePadding.top) + cardInset,
+                              EdgeInsets.only(top: safePadding.top + 8) +
+                              cardInset,
                           itemCount: _books.length,
                           itemBuilder: (context, i) {
                             final book = _books[i];

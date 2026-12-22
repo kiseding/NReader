@@ -170,10 +170,9 @@ class AppGlass {
   /// 圓形玻璃按鈕。
   static const double buttonSize = 44.0;
 
-  /// 導航頁首的節奏：圓鈕到狀態列
-  /// 的字、圓鈕到第一個內容都是這一段。頁首遮罩在圓鈕下緣以下的這一段淡出，
-  /// 第一個內容接在淡出的下面。
-  static const double headerGap = AppSpacing.lg;
+  /// 導航頁首的節奏：圓鈕到狀態列的字、圓鈕到第一個內容都是這一段。頁首遮罩在圓鈕下緣以下的這一段淡出，
+  /// 第一個內容接在淡出的下面（20pt，避免頁面首項貼著標題欄底部）。
+  static const double headerGap = AppSpacing.xl;
 
   /// 導航頁首工具列：狀態列的字下面先空 [headerGap]，接著一列圓鈕。從狀態列
   /// 下緣算要再扣 [statusBarSlack]。
