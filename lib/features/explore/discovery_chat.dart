@@ -1327,11 +1327,21 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         agent = ReaderAgent(services);
       }
 
-      // 按用户配置的上下文 Token 上限（K）自动压缩超限的早期对话（0 表示不限，携带全部历史）。
+      final directReply =
+          explicit == null &&
+              widget.ask == null &&
+              _config.engine != SearchEngine.disabled &&
+              _preferredKind != _ChatWorkKind.audio
+          ? _directTitleReply(text, _preferredKind)
+          : null;
+      // Direct catalog lookups never send this transcript. Leave history intact
+      // and summarize it only when a later conversation actually needs it.
       final budgetTokens = _config.contextTokenBudget;
       final List<AiChatTurn> contextTurns;
       var activeSummary = _activeSession.contextSummary;
-      if (budgetTokens <= 0) {
+      if (directReply != null || (explicit != null && widget.ask == null)) {
+        contextTurns = const [];
+      } else if (budgetTokens <= 0) {
         contextTurns = _turns;
       } else {
         final startIdx = _activeSession.summarizedTurnCount.clamp(
@@ -1420,7 +1430,6 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         (role: 'user', content: userText),
       ];
       final String raw;
-      ChatReply? directReply;
       if (explicit != null && widget.lookup != null) {
         raw = explicit.catalogHistory();
       } else if (widget.ask case final ask?) {
@@ -1428,28 +1437,20 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
           AgentActivity(kind: AgentActivityKind.thinking, title: '正在请求模型回复…'),
         );
         raw = await ask(messages, token);
+      } else if (directReply != null) {
+        _recordActivity(
+          AgentActivity(
+            kind: AgentActivityKind.thinking,
+            title:
+                '已识别直接找书：${directReply.books.single.title}（${_preferredKind.label}）',
+            done: true,
+          ),
+        );
+        raw = directReply.catalogHistory();
       } else {
-        directReply =
-            explicit == null &&
-                _config.engine != SearchEngine.disabled &&
-                _preferredKind != _ChatWorkKind.audio
-            ? _directTitleReply(text, _preferredKind)
-            : null;
-        if (directReply != null) {
-          _recordActivity(
-            AgentActivity(
-              kind: AgentActivityKind.thinking,
-              title:
-                  '已识别直接找书：${directReply.books.single.title}（${_preferredKind.label}）',
-              done: true,
-            ),
-          );
-          raw = directReply.catalogHistory();
-        } else {
-          raw =
-              explicit?.catalogHistory() ??
-              await agent!.ask(messages, token, onActivity: _recordActivity);
-        }
+        raw =
+            explicit?.catalogHistory() ??
+            await agent!.ask(messages, token, onActivity: _recordActivity);
       }
       if (!mounted || token.isCancelled) return;
       final previous = _turns.reversed

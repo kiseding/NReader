@@ -161,13 +161,42 @@ class _StatusNetwork implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _WaitingModel extends _Model {
+  _WaitingModel(List<Uri> candidates) : super(candidates, []);
+  final started = Completer<CancelToken>();
+
+  @override
+  Future<Map> complete(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools,
+    CancelToken token,
+  ) async {
+    started.complete(token);
+    throw await token.whenCancel;
+  }
+}
+
+class _SlowPages extends _Pages {
+  _SlowPages(super.token, super.html, super.calls, this.started);
+  final List<CancelToken> started;
+
+  @override
+  Future<String> read(Uri uri) async {
+    if (!uri.host.startsWith('slow')) return super.read(uri);
+    started.add(token!);
+    throw await token!.whenCancel;
+  }
+}
+
 class _Pages extends PublicPages {
-  _Pages(super.token, this.html, this.calls);
+  _Pages(super.token, this.html, this.calls, {this.waitForChapter});
+  final Future<void>? waitForChapter;
   final Map<String, String> html;
   final List<String> calls;
   @override
   Future<String> read(Uri uri) async {
     calls.add('$uri');
+    if (waitForChapter != null && uri.path == '/1') await waitForChapter;
     return html['$uri'] ?? (throw const FormatException());
   }
 
@@ -643,6 +672,129 @@ Disallow: /users/*/private''';
       expect(hit.alternatives.map((s) => s.source), ['c.example', 'a.example']);
       expect(hit.alternatives.last.entries, hasLength(1));
     });
+
+    CatalogQuery firstChapter() => CatalogQuery(
+      const ChatReply(
+        '',
+        [(title: '星河', author: '', kind: 'novel')],
+        catalog: true,
+        chapter: 1,
+        count: 1,
+      ),
+    );
+
+    test('指定章先核對排隊站點，保留備選並取消慢站，不必等其他站的模型', () async {
+      final model = _Model([
+        for (final host in ['bad', 'slow1', 'slow2', 'slow3', 'a', 'b'])
+          Uri.https('$host.example', '/book'),
+      ], []);
+      addTearDown(model.close);
+      final pending = <CancelToken>[];
+      final token = CancelToken();
+      addTearDown(token.cancel);
+      for (final host in ['a.example', 'b.example']) {
+        html['https://$host/book'] =
+            '<h1>星河</h1><main><a href="/1">第1章</a></main>';
+        html['https://$host/1'] = '<h1>第1章</h1><article>${'正文' * 60}</article>';
+      }
+      final hit = await MobileCatalog(
+        shelf,
+        services: model,
+        fastPath: true,
+        openPages: (t) => _SlowPages(t, html, calls, pending),
+      ).lookup(firstChapter(), token).timeout(const Duration(seconds: 3));
+      expect(hit!.source, 'a.example');
+      expect(hit.alternatives.single.source, 'b.example');
+      expect(hit.entries.single.number, 1);
+      expect(pending, hasLength(3));
+      expect(pending.every((child) => child.isCancelled), isTrue);
+      expect(token.isCancelled, isFalse);
+      expect(model.messagesSeen, isEmpty);
+    });
+
+    test('指定章本機全未命中仍交給各站模型，沿用已讀頁面', () async {
+      final urls = [
+        for (final host in ['a', 'b']) Uri.https('$host.example', '/book'),
+      ];
+      final model = _SiteModel(urls, {
+        for (final url in urls)
+          url.host: _Model([], [
+            (
+              'inspect_pages',
+              {
+                'ids': [0],
+              },
+            ),
+            (
+              'arrange_chapters',
+              {
+                'page': 0,
+                'target': 1,
+                'ranges': [
+                  [1, 1, 1],
+                ],
+              },
+            ),
+            (
+              'send_to_reader',
+              {
+                'choices': [0],
+              },
+            ),
+          ]),
+      });
+      addTearDown(model.close);
+      for (final url in urls) {
+        html['$url'] = '<h1>星河</h1><main><a href="/1">起点</a></main>';
+        html['${url.origin}/1'] = '<h1>起点</h1><article>${'正文' * 60}</article>';
+      }
+      final hit = await MobileCatalog(
+        shelf,
+        services: model,
+        fastPath: true,
+        openPages: (t) => _Pages(t, html, calls),
+      ).lookup(firstChapter(), CancelToken());
+      expect(hit!.source, 'a.example');
+      expect(hit.alternatives.single.source, 'b.example');
+      expect(model.active.keys, unorderedEquals(urls.map((u) => u.host)));
+      for (final url in urls) {
+        expect(calls.where((u) => u == '$url'), hasLength(1));
+      }
+    });
+
+    for (final cancel in [false, true]) {
+      test('指定章核對遇到等待中的模型，${cancel ? '取消搜尋不回傳結果' : '其他站命中後中止模型'}', () async {
+        final model = _WaitingModel([
+          Uri.https('bad.example', '/book'),
+          Uri.https('a.example', '/book'),
+        ]);
+        addTearDown(model.close);
+        final token = CancelToken();
+        addTearDown(token.cancel);
+        html['https://a.example/book'] =
+            '<h1>星河</h1><main><a href="/1">第1章</a></main>';
+        html['https://a.example/1'] =
+            '<h1>第1章</h1><article>${'正文' * 60}</article>';
+        final job = MobileCatalog(
+          shelf,
+          services: model,
+          fastPath: true,
+          openPages: (t) =>
+              _Pages(t, html, calls, waitForChapter: model.started.future),
+        ).lookup(firstChapter(), token).timeout(const Duration(seconds: 3));
+        final child = await model.started.future.timeout(
+          const Duration(seconds: 2),
+        );
+        if (cancel) {
+          token.cancel();
+          await expectLater(job, throwsA(isA<DioException>()));
+        } else {
+          expect((await job)!.source, 'a.example');
+          expect(token.isCancelled, isFalse);
+        }
+        expect(child.isCancelled, isTrue);
+      });
+    }
 
     test('快速通道保留两个可用站，失败站不干扰；锁定的更新章仍阻止旧结果', () async {
       final model = _Model([

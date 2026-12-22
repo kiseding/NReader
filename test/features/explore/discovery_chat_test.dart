@@ -180,6 +180,45 @@ void main() {
     expect(json.contains(other.key), isFalse);
   });
 
+  testWidgets('只輸入書名不等長對話摘要，下一次聊天仍會壓縮歷史', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await const AgentConfig(
+      baseUrl: 'https://main.example',
+      model: 'main',
+      engine: SearchEngine.bing,
+      contextLengthK: 1,
+    ).save();
+    final calls = <String>[];
+    final chapters = <int?>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: DiscoveryChat(
+          createServices: (c) => _ChatModels(c, calls),
+          lookup: (query, _) async {
+            chapters.add(query.reply.chapter);
+            return null;
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    Future<void> send(String text) async {
+      await t.enterText(find.byType(TextField), text);
+      await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await t.pumpAndSettle();
+    }
+
+    await send('推荐${'故事' * 450}');
+    await send('推荐${'小说' * 450}');
+    expect(calls, hasLength(2));
+    await send('星河');
+    expect(chapters, [1]);
+    expect(calls, hasLength(2));
+    await send('还有什么推荐？');
+    expect(calls, hasLength(4));
+  });
+
   testWidgets('已選 API 失效、設定讀取失敗時保留草稿且不改投預設或使用快取', (t) async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
