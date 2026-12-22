@@ -18,6 +18,8 @@ import 'package:night_reader/core/storage/book_chapter_files.dart';
 import 'package:night_reader/shared/widgets/book/book_cover_widget.dart';
 import 'package:night_reader/shared/widgets/book/default_book_cover.dart';
 import 'package:night_reader/features/about/app_log_page.dart';
+import 'package:night_reader/features/reader/features/menu/reader_bottom_menu.dart';
+import 'package:night_reader/features/reader/features/menu/reader_menu_style.dart';
 import 'package:night_reader/features/reader/features/settings/reader_orientation.dart';
 import 'package:night_reader/features/reader/screen/reader_window_settings.dart';
 import 'package:night_reader/features/source_login/source_failure_remedy.dart';
@@ -27,6 +29,7 @@ import 'package:night_reader/shared/theme/app_chrome.dart';
 import 'package:night_reader/shared/theme/app_text_styles.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 import 'package:night_reader/shared/widgets/popups/app_bottom_sheet.dart';
+import 'package:night_reader/shared/widgets/popups/popup_routes.dart';
 import 'package:night_reader/shared/widgets/app_state_view.dart';
 import 'package:night_reader/shared/widgets/glass/glass.dart';
 import 'package:night_reader/shared/widgets/glass/glass_menu.dart';
@@ -43,7 +46,7 @@ import 'package:night_reader/shared/widgets/text/drag_overflow_text.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
 import 'package:night_reader/core/chinese/chinese_display.dart';
 
-/// 有聲書播放器（`docs/design/audiobook.md`「播放器」）：集數清單是主體，
+/// 有聲書播放器：集數清單是主體，
 /// 控制在底部的浮動玻璃膠囊，膠囊上方是倍速、定時、播放模式三顆圓鈕。
 /// 畫面只看 [AudiobookPlayer]，離開這頁照樣在播。
 class AudiobookPage extends StatefulWidget {
@@ -51,6 +54,7 @@ class AudiobookPage extends StatefulWidget {
     super.key,
     required this.book,
     this.chapterIndex,
+    this.play = true,
     this.player,
   });
 
@@ -58,6 +62,10 @@ class AudiobookPage extends StatefulWidget {
 
   /// 從目錄點了某一集時是那一集、從頭播；null 時接著上次聽的地方。
   final int? chapterIndex;
+
+  /// 打開就接著播；false（從桌面捷徑進來）停在上次的地方等使用者按播放。
+  /// 這本書本來就在播時照樣播著。
+  final bool play;
 
   /// 測試換成自己的播放器；平常是 [AudiobookPlayer.instance]。
   final AudiobookPlayer? player;
@@ -203,7 +211,13 @@ class _AudiobookPageState extends State<AudiobookPage> {
     await Future<void>.value();
     if (!mounted) return;
     setState(() => _entered = true);
-    unawaited(_player.open(widget.book, chapterIndex: widget.chapterIndex));
+    unawaited(
+      _player.open(
+        widget.book,
+        chapterIndex: widget.chapterIndex,
+        play: widget.play,
+      ),
+    );
     unawaited(_loadDownloaded());
     _downloads = AppEventBus().onName(AppEventBus.upBookshelf).listen((event) {
       if (event.data == widget.book.bookUrl) unawaited(_loadDownloaded());
@@ -908,6 +922,9 @@ String formatPlayTime(Duration value) {
 
 /// 底部：膠囊上方的三顆圓鈕（倍速、定時、播放模式）與浮動玻璃膠囊（集名、
 /// 進度條、五顆控制鍵）。
+///
+/// 和閱讀選單同一套配色：清單的卡片和 App 的玻璃在淺色可以同色，用 App 的
+/// 玻璃會和底下的清單連成一片。
 class _ControlDock extends StatelessWidget {
   const _ControlDock({required this.player});
 
@@ -920,12 +937,10 @@ class _ControlDock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final chrome = AppChrome.of(context);
+    final menuStyle = ReaderMenuStyle.of(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final tint = chrome.glassTint;
-    final accentMuted = scheme.primary.withValues(alpha: 0.16);
-    return Padding(
+    final tint = menuStyle.glassTintOf(context);
+    final dock = Padding(
       padding: EdgeInsets.fromLTRB(
         AppGrouped.margin,
         0,
@@ -943,23 +958,23 @@ class _ControlDock extends StatelessWidget {
                 label: '${_speedText(player.speed)}×',
                 tooltip: '倍速',
                 tint: tint,
-                color: scheme.onSurface,
+                color: menuStyle.foreground,
                 onPressed: () => _showSpeed(context),
               ),
               SleepTimerButton(
                 timer: player.sleepTimer,
                 tooltip: '定時',
                 tint: tint,
-                color: scheme.onSurface,
-                accent: scheme.primary,
-                accentMuted: accentMuted,
+                color: menuStyle.foreground,
+                accent: menuStyle.accent,
+                accentMuted: menuStyle.accentMuted,
                 onPressed: () => _showTimer(context),
               ),
               GlassIconButton(
                 icon: _modeIcon(player.mode),
                 tooltip: player.mode.label,
                 tint: tint,
-                color: scheme.onSurface,
+                color: menuStyle.foreground,
                 onPressed: player.cycleMode,
               ),
             ],
@@ -969,6 +984,7 @@ class _ControlDock extends StatelessWidget {
             height: _capsuleHeight,
             child: GlassSurface(
               borderRadius: AppRadius.cardXl,
+              tint: tint,
               grouped: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(
@@ -985,7 +1001,7 @@ class _ControlDock extends StatelessWidget {
                         translate: false,
                         maxLines: 1,
                         style: AppTextStyles.uiMd.copyWith(
-                          color: scheme.onSurface,
+                          color: menuStyle.foreground,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1001,6 +1017,7 @@ class _ControlDock extends StatelessWidget {
         ],
       ),
     );
+    return DerivedTheme(derive: ReaderMenuStyle.menuThemeOf, child: dock);
   }
 
   static String _speedText(double speed) {
@@ -1027,8 +1044,8 @@ class _ControlDock extends StatelessWidget {
               NumberStepperRow(
                 label: '倍速',
                 value: player.speed,
-                min: 0.5,
-                max: 3,
+                min: AudiobookPlayer.minSpeed,
+                max: AudiobookPlayer.maxSpeed,
                 step: 0.25,
                 fractionDigits: 2,
                 trimZeroFraction: true,
@@ -1102,18 +1119,9 @@ class _ProgressBarState extends State<_ProgressBar> {
         return Column(
           children: [
             SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 4,
-                thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 8,
-                  disabledThumbRadius: 8,
-                ),
-                overlayShape: SliderComponentShape.noOverlay,
-                activeTrackColor: scheme.primary,
-                inactiveTrackColor: scheme.onSurfaceVariant.withValues(
-                  alpha: 0.24,
-                ),
-                thumbColor: scheme.primary,
+              data: ReaderBottomMenu.sliderThemeOf(
+                context,
+                ReaderMenuStyle.of(context),
               ),
               child: SizedBox(
                 height: 28,

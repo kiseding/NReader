@@ -432,6 +432,7 @@ class _BackupSyncPageState extends State<BackupSyncPage> {
       extendBodyBehindAppBar: true,
       appBar: const GlassNavHeader(title: '备份与同步'),
       body: GroupedListView(
+        // 同步空間與上次同步時間讀好前留白，讀好了直接換場成內容。
         ready: _loaded,
         children: [
           // 1. Koyze 风格云端同步服务器与账号状态卡片

@@ -125,6 +125,52 @@ void main() {
     },
   );
 
+  test('書已移除的任務只能刪除：這一版記的與舊版留下的都不排回去', () async {
+    final service = DownloadService();
+    // 等它讀完存著的佇列（retireBook 先等這個），下面加的任務才不會被讀回來
+    // 的那份蓋掉。
+    await service.retireBook('https://book.example/none');
+    // 重試會叫排程開跑；這裡只看有沒有排回佇列。
+    service.isDownloading = true;
+    addTearDown(() => service.isDownloading = false);
+    final fresh = DownloadTask(
+      bookUrl: 'https://book.example/removed-now',
+      bookName: '剛移除的書',
+      totalCount: 3,
+    );
+    // 舊版存的就是這幾個字。
+    final legacy = DownloadTask(
+      bookUrl: 'https://book.example/removed-before',
+      bookName: '早就移除的書',
+      totalCount: 3,
+      status: DownloadTask.statusFailed,
+    )..setFailure(reason: '書已移除', message: '這本書已經從夜讀移除，刪除這個任務');
+    await db.downloadDao.upsert(fresh);
+    await db.downloadDao.upsert(legacy);
+    service.tasks.addAll([fresh, legacy]);
+    addTearDown(
+      () => service.tasks.removeWhere(
+        (t) => t.bookUrl == fresh.bookUrl || t.bookUrl == legacy.bookUrl,
+      ),
+    );
+
+    // 書不在資料庫裡：照真的下載流程記下失敗。
+    await service.processTask(fresh).timeout(const Duration(seconds: 5));
+    expect(fresh.status, DownloadTask.statusFailed);
+    final stored = {
+      for (final task in await db.downloadDao.getAll()) task.bookUrl: task,
+    };
+    service.tasks
+      ..remove(fresh)
+      ..add(stored[fresh.bookUrl]!);
+
+    for (final task in [stored[fresh.bookUrl]!, legacy]) {
+      service.retryTask(task.bookUrl);
+      final now = service.tasks.firstWhere((t) => t.bookUrl == task.bookUrl);
+      expect(now.status, DownloadTask.statusFailed, reason: task.bookName);
+    }
+  });
+
   test('a task that is still downloading cannot be retried', () async {
     final service = DownloadService();
     final task = DownloadTask(
@@ -1002,6 +1048,44 @@ void main() {
       expect(task.isWaiting, isTrue);
       expect(task.startChapterUrl, '$bookUrl/6');
       expect(task.endChapterUrl, '$bookUrl/8');
+    });
+
+    /// 把手上這一輪標成下載完，等下一個範圍排進來（沒有就等到逾時）。
+    Future<void> finishRound() async {
+      final round = only()..status = DownloadTask.statusCompleted;
+      service.onTaskFinished(round);
+      for (var i = 0; i < 10 && !only().isWaiting; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+
+    test('同一個範圍重複要求只記一次，下載完不再排第二次', () async {
+      await request(2, 3);
+      expect(await request(6, 8), DownloadRequestOutcome.afterCurrentRun);
+      expect(await request(6, 8), DownloadRequestOutcome.afterCurrentRun);
+
+      await finishRound();
+      expect(only().isWaiting, isTrue);
+      expect(only().startChapterUrl, '$bookUrl/6');
+
+      await finishRound();
+      expect(only().isCompleted, isTrue);
+    });
+
+    test('只有起點或終點相同的範圍照要求的順序各排一次', () async {
+      await request(2, 3);
+      await request(6, 8);
+      await request(6, 7);
+      await request(5, 8);
+
+      for (final (from, to) in [(6, 8), (6, 7), (5, 8)]) {
+        await finishRound();
+        expect(only().isWaiting, isTrue);
+        expect(only().startChapterUrl, '$bookUrl/$from');
+        expect(only().endChapterUrl, '$bookUrl/$to');
+      }
+      await finishRound();
+      expect(only().isCompleted, isTrue);
     });
 
     test('這一輪被讀者暫停的，照樣停著，不排這次要的', () async {

@@ -12,6 +12,7 @@ import 'package:night_reader/features/reader/chapter/reader_chapter_repository.d
 import 'package:night_reader/features/reader/text_view/overlay/highlight_marks.dart';
 import 'package:night_reader/features/reader/features/tts/reader_tts_highlight.dart';
 import 'package:night_reader/features/reader/text_view/core/progress_snapshot.dart';
+import 'package:night_reader/features/reader/text_view/pump/layout_pump.dart';
 import 'package:night_reader/features/reader/text_view/reader_text_view.dart';
 import 'package:night_reader/features/reader/text_view/overlay/loading_veil.dart';
 import 'package:night_reader/features/reader/text_view/overlay/reader_skeleton_page.dart';
@@ -24,6 +25,14 @@ import 'package:night_reader/features/reader/session/reader_runtime.dart';
 import 'package:night_reader/features/reader/viewport/reader_viewport_controller.dart';
 import 'package:night_reader/shared/theme/app_tokens.dart';
 
+/// 這項測試改用固定的排版成本，每個字算 [microsPerChar] 微秒：一幀排多少
+/// 不隨電腦忙閒改變。
+void useFixedLayoutCost(int microsPerChar) {
+  final previous = debugFixedLayoutCost;
+  debugFixedLayoutCost = microsPerChar;
+  addTearDown(() => debugFixedLayoutCost = previous);
+}
+
 /// 正文排好到紙掀完：骨架長完後停著等正文（[LoadingVeilController
 /// .AppMotion.readerVeilRest]），超過才開始呼吸、收住時呼完這一口（從最深起步的
 /// 第一口最多一輪半），紙底下建好、畫出正文後停 [AppMotion.stillGap]，
@@ -34,14 +43,13 @@ final Duration readerRevealTime =
     AppMotion.skeletonReveal +
     AppMotion.stillGap;
 
-/// 正文排好後一幀一幀推進到紙開始掀（或已經沒有紙）：呼吸收住，正文在紙
-/// 底下建好、畫出，再停 [AppMotion.stillGap]。
+/// 推進到正文開始露出。需要用手指捲動時，改用 [pumpReaderReveal]。
 Future<void> pumpReaderUntilRevealing(WidgetTester tester) async {
   for (var frame = 0; frame < 200; frame++) {
     final veil = find.byType(LoadingVeil);
     if (veil.evaluate().isEmpty ||
         tester.widget<LoadingVeil>(veil).controller.isRevealing) {
-      // 開始掀的那一幀排了重建，紙上那層下一幀才不攔觸控。
+      // 開始掀的那一幀排了重建，下一幀才畫出換場。
       await tester.pump(const Duration(milliseconds: 16));
       return;
     }
@@ -275,7 +283,7 @@ final class ReaderInteractionHarness {
     await tester.pump(const Duration(milliseconds: 16));
     expect(runtime.state.hasStableWorld, isTrue);
     expect(find.byType(CustomScrollView), findsOneWidget);
-    // 紙停過預留停頓、開始掀（掀開中的紙不攔觸控）。
+    // 停在開始掀紙，讓測試能檢查換場中的操作。
     await pumpReaderUntilRevealing(tester);
   }
 

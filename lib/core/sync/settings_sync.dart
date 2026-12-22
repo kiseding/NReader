@@ -92,6 +92,8 @@ class SettingsSync extends SyncKind {
     PreferKey.readerTtsFollow,
     PreferKey.ttsTimer,
     PreferKey.ttsTimerCustomMinutes,
+    // 有聲書
+    PreferKey.audiobookSpeed,
   };
 
   @override

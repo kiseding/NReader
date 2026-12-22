@@ -176,7 +176,7 @@ class BookDetailCacheStatus {
 }
 
 /// 這一輪載入到哪：載入中是骨架，載入失敗是錯誤頁與「重試」，可以操作時
-/// 才有選單與閱讀鈕（docs/state-machines.md「書籍詳情」）。
+/// 才有選單與閱讀鈕。
 enum BookDetailWorldState { initializing, ready, unavailable }
 
 /// 檢查更新、換源、加入或移出書架：三件可以同時進行，各自進行中再按一次
@@ -266,7 +266,7 @@ class BookDetailProvider extends ChangeNotifier {
 
   Book get book => _book;
 
-  /// 這一輪載入中的骨架照哪本書排（docs/design/screens.md「書籍詳情」）：
+  /// 這一輪載入中的骨架照哪本書排：
   /// 進頁時手上是書架上的書才有依據（[_init] 照資料庫那本顯示，不向書源重抓
   /// 書籍資訊）；搜尋結果、發現書單與不在書架上的書，詳情要向書源抓，是
   /// null，骨架留白。每次開始載入（[_init]）時照目前手上的書記下一份，載入中
@@ -1075,8 +1075,9 @@ class BookDetailProvider extends ChangeNotifier {
       }
     } else {
       try {
-        await _bookStorageService.discardBook(
-          _book.copyWith(isInBookshelf: previous),
+        // 確認框開著時書可能換了網址，照現在的那一本移出。
+        await _bookStorageService.removeFromShelf(
+          () => _switchedBookUrl ?? _book.bookUrl,
         );
       } catch (e) {
         _book.isInBookshelf = previous;
@@ -1195,12 +1196,15 @@ class BookDetailProvider extends ChangeNotifier {
     next.customCoverUrl = url.trim();
     next.customCoverLocalPath = null;
     try {
+      final revision = await _bookDao.revisionOf(next.bookUrl);
       await _coverStorage.ensureDisplayCoverStored(next);
       // 等的時候又換了一次封面，或換源換成了另一本：這次的結果不要了。
-      if (edit != _coverEdit || _book.bookUrl != next.bookUrl) {
+      // 書被移出書架或換掉了也一樣（[BookDao.saveCover] 不寫）。
+      if (edit != _coverEdit ||
+          _book.bookUrl != next.bookUrl ||
+          !await _bookDao.saveCover(next, revision: revision)) {
         return BookDetailOperationResult.success('封面已更新');
       }
-      await _bookDao.saveCover(next);
       // 只換封面：等的時候改過的其他資訊（自動檢查更新、書名）照手上的。
       _book
         ..customCoverUrl = next.customCoverUrl
@@ -1269,6 +1273,15 @@ class BookDetailProvider extends ChangeNotifier {
       // 負責，這裡從資料庫重新讀出來顯示。
       final epoch = _bookEpoch;
       final result = await _updates.check(_book.copyWith());
+      // 沒有寫入：頁面照舊，原本的錯誤提示也留著。
+      if (result.skipped) {
+        return BookDetailUpdateResult(
+          success: false,
+          newChapterCount: 0,
+          totalChapterCount: _allChapters.length,
+          message: '書已移出或換了書源，沒有更新',
+        );
+      }
       final saved = await _bookDao.getByUrl(_book.bookUrl);
       // 查的途中換了源：讀到的可能是舊的那本，不拿它蓋掉換好的書。
       if (saved != null && epoch == _bookEpoch) _book = saved;

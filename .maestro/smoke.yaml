@@ -38,20 +38,11 @@ appId: com.inkpage.reader
 - assertNotVisible: "這部分無法顯示"
 - tapOn: "發現"
 - extendedWaitUntil:
-    visible: "AI 找書"
-    timeout: 15000
-- tapOn: "更多"
-- tapOn: "瀏覽書源"
-- extendedWaitUntil:
     visible: ".*還沒有書源.*"
     timeout: 15000
 - waitForAnimationToEnd
 - assertNotVisible: "這部分無法顯示"
 - takeScreenshot: 03-explore
-- back
-- extendedWaitUntil:
-    visible: "AI 找書"
-    timeout: 15000
 - tapOn: "書架"
 - extendedWaitUntil:
     visible: "加入本地書籍"

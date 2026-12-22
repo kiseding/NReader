@@ -94,12 +94,18 @@ class ParsedSourceImportResult {
 typedef SourceImportCount = ({int imported, int merged});
 
 /// 匯入完的一句話，書源管理與從外部打開的匯入共用。
-String sourceImportMessage(SourceImportCount count, {int unsupported = 0}) {
-  if (count.imported == 0) return '未匯入有效書源';
+String sourceImportMessage(
+  SourceImportCount count, {
+  int unsupported = 0,
+  int outdated = 0,
+}) {
+  final kept = outdated > 0 ? '保留這台更新過的 $outdated 個' : null;
+  if (count.imported == 0) return kept ?? '沒有匯入書源';
   return [
-    '成功匯入 ${count.imported} 個書源',
+    '已匯入 ${count.imported} 個書源',
     if (unsupported > 0) '其中 $unsupported 個已標記為不支援並停用',
-    if (count.merged > 0) '合併了 ${count.merged} 個同網站重複的書源',
+    if (count.merged > 0) '合併 ${count.merged} 個重複的',
+    ?kept,
   ].join('，');
 }
 
@@ -349,7 +355,7 @@ typedef SourceTag = ({BookSourceKind? kind, String? group});
 /// 確認框上的數量與稍後刪除的上限來自同一批書源。
 typedef SourceTagDeletion = ({Set<SourceTag> tags, Set<String> urls});
 
-/// 整份書源清單現在被誰占著（`docs/state-machines.md`「書源管理」）。占著的
+/// 整份書源清單現在被誰占著。占著的
 /// 由自己收：第一次讀與重讀由最新一次讀清單收尾時收；匯入與批次作業做完收，
 /// 這時最新一次讀清單還沒讀完就換成重讀、交給它收。批次作業裡的重讀不碰階段。
 enum _ListWork {

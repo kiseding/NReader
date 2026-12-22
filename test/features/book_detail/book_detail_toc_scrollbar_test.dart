@@ -25,7 +25,8 @@ class _FakeBookDao extends Fake implements BookDao {
   Future<void> upsert(Book book) async {}
 
   @override
-  Future<void> saveCover(Book book) async {}
+  Future<bool> saveCover(Book book, {required BookRevision revision}) async =>
+      true;
 }
 
 class _FakeChapterDao extends Fake implements ChapterDao {
@@ -172,9 +173,7 @@ void main() {
     for (var round = 0; round < 3; round++) {
       // 清單另外捲了幾列（例如甩動），再按住捲軸微動：不動。
       final p = position(tester);
-      p.jumpTo(
-        p.pixels + (AppGrouped.rowMinHeight + AppGlass.hairline) * (round + 1),
-      );
+      p.jumpTo(p.pixels + 44.5 * (round + 1));
       await tester.pumpAndSettle();
       final offset = p.pixels;
       await nudge();

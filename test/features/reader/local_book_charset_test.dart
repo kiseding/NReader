@@ -10,6 +10,7 @@ import 'package:night_reader/core/local_book/txt_parser.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/utils/big5.dart';
 import 'package:night_reader/features/reader/chapter/reader_content.dart';
+import 'package:night_reader/features/reader/text_view/reader_text_view.dart';
 
 import '../../support/app_harness.dart';
 import '../../support/navigation_budget.dart';
@@ -88,7 +89,6 @@ void main() {
     final book = await _seedWrongCharsetBook(tester);
     await pumpApp(tester);
     await openReader(tester, _bookName);
-    final original = readerRuntimeOf(tester);
     await showReaderMenu(tester);
 
     await _openMore(tester);
@@ -108,26 +108,22 @@ void main() {
     }
 
     await tester.tap(find.text('Big5'));
-    // 背景解碼期間舊閱讀器還顯示正文。等新路由和正文排好才驗證遮罩，
-    // 避免把舊頁沒有遮罩的幾幀當成新閱讀器已載完。
-    for (var i = 0; i < 300; i++) {
-      await settle(tester, const Duration(milliseconds: 100));
-      if (readerSettled() && !identical(readerRuntimeOf(tester), original)) {
-        break;
-      }
-    }
-    expect(readerSettled(), isTrue);
-    final runtime = readerRuntimeOf(tester);
-    expect(runtime, isNot(same(original)));
+    await settle(tester, const Duration(milliseconds: 900));
     await waitForText(tester);
 
-    final saved = await tester.runAsync<Book?>(
-      () => getIt<BookDao>().getByUrl(book.bookUrl),
-    );
+    // 換編碼在背景解碼、分章，好了才會重開閱讀器；機器忙時比假時鐘慢。
+    Book? saved;
+    for (var i = 0; i < 200; i++) {
+      saved = await tester.runAsync<Book?>(
+        () => getIt<BookDao>().getByUrl(book.bookUrl),
+      );
+      if (saved?.charset == 'Big5') break;
+      await settleRound(tester, i);
+    }
     expect(saved!.charset, 'Big5');
     final titleFinder = find.textContaining('第一章 開始');
     for (var i = 0; i < 200 && titleFinder.evaluate().isEmpty; i++) {
-      await settle(tester, const Duration(milliseconds: 100));
+      await settleRound(tester, i);
     }
     expect(titleFinder, findsWidgets);
     final chapters = await tester.runAsync(
@@ -135,13 +131,19 @@ void main() {
     );
     expect(chapters!.map((chapter) => chapter.title), ['第一章 開始', '第二章 結束']);
 
-    // 確認重開後讀到的是用新編碼解出的正文。
+    // 重開後讀到的正文要用新編碼解，不是資料庫裡存著的舊亂碼。機器慢時舊
+    // 閱讀器還在換頁中，等畫面上只剩重開的那一個。
+    final textView = find.byType(ReaderTextView);
+    for (var i = 0; i < 200 && textView.evaluate().length != 1; i++) {
+      await settleRound(tester, i);
+    }
+    final runtime = tester.widget<ReaderTextView>(textView).runtime;
     // 不在 runAsync 裡等：閱讀器自己這一章還在載時，這裡拿到的是同一份
     // 結果，它要推假時鐘才收得完，在真實時間裡等會一直等下去。
     ReaderContent? content;
     unawaited(runtime.loadContentAt(0).then((loaded) => content = loaded));
     for (var i = 0; i < 200 && content == null; i++) {
-      await settle(tester, const Duration(milliseconds: 100));
+      await settleRound(tester, i);
     }
     expect(content!.displayText, contains('甲正文內容'));
 
@@ -155,7 +157,7 @@ void main() {
           afterDispose?.readerAnchorJson == null) {
         break;
       }
-      await settle(tester, const Duration(milliseconds: 100));
+      await settleRound(tester, i);
     }
     expect(afterDispose!.durChapterTitle, '第一章 開始');
     expect(afterDispose.charOffset, 0);

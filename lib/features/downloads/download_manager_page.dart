@@ -36,7 +36,7 @@ enum _FailureAction { retry, delete }
 extension _QueueControls on DownloadService {
   _FailureAction? failureAction(DownloadTask task) {
     if (!canRetry(task)) return null;
-    return task.lastErrorReason == DownloadFailure.bookRemoved.reason
+    return DownloadFailure.isBookRemoved(task.lastErrorReason)
         ? _FailureAction.delete
         : _FailureAction.retry;
   }
@@ -121,8 +121,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       appBar: GlassNavHeader(
         title: '背景下載佇列',
         actions: [
-          // 頁首右邊只有一顆，動作都收進「更多」（docs/design/components.md
-          // 「左右各一顆」）；每一項都不能按時整顆停用（ADR 0059）。
+          // 頁首右邊只有一顆，動作都收進「更多」；每一項都不能按時整顆停用（ADR 0059）。
           GlassMenuButton<_QueueAction>(
             enabled:
                 queue.paused ||
@@ -307,7 +306,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     final unit = service.kindOf(task.bookUrl).unit;
     // 「暫停全部」時進行中的任務其實停著，單本的暫停／繼續交給頁首的恢復全部。
     final globallyPaused = service.isPaused && active;
-    final reason = task.lastErrorReason;
+    final reason = DownloadFailure.shownReason(task.lastErrorReason);
     final failure = task.endedWithFailures
         ? '下載失敗'
         : task.errorCount > 0
@@ -455,7 +454,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       message: (count) => count > 1
           ? '已刪除 $count 個任務'
           : shelfNote
-          ? '已刪除，重開會再下載，可改按暫停'
+          ? '已刪除，重開會再下載，可改暫停'
           : '已刪除任務',
       undo: () => service.restoreTask(removal),
     );
@@ -470,12 +469,11 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         book.bookKind != BookSourceKind.audio;
   }
 
-  /// 只寫一句原因：失敗的章與章數不列（docs/design/screens.md「書源管理與
-  /// 下載佇列」）。沒記到完整原因的舊任務退回短原因。
+  /// 只寫一句原因：失敗的章與章數不列。沒記到完整原因的舊任務退回短原因。
   void _showFailureDetails(BuildContext context, DownloadTask task) {
     final reason = [
       task.lastErrorMessage?.trim(),
-      task.lastErrorReason?.trim(),
+      DownloadFailure.shownReason(task.lastErrorReason)?.trim(),
     ].firstWhere((text) => text != null && text.isNotEmpty, orElse: () => null);
     showAppAlert<void>(
       context: context,

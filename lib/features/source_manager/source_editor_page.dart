@@ -314,7 +314,7 @@ class _SourceEditorPageState extends State<SourceEditorPage>
           final overwrite = await showAppConfirm(
             context: context,
             title: '覆蓋「${existing.bookSourceName}」？',
-            message: '它用的是同一個網址，儲存後換成這次的內容。',
+            message: '同網址的書源會換成這次的內容。',
             confirmLabel: '覆蓋',
             irreversible: true,
           );
@@ -502,8 +502,7 @@ class _SourceEditorPageState extends State<SourceEditorPage>
       extendBodyBehindAppBar: true,
       appBar: GlassNavHeader(
         title: widget.source == null ? '新建書源' : '編輯書源',
-        // 有好幾個動作時頁首右邊是「更多」（docs/design/components.md
-        // 「左右各一顆」）：儲存和其他書源動作都收在這裡。除錯書源在
+        // 有好幾個動作時頁首右邊是「更多」：儲存和其他書源動作都收在這裡。除錯書源在
         // 「基礎」分頁最下面。
         actions: [
           GlassMenuButton<_EditorAction>(

@@ -16,7 +16,7 @@ import 'package:night_reader/core/chinese/ui_language.dart';
 /// (對標 Legado SearchActivity 的 TitleBar + SearchView)
 ///
 /// 搜尋頁首：上排是返回與圓角搜尋框，下排是玻璃膠囊，
-/// 字都是兩個字（docs/design/screens.md「搜尋」）：
+/// 字都是兩個字：
 /// - 搜哪一類書（書源不只一類時才有）
 /// - 搜尋範圍（點擊觸發 onScopePressed）
 /// - 精準搜尋切換

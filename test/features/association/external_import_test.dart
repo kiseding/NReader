@@ -27,21 +27,21 @@ import 'package:night_reader/shared/theme/custom_app_theme.dart';
 import 'package:night_reader/shared/widgets/text/clause_text.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
-// 源倉庫（yckceo.com）各個「3.x一键导入」按鈕給的連結與內容格式（2026-11-10）：
+// 書源分享站（demo-repo.test）各個「3.x一键导入」按鈕給的連結與內容格式（2026-11-10）：
 //   書源        yuedu://booksource/importonline?src=…/shuyuan/json/id/<id>.json
 //   書源合集    yuedu://booksource/importonline?src=…/shuyuans/json/id/<id>.json（302 到 jsDelivr）
 //   訂閱源      legado://import/auto?src=…/rss/json/id/<id>.json
 //   訂閱源合集  legado://import/rssSource?src=…/rsss/json/id/<id>.json（302 到 jsDelivr）
 const _comicSource =
-    '[{"bookSourceGroup":"漫画书源","bookSourceName":"🌟卡拉漫画",'
-    '"bookSourceType":2,"bookSourceUrl":"https:\\/\\/www.kalamanhua.com",'
+    '[{"bookSourceGroup":"漫画书源","bookSourceName":"🌟示范漫画站",'
+    '"bookSourceType":2,"bookSourceUrl":"https:\\/\\/www.demo-comic.test",'
     '"enabled":true,"lastUpdateTime":"1792825494301"}]';
 const _rssSource =
     '[{"sourceName":"某訂閱","sourceUrl":"https://example.com",'
     '"enabled":true,"singleUrl":true}]';
 const _bookSourceLink =
     'yuedu://booksource/importonline?src='
-    'https://www.yckceo.com/yuedu/shuyuan/json/id/7720.json';
+    'https://www.demo-repo.test/yuedu/shuyuan/json/id/7720.json';
 
 /// 書的詳情：書名「夜航」；抓完時 [fetched] 完成。網址有 `/hang/` 的開始抓就
 /// 完成 [started]，一直等到被取消，[cancelled] 記下有沒有被取消；有 `/gated/`
@@ -109,14 +109,14 @@ void main() {
     Future<ImportContentKind?> kindOf(String text) async =>
         (await detectImportContent(text))?.kind;
 
-    test('源倉庫的漫畫書源是書源', () async {
+    test('書源分享站的漫畫書源是書源', () async {
       expect(await kindOf(_comicSource), ImportContentKind.bookSource);
     });
 
     test('單一物件、帶 BOM 與前後空白的書源也是書源', () async {
       expect(
         await kindOf(
-          '﻿ \n{"bookSourceUrl":"https://a.com","bookSourceName":"A"}\n',
+          '﻿ \n{"bookSourceUrl":"https://a.test","bookSourceName":"A"}\n',
         ),
         ImportContentKind.bookSource,
       );
@@ -142,7 +142,7 @@ void main() {
     });
 
     test('陣列前面的空項目略過，看第一個認得的', () async {
-      const source = '{"bookSourceName":"A","bookSourceUrl":"https://a.com"}';
+      const source = '{"bookSourceName":"A","bookSourceUrl":"https://a.test"}';
       expect(await kindOf('[null,$source]'), ImportContentKind.bookSource);
       expect(await kindOf('[{},$source]'), ImportContentKind.bookSource);
     });
@@ -155,7 +155,7 @@ void main() {
         ImportContentKind.bookshelf,
       );
       expect(
-        await kindOf('[{"bookUrl":"https://a.com/1","name":"書","author":""}]'),
+        await kindOf('[{"bookUrl":"https://a.test/1","name":"書","author":""}]'),
         ImportContentKind.bookshelf,
       );
       // Legado 匯出的書架：只有書名、作者、簡介。
@@ -168,7 +168,7 @@ void main() {
 
     test('和書架匯入同一個判斷：缺作者、夾了別的東西的不是書架', () async {
       expect(
-        await kindOf('[{"bookUrl":"https://a.com/1","name":"書"}]'),
+        await kindOf('[{"bookUrl":"https://a.test/1","name":"書"}]'),
         isNull,
       );
       expect(await kindOf('[{"name":"書","intro":""}]'), isNull);
@@ -445,7 +445,7 @@ void main() {
         context,
         Uri.parse(
           'legado://import/rssSource?src='
-          'https://www.yckceo.com/yuedu/rsss/json/id/205.json',
+          'https://www.demo-repo.test/yuedu/rsss/json/id/205.json',
         ),
       );
       await tester.pumpAndSettle();
@@ -501,7 +501,7 @@ void main() {
       await tester.runAsync(
         () => GetIt.instance<BookSourceDao>().upsert(
           BookSource(
-            bookSourceUrl: 'https://www.kalamanhua.com',
+            bookSourceUrl: 'https://www.demo-comic.test',
             bookSourceName: '改過的',
             bookSourceType: 2,
             lastUpdateTime: 1792825494301 + 1000,
@@ -581,7 +581,7 @@ void main() {
         {for (final r in rules) r.id: r.name},
         {1700000000005: '這台改過的', 1700000000006: '新規則'},
       );
-      expect(find.text('成功匯入 1 個替換規則'), findsOneWidget);
+      expect(find.text('已匯入 1 個替換規則'), findsOneWidget);
     });
 
     testWidgets('認不出的分享檔案說明不是 NReader 能匯入的格式', (tester) async {

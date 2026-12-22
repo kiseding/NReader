@@ -100,15 +100,15 @@ void main() {
   test('同名不同內容的第二本：書名作者照選的檔名拆，「 (2)」接在書名後面', () async {
     Future<String> add(String content) async {
       final book = await LocalBookService().addToShelf(
-        await pick('The Hobbit by Tolkien.txt', content),
+        await pick('The Lantern by Moorwood.txt', content),
         bookDao: bookDao,
         chapterDao: chapterDao,
       );
       return '${book!.name}／${book.author}';
     }
 
-    expect(await add('第一章 甲\n內容'), 'The Hobbit／Tolkien');
-    expect(await add('第一章 乙\n內容'), 'The Hobbit (2)／Tolkien');
+    expect(await add('第一章 甲\n內容'), 'The Lantern／Moorwood');
+    expect(await add('第一章 乙\n內容'), 'The Lantern (2)／Moorwood');
   });
 
   test('空檔、只有 BOM 或空白的 TXT 匯入失敗，書架不多一本、不留複本', () async {
@@ -362,6 +362,23 @@ void main() {
             );
         expect(leftovers, isEmpty, reason: '$step：暫存的新舊檔與紀錄都清掉');
       }
+    });
+
+    test('換檔途中書被移出書架：不把書寫回去', () async {
+      final first = await addV1(name: '移除.txt');
+      LocalBookService.debugUpdateStep = (at) async {
+        // 檔案換好、還沒寫資料庫時，書在別處被移掉（別台同步刪除）。
+        if (at == 'swapped') await bookDao.deleteByUrl(first.bookUrl);
+      };
+      addTearDown(() => LocalBookService.debugUpdateStep = null);
+
+      try {
+        await update('$v2移除\n', name: '移除.txt');
+      } on Exception {
+        // 換不成可以；書不能回來。
+      }
+
+      expect(await bookDao.getByUrl(first.bookUrl), isNull);
     });
 
     test('這本書正開著時不更新、也不問，提示先關掉', () async {

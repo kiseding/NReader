@@ -225,7 +225,7 @@ void main() {
       );
       expect(
         tester.widget<LoadingVeil>(find.byType(LoadingVeil)).lines,
-        allOf(isNotEmpty, isNot(page.lines)),
+        isNull,
       );
     });
 
@@ -272,6 +272,7 @@ void main() {
 
   testWidgets('tapping to stop a fling only stops it', (tester) async {
     await pumpReader(tester);
+    await pumpReaderReveal(tester);
     await tester.fling(
       find.byType(CustomScrollView),
       const Offset(0, -300),
@@ -593,6 +594,7 @@ void main() {
             index == 7 ? target.future : Future.value(chapter.content),
       ),
     );
+    await pumpReaderReveal(tester);
     final position = scrollPosition(tester);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -200));
     await settle(tester);
@@ -1089,6 +1091,7 @@ void main() {
   ) async {
     final target = Completer<String?>();
     await pumpReaderWaitingForChapter7(tester, target);
+    await pumpReaderReveal(tester);
     final position = scrollPosition(tester);
     await tester.fling(
       find.byType(CustomScrollView),
@@ -1129,6 +1132,7 @@ void main() {
   ) async {
     final target = Completer<String?>();
     await pumpReaderWaitingForChapter7(tester, target);
+    await pumpReaderReveal(tester);
     final position = scrollPosition(tester);
     final start = position.pixels;
     final gesture = await tester.startGesture(const Offset(200, 300));
@@ -1222,6 +1226,91 @@ void main() {
       AppMotion.skeletonReveal + const Duration(milliseconds: 16),
     );
     expect(find.byType(LoadingVeil), findsNothing);
+  });
+
+  for (final jump in [false, true]) {
+    testWidgets('${jump ? '跳章' : '開書'}掀紙時開始的拖動不捲正文，掀完後新手勢才能捲', (tester) async {
+      await pumpReader(tester, waitForOpen: jump);
+      if (jump) {
+        await pumpReaderReveal(tester);
+        unawaited(reader.runtime.jumpToChapter(1));
+        await paperFalls(tester);
+      }
+      await pumpReaderUntilRevealing(tester);
+      await tester.pump(AppMotion.skeletonReveal ~/ 2);
+      final veil = find.byType(LoadingVeil);
+      expect(tester.widget<LoadingVeil>(veil).controller.isRevealing, isTrue);
+      final position = scrollPosition(tester);
+      final start = position.pixels;
+      const down = Offset(200, 400);
+      final drag = await tester.startGesture(down);
+      await drag.moveBy(const Offset(0, -80));
+      await tester.pump();
+      expect(position.pixels, start, reason: '掀紙期間正文不能跟著手指移動');
+
+      await tester.pump(AppMotion.skeletonReveal ~/ 2);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(veil, findsNothing);
+      await drag.moveBy(const Offset(0, -48));
+      await drag.up();
+      await tester.pump();
+      expect(position.pixels, start, reason: '同一根手指繼續拖也不補捲');
+      expect(reader.taps, isEmpty, reason: '拖動不能被當成點擊');
+
+      await tester.dragFrom(down, const Offset(0, -128));
+      await tester.pump();
+      expect(position.pixels, closeTo(start + 128, 0.1));
+    });
+  }
+
+  testWidgets('關閉動畫時，開書途中變高仍等定位完成才接受拖動', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    // 開在第二章，只夠填滿排版時的高度。變高後要等第三章送到才補得滿，
+    // 等多久由測試決定，不看排版快慢。往回的第一章已排好，隨時有得捲。
+    String lines(int count) => List.filled(count, '窗外的雨停了，巷口的燈也亮了。').join('\n');
+    final nextChapter = Completer<String>();
+    await pumpReader(
+      tester,
+      waitForOpen: false,
+      customRuntime: makeReaderRuntime(
+        initialLocation: const ReaderLocation(chapterIndex: 1, charOffset: 0),
+        contentLoader: (index, _) => switch (index) {
+          0 => Future.value(lines(160)),
+          1 => Future.value(lines(32)),
+          _ => nextChapter.future,
+        },
+      ),
+    );
+
+    // 讓正文第一次掛上時的視窗比排版時高，必須再補排。
+    final view = tester.element(find.byType(ReaderTextView));
+    final scroll = find.byType(CustomScrollView);
+    for (var i = 0; i < 2000 && scroll.evaluate().isEmpty; i++) {
+      if (view.dirty) {
+        tester.view.physicalSize += const Offset(0, 600);
+      }
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await pumpReaderUntilRevealing(tester);
+    expect(find.byType(LoadingVeil), findsNothing);
+    expect(reader.runtime.state.hasStableWorld, isFalse, reason: '尚在補排定位');
+
+    final position = scrollPosition(tester);
+    final start = position.pixels;
+    const down = Offset(200, 400);
+    await tester.dragFrom(down, const Offset(0, 128));
+    expect(position.pixels, start, reason: '動畫省略也不能先捲再被拉回');
+    nextChapter.complete(lines(160));
+    for (var i = 0; i < 200 && !reader.runtime.state.hasStableWorld; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(reader.runtime.state.hasStableWorld, isTrue);
+    // 定位完成後的第一個畫面就能拖，不等其他動畫或工作跑完。
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.dragFrom(down, const Offset(0, -128));
+    expect(position.pixels, closeTo(start + 128, 0.1));
   });
 
   testWidgets('the paper starts lifting the set number of frames after the '
@@ -1659,6 +1748,7 @@ void main() {
         },
       ),
     );
+    await pumpReaderReveal(tester);
     final position = scrollPosition(tester);
     final afterOpen = requests;
     expect(position.pixels, closeTo(position.minScrollExtent, 0.5));
@@ -1693,6 +1783,7 @@ void main() {
         },
       ),
     );
+    await pumpReaderReveal(tester);
     final position = scrollPosition(tester);
     final afterOpen = requests;
     expect(afterOpen, greaterThan(0));
@@ -1828,6 +1919,7 @@ void main() {
 
   testWidgets('捲動前後直接繪製快取中的文字段落', (tester) async {
     await pumpReader(tester);
+    await pumpReaderReveal(tester);
     final block = find.byType(CachedBlockWidget).first;
     void expectParagraph() {
       final widget = tester.widget<CachedBlockWidget>(block);
@@ -2529,6 +2621,7 @@ void main() {
     tester,
   ) async {
     await pumpReader(tester);
+    await pumpReaderReveal(tester);
     final position = scrollPosition(tester);
     final gesture = await tester.startGesture(const Offset(200, 400));
     await gesture.moveBy(const Offset(0, -40));
@@ -2623,7 +2716,7 @@ void main() {
     });
   });
 
-  group('開書與跳章的正文骨架', () {
+  group('正文骨架與開書紀錄', () {
     const bookUrl = 'http://interaction.test';
     late ReaderSkeletonPageStore store;
     setUp(() async {
@@ -2665,22 +2758,11 @@ void main() {
       ),
     );
 
-    testWidgets('cold opening shows paragraph lines immediately until reveal', (
+    testWidgets('opening without a record draws no text skeleton', (
       tester,
     ) async {
       await pumpReader(tester, skeletonPages: store, waitForOpen: false);
-      final veil = veilWidget(tester)!;
-      expect(veil.controller.hasSkeleton, isTrue);
-      final lines = veil.lines!;
-      expect(lines.length, greaterThan(4));
-      expect(lines[3].width, lessThan(lines[2].width));
-      for (final rect in lines) {
-        expect(rect.left, greaterThanOrEqualTo(readerTestStyle.paddingLeft));
-        expect(rect.right, lessThanOrEqualTo(readerTestSize.width));
-        expect(rect.bottom, lessThanOrEqualTo(readerTestSize.height));
-      }
-      expect(store.read(bookUrl), isNull);
-      expect(await bodySkeletonUntilVeilGone(tester), isTrue);
+      expect(await bodySkeletonUntilVeilGone(tester), isFalse);
     });
 
     testWidgets('a jump draws no text skeleton', (tester) async {
@@ -2705,9 +2787,9 @@ void main() {
       expect(reader.runtime.state.visibleLocation.chapterIndex, 7);
     });
 
-    testWidgets('a record of different text fades out before the paper '
+    testWidgets('a record of different text stays until the paper '
         'lifts', (tester) async {
-      // 正文很短，排好比舊骨架淡完還快。
+      // 即使正文很快排好，也不能在換場前抽掉舊骨架。
       final custom = makeReaderRuntime(paragraphs: 1);
       const stale = [Rect.fromLTRB(12, 10, 200, 28)];
       await remember(stale, runtime: custom, contentHash: '替換規則改過之前的正文');
@@ -2719,45 +2801,51 @@ void main() {
       );
       expect(veilWidget(tester)!.lines, stale, reason: '開書時還不知道正文換過');
 
-      bool? skeletonWhenLifting;
+      var sawReveal = false;
       for (var frame = 0; frame < 2000 && veilWidget(tester) != null; frame++) {
-        final veil = veilWidget(tester)!.controller;
-        if (skeletonWhenLifting == null && veil.isRevealing) {
-          skeletonWhenLifting = veil.hasSkeleton;
-        }
+        final veil = veilWidget(tester)!;
+        expect(veil.lines, stale, reason: '第 $frame 幀保留原本的形狀');
+        expect(veil.controller.hasSkeleton, isTrue, reason: '第 $frame 幀不可先退場');
+        sawReveal |= veil.controller.isRevealing;
         await tester.pump(const Duration(milliseconds: 16));
       }
-      expect(skeletonWhenLifting, isFalse, reason: '舊骨架在紙掀開前淡完');
+      expect(sawReveal, isTrue);
+      expect(veilWidget(tester), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(store.read(bookUrl)!.lines, isNot(stale), reason: '離開時記下新的一頁');
     });
 
-    testWidgets('jumping while the opening reveal plays drops the record', (
-      tester,
-    ) async {
-      final custom = makeReaderRuntime();
-      const remembered = [Rect.fromLTRB(12, 10, 200, 28)];
-      await pumpReader(tester, customRuntime: custom);
-      final contentHash = (await custom.repository.loadContent(0)).contentHash;
-      await tester.pumpWidget(const SizedBox.shrink());
-      await remember(
-        remembered,
-        runtime: makeReaderRuntime(),
-        contentHash: contentHash,
+    for (final duringReveal in [false, true]) {
+      testWidgets(
+        'jumping ${duringReveal ? "during" : "before"} the opening reveal drops the record',
+        (tester) async {
+          final custom = makeReaderRuntime();
+          const remembered = [Rect.fromLTRB(12, 10, 200, 28)];
+          await remember(remembered, runtime: custom, contentHash: '上一章');
+          await pumpReader(
+            tester,
+            customRuntime: custom,
+            skeletonPages: store,
+            waitForOpen: duringReveal,
+          );
+          expect(veilWidget(tester)!.lines, remembered);
+          expect(veilWidget(tester)!.controller.isRevealing, duringReveal);
+          final jump = reader.runtime.jumpToChapter(1);
+          var dropped = false;
+          for (
+            var frame = 0;
+            frame < 2000 && veilWidget(tester) != null;
+            frame++
+          ) {
+            dropped = dropped || !veilWidget(tester)!.controller.hasSkeleton;
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          expect(dropped, isTrue, reason: '跳章不照開書的紀錄畫');
+          await jump;
+          expect(reader.runtime.state.visibleLocation.chapterIndex, 1);
+        },
       );
-
-      await pumpReader(tester, skeletonPages: store);
-      expect(veilWidget(tester)!.lines, remembered, reason: '開書換場還在播，照紀錄畫');
-      final jump = reader.runtime.jumpToChapter(1);
-      var dropped = false;
-      for (var frame = 0; frame < 2000 && veilWidget(tester) != null; frame++) {
-        dropped = dropped || !veilWidget(tester)!.controller.hasSkeleton;
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      expect(dropped, isTrue, reason: '跳章不照開書的紀錄畫');
-      await jump;
-      expect(reader.runtime.state.visibleLocation.chapterIndex, 1);
-    });
+    }
   });
 }
 

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:night_reader/core/background_work/background_work.dart';
+
 import 'package:night_reader/core/exception/user_error.dart';
 import 'package:night_reader/shared/shelf_look.dart';
 import 'package:night_reader/core/storage/import_text_file.dart';
@@ -72,7 +74,7 @@ String localBookImportMessage({
       ? null
       : '${existing.map((name) => '《$name》').join('、')}已在書架';
   if (failed.isEmpty) {
-    if (already == null) return added == 1 ? '匯入成功' : '已加入 $added 本';
+    if (already == null) return added == 1 ? '已加入書架' : '已加入 $added 本';
     return added == 0 ? already : '已加入 $added 本，$already';
   }
   final names = failed.join('、');
@@ -206,6 +208,9 @@ class _BookshelfPageState extends State<BookshelfPage>
 
   final Set<String> _selectedUrls = {};
   _BookshelfBatchAction? _batchAction;
+
+  /// 這次檢查更新按了「結束」，等正在查的那本查完。
+  bool _endingCheck = false;
 
   // 自訂排序的列表：長按拿起一本書，放開時手指沒移動就開選單、有拖動才換位置。
   // 拖曳的起點只在拿起與放下時通知，手指移動了多遠自己從按下開始量。
@@ -423,7 +428,7 @@ class _BookshelfPageState extends State<BookshelfPage>
       return GlassNavHeader(
         morph: true,
         title: '已選 ${_selectedUrls.length} 本',
-        // 同書源管理的多選：左全選、右完成（docs/design/components.md）。
+        // 同書源管理的多選：左全選、右完成。
         leading: GlassTextButton(
           label: allSelected ? '全不選' : '全選',
           onPressed: _batchAction != null
@@ -939,6 +944,13 @@ class _BookshelfPageState extends State<BookshelfPage>
           progressLabel: _batchAction == null
               ? null
               : _batchProgressTitle(provider),
+          // 要上網查的都查完（或都是本地書）時沒有可結束的，不顯示。
+          showEnd:
+              _batchAction == _BookshelfBatchAction.checkUpdate &&
+              provider.updatingCount > 0,
+          onEnd: _endingCheck
+              ? null
+              : () => setState(() => _endingCheck = true),
           actions: [
             BookshelfToolbarAction(
               label: '檢查更新',
@@ -1123,7 +1135,7 @@ class _BookshelfPageState extends State<BookshelfPage>
     try {
       await BookshelfExchangeService().shareBookshelf(books: provider.books);
       if (!context.mounted) return;
-      AppNotice.of(context).show('書架已匯出');
+      AppNotice.of(context).show('已匯出書架');
     } catch (e) {
       if (!context.mounted) return;
       AppNotice.of(context).show(failureMessage('匯出', e));
@@ -1135,11 +1147,12 @@ class _BookshelfPageState extends State<BookshelfPage>
     BookshelfProvider provider,
   ) async {
     try {
-      final results = await _runBatchAction(
+      final result = await _runBatchAction(
         _BookshelfBatchAction.checkUpdate,
-        provider.batchCheckUpdate,
+        (urls) => provider.batchCheckUpdate(urls, ending: () => _endingCheck),
       );
-      if (results == null) return;
+      if (result == null) return;
+      final (:results, :ended) = result;
       final updated = results.where((result) => result.hasUpdate).length;
       final chapters = results.fold<int>(
         0,
@@ -1147,7 +1160,11 @@ class _BookshelfPageState extends State<BookshelfPage>
       );
       final failed = results.where((result) => result.failed).length;
       if (!context.mounted) return;
-      AppNotice.of(context).show('$updated 本有更新、$chapters 個新章節、$failed 本失敗');
+      AppNotice.of(context).show(
+        ended
+            ? '已結束：查了 ${results.length} 本、$updated 本有更新、$failed 本失敗'
+            : '$updated 本有更新、$chapters 個新章節、$failed 本失敗',
+      );
       _exitEditMode();
     } catch (e) {
       if (!context.mounted) return;
@@ -1162,7 +1179,10 @@ class _BookshelfPageState extends State<BookshelfPage>
   }) async {
     if (_batchAction != null || _selectedUrls.isEmpty) return null;
     final selectedUrls = confirmedUrls ?? Set<String>.from(_selectedUrls);
-    setState(() => _batchAction = action);
+    setState(() {
+      _batchAction = action;
+      _endingCheck = false;
+    });
     try {
       return await operation(selectedUrls);
     } finally {
@@ -1175,9 +1195,11 @@ class _BookshelfPageState extends State<BookshelfPage>
   String _batchProgressTitle(BookshelfProvider provider) {
     return switch (_batchAction) {
       _BookshelfBatchAction.checkUpdate =>
-        provider.updatingCount > 0
-            ? '正在檢查更新（剩 ${provider.updatingCount} 本）'
-            : '正在整理更新結果…',
+        provider.updatingCount == 0
+            ? '正在整理更新結果…'
+            : _endingCheck
+            ? backgroundWorkEnding
+            : '正在檢查更新（剩 ${provider.updatingCount} 本）',
       _BookshelfBatchAction.delete => '正在移出…',
       null => '已選擇 ${_selectedUrls.length} 本',
     };
@@ -1327,7 +1349,7 @@ class _BookshelfPageState extends State<BookshelfPage>
   }) {
     final selecting = _isMultiSelect;
     final merged = ShelfLook.mergedList.value;
-    // 書卡不設左滑動作（使用者 2026-10-23 決定，DESIGN.md「否決過的方向」）：
+    // 書卡不設左滑動作：
     // 檢查更新、移出書架從長按選單走。
     final card = Padding(
       padding: EdgeInsets.only(bottom: merged ? 0 : AppSpacing.sm),
@@ -1574,6 +1596,8 @@ class _BookshelfPageState extends State<BookshelfPage>
       progress.finish(
         result.failed
             ? failureMessage('《$name》檢查更新', result.error!)
+            : result.skipped
+            ? '《$name》已移出或換了書源，沒有更新'
             : result.hasUpdate
             ? '《$name》有 ${result.newChapterCount} 個新章節'
             : '《$name》沒有新章節',

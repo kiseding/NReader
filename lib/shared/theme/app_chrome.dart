@@ -53,7 +53,7 @@ class AppChrome extends ThemeExtension<AppChrome> {
 
   /// 彈出層（彈出選單、提示框、動作表）的底色，不含透明度；畫的時候用
   /// [popupTint]。淺色和卡片同色，靠遮罩把底下壓暗來分開；深色用玻璃那
-  /// 一階，比卡片亮（docs/design/appearance.md「層次」）。
+  /// 一階，比卡片亮。
   final Color popupSurface;
 
   /// 彈出層裡的髮絲分隔線：和 [separator] 對卡片的深淺差一樣，照
@@ -92,6 +92,7 @@ class AppChrome extends ThemeExtension<AppChrome> {
     required Color textSecondary,
     required Color border,
     Color? selectedPill,
+    Color? noticeTone,
     double contrast = 1,
     GlassStrength glassStrength = GlassStrength.unspecified,
   }) {
@@ -132,19 +133,25 @@ class AppChrome extends ThemeExtension<AppChrome> {
       menuBarrier: isLight
           ? textPrimary.withValues(alpha: 0.12)
           : const Color(0x45000000),
-      // 淺色比頁面暗一階（同頁面到卡片的差距乘對比）；深色比卡片再亮一階。
+      // 淺色用風格給的定色 [noticeTone]，沒給就比頁面暗一階（同頁面到卡片
+      // 的差距乘對比）；深色比卡片再亮一階。
       // 提示沒有模糊，底色完全不透明。
       toastBackground: isLight
-          ? AppLayers.step(
-              background,
-              textPrimary,
-              AppLayers.cardGapLight * contrast,
-            )
+          ? noticeTone ??
+                AppLayers.step(
+                  background,
+                  textPrimary,
+                  AppLayers.cardGapLight * contrast,
+                )
           : Color.alphaBlend(textPrimary.withValues(alpha: 0.1), surface),
       toastForeground: textPrimary,
       // 深色浮層比卡片亮一階，主色直接用對比不夠（紙墨深色只有 3.8:1），
       // 往文字色靠一些。
-      toastAction: isLight ? primary : Color.lerp(primary, textPrimary, 0.3)!,
+      toastAction: !isLight
+          ? Color.lerp(primary, textPrimary, 0.3)!
+          : noticeTone == null
+          ? primary
+          : AppLayers.noticeAction(primary, textPrimary, noticeTone),
     );
   }
 

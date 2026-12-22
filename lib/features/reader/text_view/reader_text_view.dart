@@ -232,6 +232,10 @@ class _ReaderTextViewState extends State<ReaderTextView>
   /// 進行中的還原要的排版預算與是哪一次還原；沒有時照 [_finger]。
   ({bool Function() owner, PumpState state})? _restoreBudget;
 
+  /// 進行中的還原接著要下一塊正文（[_layOutAround]）；沒有時照畫面上的
+  /// 位置補（[_reconcileVisibleWindow]）。
+  VoidCallback? _requestRestoreWindow;
+
   /// 紙現在歸誰：等正文的跳章（[_syncJumpVeil]）、進行中的還原
   /// （[_restoreCore]）、重新還原最後的穩定位置（[_syncStableWorld]）；都沒有
   /// 時由 [_releasePaper] 掀紙或重新還原。
@@ -248,7 +252,9 @@ class _ReaderTextViewState extends State<ReaderTextView>
       // 紙掀完了；下一次蓋紙另外決定照什麼畫骨架。
       _openingPage = null;
       _veilPage = null;
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      _syncPumpState();
+      setState(() {});
     },
   );
 
@@ -498,7 +504,7 @@ class _ReaderTextViewState extends State<ReaderTextView>
     unawaited(() async {
       await _veil.settleBreath();
       if (!current()) return;
-      // 開書的紀錄和正文對不上：舊骨架淡完才掀，舊的長條不和正文一起露出。
+      // 跳章或重排打斷開書時，等上一頁的骨架退完。
       while (_veil.isSkeletonFading) {
         await WidgetsBinding.instance.endOfFrame;
         if (!current()) return;
@@ -526,7 +532,8 @@ class _ReaderTextViewState extends State<ReaderTextView>
       if (!current()) return;
       _stage = const _Shown();
       _veil.reveal(reveal);
-      // 掀開中的紙不攔觸控：紙上那層的攔不攔照重建時的狀態。
+      _syncPumpState();
+      // 開始掀紙就可以長按選字，正文的拖動等紙掀完。
       _scheduleRebuild();
     }());
   }
@@ -566,8 +573,10 @@ class _ReaderTextViewState extends State<ReaderTextView>
 
   /// 排版每幀的預算（ADR 0018）：還原進行中而且還有效時照它要的，其他時候
   /// 照手指。被取代的還原留下的紀錄不算（接手的那次可能還沒走到寫預算就
-  /// 失敗，紙掀回舊正文、手指接著拖）。
+  /// 失敗，紙掀回舊正文、手指接著拖）。紙正在掀時章尾可能還在排，還不能
+  /// 拖動、預備範圍也已排好，只用拖動時最少的那一份。
   PumpState get _pumpState {
+    if (_veil.isRevealing) return PumpState.dragging;
     final budget = _restoreBudget;
     return budget != null && budget.owner() ? budget.state : _finger.pump;
   }
@@ -606,7 +615,8 @@ class _ReaderTextViewState extends State<ReaderTextView>
       paragraphCacheCapacity: widget.paragraphCacheCapacity,
       chapterCount: () => widget.runtime.chapterCount,
       textColor: () => widget.textColor,
-      onProgress: _reconcileVisibleWindow,
+      onProgress: () =>
+          (_requestRestoreWindow ?? _reconcileVisibleWindow).call(),
     );
   }
 
@@ -656,6 +666,8 @@ class _ReaderTextViewState extends State<ReaderTextView>
       return restored;
     } finally {
       _paper.endRestore(isCurrent);
+      // 若紙比定位早掀完，這裡和紙的 onHidden 一樣，讓下一幀就能拖動。
+      if (mounted && !_veil.isVisible) setState(() {});
       if (!restored) _releasePaper();
     }
   }
@@ -684,9 +696,9 @@ class _ReaderTextViewState extends State<ReaderTextView>
       _textLaidOut ? PumpState.rebuilding : PumpState.loading,
     );
     try {
-      final blocks = await pipeline.ensureChapter(
+      final blocks = await pipeline.ensureChapterAt(
         chapter,
-        priority: LayoutTaskPriority.anchor,
+        location.charOffset,
       );
       if (blocks == null || !isCurrent()) return false;
       _windowCenter = chapter;
@@ -702,15 +714,10 @@ class _ReaderTextViewState extends State<ReaderTextView>
       );
       final anchor = ScrollAnchor.fromLocation(normalized, blocks);
       _setTextLaidOut(false);
-      // 只有開書時位置、版面與正文都和紀錄相同才照紀錄畫；其他還原（包括
-      // 取代了還沒排完的開書或另一個還原）一律重新等自己的第一頁。
-      final opening = _openingPage;
-      final keepsOpeningPage =
-          opening != null &&
-          opening.contentHash == blocks.contentHash &&
-          opening.layout == ReaderSkeletonPage.layoutKeyOf(pipeline.layoutSpec);
-      if (!keepsOpeningPage) {
-        if (operationKind == ReaderOperationKind.open && opening == null) {
+      // 已經畫出的開書骨架留到和正文一起換場，即使取回的文字有變。
+      // 版面改變或開書被其他操作取代時，才改用佔位預覽或空紙。
+      if (_openingPage?.matches(location, pipeline.layoutSpec) != true) {
+        if (operationKind == ReaderOperationKind.open && _openingPage == null) {
           _veilPage = _openingPlaceholder(pipeline.layoutSpec);
           _veil.cover();
         } else {
@@ -826,8 +833,8 @@ class _ReaderTextViewState extends State<ReaderTextView>
     required bool Function() isCurrent,
   }) async {
     final pipeline = _pipeline;
-    while (isCurrent()) {
-      final revision = _documentIndex.revisionNumber;
+    void request() {
+      if (!isCurrent()) return;
       final requested = _readyWindow(
         _restingOffset(anchor, blocks) ?? 0,
         withLead: withLead,
@@ -837,6 +844,36 @@ class _ReaderTextViewState extends State<ReaderTextView>
         requested.bottom,
         anchorKey: anchor.blockKey,
       );
+    }
+
+    // 排好一塊就接著要下一塊，同一幀還有餘裕便一起排，不用每塊各等一幀。
+    _requestRestoreWindow = request;
+    try {
+      return await _awaitLayout(
+        anchor,
+        blocks,
+        withLead: withLead,
+        isCurrent: isCurrent,
+        request: request,
+      );
+    } finally {
+      if (identical(_requestRestoreWindow, request)) {
+        _requestRestoreWindow = null;
+      }
+    }
+  }
+
+  Future<double?> _awaitLayout(
+    ScrollAnchor anchor,
+    ChapterBlocks blocks, {
+    required bool withLead,
+    required bool Function() isCurrent,
+    required VoidCallback request,
+  }) async {
+    final pipeline = _pipeline;
+    while (isCurrent()) {
+      final revision = _documentIndex.revisionNumber;
+      request();
       final resting = _restingOffset(anchor, blocks);
       if (resting != null) {
         final ready = _readyWindow(resting, withLead: withLead);
@@ -1736,14 +1773,11 @@ class _ReaderTextViewState extends State<ReaderTextView>
                 ttsHighlight: widget.ttsHighlight,
               ),
             ),
-            // 正文剛排好時，蓋著的紙在上面淡出；等跳章的正文時紙攔下捲動。
-            if (_veil.isVisible)
+            // 按下時就擋住整次拖動，掀完後不接續舊手勢。外層仍可接收輕點。
+            if (_veil.isVisible || _paper.restoring)
               Positioned.fill(
-                child: IgnorePointer(
-                  // 紙蓋著正文（淡入中或已蓋滿）時攔下捲動；淡出中的紙
-                  // 不攔。
-                  ignoring: !_veilHoldsText,
-                  child: _buildVeil(state),
+                child: AbsorbPointer(
+                  child: _veil.isVisible ? _buildVeil(state) : null,
                 ),
               ),
           ],
@@ -1822,7 +1856,7 @@ class _ReaderTextViewState extends State<ReaderTextView>
   }
 }
 
-/// 正文現在在哪一段（`docs/state-machines.md`「閱讀器正文捲動」）。紙蓋上、
+/// 正文現在在哪一段。紙蓋上、
 /// 淡入、掀開的樣子歸 [LoadingVeilController]，紙歸誰管歸 [PaperOwners]；
 /// 這裡只管正文排好了沒、建了沒、掀紙了沒。
 sealed class _TextStage {

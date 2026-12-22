@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:drift/drift.dart';
 
@@ -150,13 +151,16 @@ class BookDao extends DatabaseAccessor<AppDatabase> with _$BookDaoMixin {
   /// 字數、最新章節、簡介、封面、目錄網址，與規則寫的變數、閱讀設定）：抓
   /// 詳情要幾秒，這段期間背景檢查更新寫的章數與最新章節、同步套用的進度、
   /// 讀者在編輯資訊改的書名，不被抓之前那份的舊值蓋掉。資料庫還沒有這本書
-  /// 時整筆新增。書名或作者換了時，書籤與標註在同一交易裡跟著改身分。
+  /// 時整筆新增；抓之前在書架上、現在不在資料庫裡的（抓的期間被移出書架）
+  /// 不寫，不把它寫回書架。書名或作者換了時，書籤與標註在同一交易裡跟著改
+  /// 身分。
   Future<void> saveFetchedInfo(Book info, {required Book before}) {
     Value<T> changed<T>(T now, T was) =>
         now == was ? const Value.absent() : Value(now);
     String? configOf(Book book) =>
         book.readConfig == null ? null : jsonEncode(book.readConfig!.toJson());
     return transaction(() async {
+      if (before.isInBookshelf && await getByUrl(info.bookUrl) == null) return;
       await writeFields(
         info,
         BooksCompanion(
@@ -181,9 +185,18 @@ class BookDao extends DatabaseAccessor<AppDatabase> with _$BookDaoMixin {
     });
   }
 
-  /// 存這本書自己的閱讀設定（替換規則、重新分段這類開關）。
-  Future<void> saveReadConfig(Book book) =>
-      writeFields(book, BooksCompanion(readConfig: Value(book.readConfig)));
+  /// 存這本書自己的閱讀設定（替換規則、重新分段這類開關）。閱讀器開著時書
+  /// 被移出書架了（移出要等下載停下來，這時還能打開它）就不寫。
+  Future<void> saveReadConfig(Book book) => transaction(() async {
+    if (await isRemoved(book)) return;
+    await writeFields(book, BooksCompanion(readConfig: Value(book.readConfig)));
+  });
+
+  /// 手上的 [book] 記著在書架上，資料庫卻沒有這本：拿到它之後被移出書架了，
+  /// [writeFields] 會把它整筆寫回去。從搜尋打開、還沒存過的不算。在寫入的
+  /// 交易裡先問。
+  Future<bool> isRemoved(Book book) async =>
+      book.isInBookshelf && await getByUrl(book.bookUrl) == null;
 
   /// 封面下載完、存進手機之後補上檔案位置。只改封面檔的兩欄，而且只在這本
   /// 書還在、自訂封面網址還是下載時那一個的時候寫：下載的期間讀者可能換了
@@ -223,15 +236,22 @@ class BookDao extends DatabaseAccessor<AppDatabase> with _$BookDaoMixin {
         .write(paths);
   }
 
-  /// 存封面：自訂封面網址與存在這台的封面檔。
-  Future<void> saveCover(Book book) => writeFields(
-    book,
-    BooksCompanion(
-      coverLocalPath: Value(book.coverLocalPath),
-      customCoverUrl: Value(book.customCoverUrl),
-      customCoverLocalPath: Value(book.customCoverLocalPath),
-    ),
-  );
+  /// 存封面：自訂封面網址與存在這台的封面檔。封面要先下載，[revision] 記
+  /// 開始下載時的這本書：下載的期間書被移出或換掉了就不寫（不把它寫回書架），
+  /// 傳回 false。
+  Future<bool> saveCover(Book book, {required BookRevision revision}) async =>
+      await writeIfCurrent(revision, () async {
+        await writeFields(
+          book,
+          BooksCompanion(
+            coverLocalPath: Value(book.coverLocalPath),
+            customCoverUrl: Value(book.customCoverUrl),
+            customCoverLocalPath: Value(book.customCoverLocalPath),
+          ),
+        );
+        return true;
+      }) ??
+      false;
 
   /// 加入書架：加入的記號，與手上的書整理好的章名（[Book.fillChapterTitle]）。
   Future<void> saveJoinedShelf(Book book) => writeFields(
@@ -245,24 +265,43 @@ class BookDao extends DatabaseAccessor<AppDatabase> with _$BookDaoMixin {
 
   /// 從閱讀器加入書架：閱讀位置與加入書架的記號；[withChapterCount] 時連目錄
   /// 章數（這次才存進閱讀器手上的目錄時）。
-  Future<void> saveShelfEntry(Book book, {required bool withChapterCount}) =>
-      writeFields(
-        book,
-        BooksCompanion(
-          isInBookshelf: Value(book.isInBookshelf),
-          chapterIndex: Value(book.chapterIndex),
-          charOffset: Value(book.charOffset),
-          visualOffsetPx: Value(_normalizeVisualOffsetPx(book.visualOffsetPx)),
-          durChapterTitle: Value(book.durChapterTitle),
-          readerAnchorJson: Value(book.readerAnchorJson),
-          durChapterTime: Value(book.durChapterTime),
-          progressTime: Value(book.progressTime),
-          syncTime: Value(book.syncTime),
-          totalChapterNum: withChapterCount
-              ? Value(book.totalChapterNum)
-              : const Value.absent(),
-        ),
-      );
+  Future<Book> saveShelfEntry(Book entry, {required bool withChapterCount}) =>
+      transaction(() async {
+        // 開書後可能又收到別台的進度。和翻頁一樣，位置移動的時間只往後走。
+        final stored = await getByUrl(entry.bookUrl);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final syncTime = stored?.syncTime ?? 0;
+        final book = entry.copyWith(
+          progressTime: _later(
+            now,
+            max(entry.progressTime, stored?.progressTime ?? 0),
+          ),
+          durChapterTime: now,
+          syncTime: syncTime != 0
+              ? syncTime
+              : (entry.syncTime != 0 ? entry.syncTime : now),
+        );
+        await writeFields(
+          book,
+          BooksCompanion(
+            isInBookshelf: Value(book.isInBookshelf),
+            chapterIndex: Value(book.chapterIndex),
+            charOffset: Value(book.charOffset),
+            visualOffsetPx: Value(
+              _normalizeVisualOffsetPx(book.visualOffsetPx),
+            ),
+            durChapterTitle: Value(book.durChapterTitle),
+            readerAnchorJson: Value(book.readerAnchorJson),
+            durChapterTime: Value(book.durChapterTime),
+            progressTime: Value(book.progressTime),
+            syncTime: Value(book.syncTime),
+            totalChapterNum: withChapterCount
+                ? Value(book.totalChapterNum)
+                : const Value.absent(),
+          ),
+        );
+        return book;
+      });
 
   /// 書架的自訂排序：照 [bookUrls] 的先後寫順序，只改這一欄。
   Future<void> updateOrders(List<String> bookUrls) {

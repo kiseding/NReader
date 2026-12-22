@@ -139,7 +139,8 @@ Future<void> setUpApp({
   TabBarLook.restore(await SharedPreferences.getInstance());
   // 同步服務是整個程式共用的，記著上一個測試的偏好設定與執行狀態。
   SyncService.instance = SyncService();
-  await _openDb?.close();
+  // 上一個測試失敗時可能還有沒收完的查詢，關檔會一直等；不讓它拖住這一個。
+  await _openDb?.close().timeout(const Duration(seconds: 10), onTimeout: () {});
   _db = _openDb = databaseInIsolate
       // 只有這一個連線：關掉時 drift isolate 跟著結束，不留到下一個測試。
       ? AppDatabase.connected(
@@ -215,13 +216,9 @@ void _mockPlatformChannels() {
             'packageName': 'com.night.reader',
             'version': '0.3.5',
             'buildNumber': '700',
-          };
-        case 'getBatteryLevel':
-          return 82;
-      }
-      return null;
-    });
-  }
+          }
+        : null,
+  );
   // 閱讀器頁首的電量：和手機上一樣，一訂閱就送出目前的電量。
   messenger.setMockStreamHandler(
     const EventChannel('night_reader/battery'),
@@ -230,11 +227,11 @@ void _mockPlatformChannels() {
           events.success({'percent': 82, 'charging': false}),
     ),
   );
-  // 外部連結與分享進 App 的事件串流。
+  // 朗讀和外部連結、分享的事件串流。
   for (final name in [
+    'flutter_tts',
     'com.llfbandit.app_links/events',
     'receive_sharing_intent/events-media',
-    'receive_sharing_intent/events-text',
   ]) {
     messenger.setMockMethodCallHandler(
       MethodChannel(name),
@@ -286,10 +283,10 @@ void _startChineseDisplay(SharedPreferences prefs) {
 /// 書源、書架與一本有內容的書。
 Future<void> seedLibrary({bool withContent = true}) async {
   await getIt<BookSourceDao>().upsertAll([
-    BookSource(bookSourceUrl: kOrigin, bookSourceName: '筆趣閣'),
+    BookSource(bookSourceUrl: kOrigin, bookSourceName: '範例書閣'),
     BookSource(
-      bookSourceUrl: 'https://www.sample.org',
-      bookSourceName: '書海閣',
+      bookSourceUrl: 'https://www.sample.example',
+      bookSourceName: '範例文庫',
       bookSourceGroup: '常用',
     ),
   ]);
@@ -298,7 +295,7 @@ Future<void> seedLibrary({bool withContent = true}) async {
     Book(
       bookUrl: kBookUrl,
       origin: kOrigin,
-      originName: '筆趣閣',
+      originName: '範例書閣',
       name: '夜雨聽書',
       author: '沈知秋',
       kind: '仙俠,連載',
@@ -321,7 +318,7 @@ Future<void> seedLibrary({bool withContent = true}) async {
       Book(
         bookUrl: 'https://www.example.com/book/${2000 + i}/',
         origin: kOrigin,
-        originName: '筆趣閣',
+        originName: '範例書閣',
         name: name,
         author: author,
         latestChapterTitle: '第${300 + i}章 終章',
@@ -369,7 +366,7 @@ Future<void> seedMoreBooks(int count) async {
       Book(
         bookUrl: 'https://www.example.com/book/${3000 + i}/',
         origin: kOrigin,
-        originName: '筆趣閣',
+        originName: '範例書閣',
         name: '書架上的第${i + 7}本書${'長' * (i % 5)}',
         author: '作者${String.fromCharCode(0x7532 + i)}',
         latestChapterTitle: '第${100 + i}章',
@@ -537,6 +534,24 @@ Future<void> settle(
   }
 }
 
+/// 等讀檔、背景解碼與分章時的一輪：推進 [duration]，等超過 [_quickRounds]
+/// 輪還沒好就多讓出一點真實時間。畫面一輪只花幾毫秒，機器忙時背景的工作
+/// 要好幾秒，只數輪數會在它做完前就放棄。
+Future<void> settleRound(
+  WidgetTester tester,
+  int round, [
+  Duration duration = const Duration(milliseconds: 100),
+]) async {
+  if (round >= _quickRounds) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+  }
+  await settle(tester, duration);
+}
+
+const _quickRounds = 60;
+
 /// 資料庫在另一個 isolate 時，等下載排程停下。下載服務是整個程式共用的，
 /// 開 App 後排的書架自動下載（測試沒有網路，很快失敗）跑著時，排程每秒看
 /// 一次還有沒有任務，留著那個計時器測試就結束不了；任務要等真實時間才收得
@@ -607,7 +622,7 @@ bool readerSettled() {
 Future<void> openReader(WidgetTester tester, [String name = '夜雨聽書']) async {
   await tester.tap(find.text(name).first);
   for (var i = 0; i < 300; i++) {
-    await settle(tester, const Duration(milliseconds: 50));
+    await settleRound(tester, i, const Duration(milliseconds: 50));
     if (!readerSettled() || visibleVeil() != null) continue;
     await waitForText(tester);
     for (final item in find.byType(ReaderUnavailableMessage).evaluate()) {
@@ -650,9 +665,8 @@ Future<void> waitForVeilClear(Future<void> Function() advance) async {
 }
 
 Future<void> waitForText(WidgetTester tester) async {
-  await waitForVeilClear(
-    () => settle(tester, const Duration(milliseconds: 100)),
-  );
+  var round = 0;
+  await waitForVeilClear(() => settleRound(tester, round++));
   await settle(tester, const Duration(milliseconds: 600));
   if (visibleVeil() != null) throw StateError('等待正文結束時載入的紙又蓋上了');
 }

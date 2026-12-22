@@ -7,9 +7,11 @@ import 'package:night_reader/core/constant/prefer_key.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
 import 'package:night_reader/core/diagnostics/app_log_service.dart';
+import 'package:night_reader/core/exception/app_exception.dart';
 import 'package:night_reader/core/playback/audio_focus.dart';
 import 'package:night_reader/core/playback/system_playback.dart';
 import 'package:night_reader/core/playback/tts_service.dart';
+import 'package:night_reader/core/source/source_interaction.dart';
 import 'package:night_reader/shared/widgets/book/default_book_cover.dart';
 import 'package:night_reader/features/reader/chapter/reader_content.dart';
 import 'package:night_reader/features/reader/features/tts/reader_tts_highlight.dart';
@@ -151,7 +153,7 @@ class ReaderTtsController extends ChangeNotifier
   /// 念過的章節顯示的章名（含繁簡轉換與替換規則），系統播放資訊的標題用。
   final Map<int, String> _chapterTitles = <int, String>{};
 
-  /// 現在在哪個階段（`docs/state-machines.md`「朗讀」）。每次進入載入或念
+  /// 現在在哪個階段。每次進入載入或念
   /// 一句都換一個新的，等待回來時看現在還是不是它，晚到的載入與念完就作廢。
   _TtsState _state = const _Idle();
 
@@ -282,9 +284,13 @@ class ReaderTtsController extends ChangeNotifier
       final ReaderContent content;
       try {
         content = await runtime.loadContentForTts(location);
-      } catch (_) {
+      } catch (error) {
         if (_isCurrent(current)) {
-          _finish('第 ${location.chapterIndex + 1} 章無法載入，朗讀已結束');
+          final chapterIndex = location.chapterIndex;
+          _finish(
+            _loadFailureNotice(chapterIndex, error),
+            chapterIndex: chapterIndex,
+          );
         }
         return;
       }
@@ -379,7 +385,7 @@ class ReaderTtsController extends ChangeNotifier
 
   /// 念完一段只在念一句時算數，而且要是現在這一句：載入中、暫停後引擎補報
   /// 的念完不理，停止後才到的上一句念完也不理。同一句重複的念完照舊往下
-  /// （`docs/state-machines.md`「朗讀」）。
+  ///
   void _handleSpeechCompleted(int speechId) {
     final state = _state;
     if (_disposed || state is! _Speaking || state.speechId != speechId) return;
@@ -398,10 +404,23 @@ class ReaderTtsController extends ChangeNotifier
     );
   }
 
-  void _finish(String notice) {
+  /// 停下並說明；是某一章載入不了時帶著 [chapterIndex]，提示旁才給得出借源、
+  /// 換源、登入這些動作（`ReaderSourceRemedy`）。
+  void _finish(String notice, {int? chapterIndex}) {
     _state = const _Idle();
-    runtime.emitUserNotice(notice);
+    runtime.emitUserNotice(notice, chapterIndex: chapterIndex);
     notifyListeners();
+  }
+
+  /// 要登入、要在網頁上驗證才讀得到時附上原因：閱讀頁照訊息認出要給「登入」
+  /// 還是「前往驗證」（[LoginCheckException.describes]）。
+  static String _loadFailureNotice(int chapterIndex, Object error) {
+    final notice = '第 ${chapterIndex + 1} 章無法載入，朗讀已結束';
+    final reason = '$error';
+    return LoginCheckException.describes(reason) ||
+            SourceVerificationException.describes(reason)
+        ? '$notice：$reason'
+        : notice;
   }
 
   bool _isCurrent(_TtsState state) => !_disposed && identical(_state, state);
