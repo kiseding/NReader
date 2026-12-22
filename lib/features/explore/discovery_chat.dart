@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
@@ -2481,18 +2482,79 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
         sourceKey != null && _sourceRequests.containsKey(sourceKey);
     final sourceEnabled =
         sourceKey != null && _enabledSourceKeys.contains(sourceKey);
-    const compactButtonStyle = ButtonStyle(
-      padding: WidgetStatePropertyAll(
-        EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      ),
-      minimumSize: WidgetStatePropertyAll(Size(0, 42)),
-      shape: WidgetStatePropertyAll(
-        RoundedRectangleBorder(borderRadius: AppRadius.cardMd),
-      ),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final chrome = AppChrome.of(context);
+
+    Widget cupertinoAction({
+      required VoidCallback? onPressed,
+      required Widget icon,
+      required String label,
+      bool primary = false,
+      bool tonal = false,
+    }) {
+      final fg = primary
+          ? scheme.onPrimary
+          : tonal
+          ? scheme.primary
+          : scheme.onSurface;
+      final content = Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconTheme.merge(
+            data: IconThemeData(color: fg, size: 17),
+            child: icon,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ),
+        ],
+      );
+      if (primary) {
+        return CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          minimumSize: const Size(0, 42),
+          borderRadius: AppRadius.cardMd,
+          onPressed: onPressed,
+          child: content,
+        );
+      }
+      if (tonal) {
+        return CupertinoButton.tinted(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          minimumSize: const Size(0, 42),
+          borderRadius: AppRadius.cardMd,
+          onPressed: onPressed,
+          child: content,
+        );
+      }
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: AppRadius.cardMd,
+          border: Border.all(
+            color: chrome.separator.withValues(alpha: isDark ? 0.7 : 0.65),
+            width: 0.8,
+          ),
+        ),
+        child: CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          minimumSize: const Size(0, 42),
+          borderRadius: AppRadius.cardMd,
+          onPressed: onPressed,
+          child: content,
+        ),
+      );
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -2740,8 +2802,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                 if (inShelf) ...[
                   if (catalog != null && sourceSample != null) ...[
                     Expanded(
-                      child: OutlinedButton.icon(
-                        style: compactButtonStyle,
+                      child: cupertinoAction(
                         onPressed: busy || isAddingSource || sourceEnabled
                             ? null
                             : () => unawaited(
@@ -2755,53 +2816,39 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                                     : Icons.extension_outlined,
                                 size: 17,
                               ),
-                        label: Text(
-                          context.ui(
-                            sourceEnabled
-                                ? '已加入源'
-                                : isAddingSource
-                                ? '生成中…'
-                                : '加入源',
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        label: context.ui(
+                          sourceEnabled
+                              ? '已加入源'
+                              : isAddingSource
+                              ? '生成中…'
+                              : '加入源',
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                   ],
                   Expanded(
-                    child: OutlinedButton.icon(
-                      style: compactButtonStyle,
+                    child: cupertinoAction(
                       onPressed: null,
                       icon: const Icon(Icons.check_rounded, size: 16),
-                      label: Text(
-                        context.ui('已在书架'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      label: context.ui('已在书架'),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: FilledButton.icon(
-                      style: compactButtonStyle,
+                    child: cupertinoAction(
+                      primary: true,
                       onPressed: busy
                           ? null
                           : () => _resume('', url: inShelfBook.bookUrl),
                       icon: const Icon(Icons.menu_book_rounded, size: 17),
-                      label: Text(
-                        context.ui('阅读'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      label: context.ui('阅读'),
                     ),
                   ),
                 ] else if (catalog != null && copy != null) ...[
                   if (sourceSample != null) ...[
                     Expanded(
-                      child: OutlinedButton.icon(
-                        style: compactButtonStyle,
+                      child: cupertinoAction(
                         onPressed: busy || isAddingSource || sourceEnabled
                             ? null
                             : () => unawaited(
@@ -2815,61 +2862,50 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                                     : Icons.extension_outlined,
                                 size: 17,
                               ),
-                        label: Text(
-                          context.ui(
-                            sourceEnabled
-                                ? '已加入源'
-                                : isAddingSource
-                                ? '生成中…'
-                                : '加入源',
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        label: context.ui(
+                          sourceEnabled
+                              ? '已加入源'
+                              : isAddingSource
+                              ? '生成中…'
+                              : '加入源',
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                   ],
                   Expanded(
-                    child: FilledButton.tonalIcon(
-                      style: compactButtonStyle,
+                    child: cupertinoAction(
+                      tonal: true,
                       onPressed: busy || isAdding || saved != null
                           ? null
                           : () => unawaited(_addToShelf(turn, catalog)),
                       icon: isAdding
                           ? const LoadingSpinner(size: 15, strokeWidth: 2)
                           : const Icon(Icons.bookmark_add_outlined, size: 17),
-                      label: Text(
-                        context.ui(
-                          saved != null
-                              ? '已在书架'
-                              : isAdding
-                              ? '加入中…'
-                              : '加入书架',
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      label: context.ui(
+                        saved != null
+                            ? '已在书架'
+                            : isAdding
+                            ? '加入中…'
+                            : '加入书架',
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: FilledButton.icon(
-                      style: compactButtonStyle,
+                    child: cupertinoAction(
+                      primary: true,
                       onPressed: busy
                           ? null
                           : () => unawaited(_readWithoutAdding(turn, catalog)),
                       icon: const Icon(Icons.menu_book_rounded, size: 17),
-                      label: Text(
-                        context.ui('阅读'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      label: context.ui('阅读'),
                     ),
                   ),
                 ] else if (!turn.reply.catalog) ...[
                   Expanded(
-                    child: FilledButton.tonalIcon(
+                    child: cupertinoAction(
+                      tonal: true,
                       onPressed: busy
                           ? null
                           : () => _send(
@@ -2877,11 +2913,11 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                               ChatReply('', [book], catalog: true),
                             ),
                       icon: const Icon(Icons.travel_explore_rounded, size: 18),
-                      label: Text(context.ui('查找免费来源')),
+                      label: context.ui('查找免费来源'),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  OutlinedButton.icon(
+                  cupertinoAction(
                     onPressed: busy
                         ? null
                         : () => _page(
@@ -2891,16 +2927,16 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
                             ),
                           ),
                     icon: const Icon(Icons.search_rounded, size: 18),
-                    label: Text(context.ui('搜书源')),
+                    label: context.ui('搜书源'),
                   ),
                 ] else if (catalog == null) ...[
                   Expanded(
-                    child: OutlinedButton.icon(
+                    child: cupertinoAction(
                       onPressed: busy
                           ? null
                           : () => _send(turn.question, turn.reply),
                       icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: Text(context.ui('重试查询')),
+                      label: context.ui('重试查询'),
                     ),
                   ),
                 ],

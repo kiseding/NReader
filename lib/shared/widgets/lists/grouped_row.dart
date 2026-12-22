@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../navigation/transition_origin.dart';
@@ -385,8 +386,6 @@ class GroupedSwitch extends StatelessWidget {
 
   static const double trackWidth = 46;
   static const double trackHeight = 28;
-  static const double _thumbInset = 2;
-  static const double _thumbSize = trackHeight - _thumbInset * 2;
 
   final bool value;
   final ValueChanged<bool>? onChanged;
@@ -407,55 +406,38 @@ class GroupedSwitch extends StatelessWidget {
     final chrome = AppChrome.of(context);
     final light = Theme.of(context).brightness == Brightness.light;
     final enabled = onChanged != null;
-    // 關閉時的軌道取次要文字色的淡色：淺色約 1.6:1、深色約 1.9:1，
-    // 看得出軌道但不搶眼。
-    final offTrack = chrome.sectionText.withValues(alpha: light ? 0.3 : 0.4);
+    final offTrack = chrome.sectionText.withValues(alpha: light ? 0.28 : 0.38);
 
-    final track = AnimatedContainer(
-      duration: AppMotion.menu,
-      curve: AppMotion.menuCurve,
+    final control = SizedBox(
       width: trackWidth,
       height: trackHeight,
-      padding: const EdgeInsets.all(_thumbInset),
-      decoration: BoxDecoration(
-        color: value ? scheme.primary : offTrack,
-        borderRadius: AppRadius.pillShape,
-      ),
-      child: AnimatedAlign(
-        duration: AppMotion.spring,
-        curve: AppMotion.springCurve,
-        alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-        child: const SizedBox.square(
-          dimension: _thumbSize,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: AppPalette.paper50,
-              shape: BoxShape.circle,
-            ),
-          ),
+      child: FittedBox(
+        fit: BoxFit.contain,
+        child: CupertinoSwitch(
+          value: value,
+          activeTrackColor: scheme.primary,
+          inactiveTrackColor: offTrack,
+          onChanged: enabled
+              ? (next) {
+                  AppHaptics.select();
+                  onChanged!(next);
+                }
+              : null,
         ),
       ),
     );
 
-    // 軌道 40×24，可點的範圍四周補到 44×44：點在開關旁邊是切換，不是開出
-    // 整列的編輯。
     return HitSlop.toMinSize(
       const Size.square(AppGlass.buttonSize),
       child: Semantics(
         label: semanticLabel,
         toggled: value,
         enabled: enabled,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? () => toggle(value, onChanged!) : null,
-          // 開關的開或關是狀態，停用時軌道顏色留著，只降透明度；所在的列
-          // 已經整列灰掉時不再降。
-          child: Opacity(
-            opacity: enabled || DisabledDim.covers(context)
-                ? 1
-                : AppDisabled.opacity,
-            child: track,
-          ),
+        child: Opacity(
+          opacity: enabled || DisabledDim.covers(context)
+              ? 1
+              : AppDisabled.opacity,
+          child: control,
         ),
       ),
     );

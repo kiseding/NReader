@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/navigation/app_page_transition.dart';
@@ -103,6 +104,16 @@ ThemeData buildAppTheme(
     brightness: brightness,
     colorScheme: scheme,
     scaffoldBackgroundColor: colors.background,
+    cupertinoOverrideTheme: CupertinoThemeData(
+      brightness: brightness,
+      primaryColor: colors.primary,
+      primaryContrastingColor: colors.onPrimary,
+      scaffoldBackgroundColor: colors.background,
+      barBackgroundColor: colors.bar,
+      textTheme: CupertinoTextThemeData(
+        primaryColor: colors.primary,
+      ),
+    ),
     // 骨架的樣子與換場不給選，`SkeletonLook.of`、`SkeletonReveal.of` 沒有
     // 擴充時用預設。
     extensions: [chrome, colors],

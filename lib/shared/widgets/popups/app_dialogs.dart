@@ -1,5 +1,4 @@
-import 'dart:math' as math;
-
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
@@ -12,9 +11,6 @@ import '../../theme/context_ext.dart';
 import '../text/clause_text.dart';
 import '../glass/glass.dart';
 import 'popup_routes.dart';
-import '../lists/grouped_list.dart';
-
-import 'package:night_reader/shared/widgets/skeleton/skeleton_text.dart';
 
 /// 提示框的一個按鈕。每顆按鈕一樣的字級、字重與強調色，刪除這類危險動作
 /// 也不換色：後果寫在說明（[showAppAlert] 的 `irreversible`）。
@@ -350,219 +346,79 @@ class AppAlert<T> extends StatelessWidget {
   /// 覆寫按鈕行為；預設為 `Navigator.pop(value)`。
   final ValueChanged<T>? onAction;
 
-  /// 寬 320：說明是 15 號字，290 時平均多排快半行，三分之一的說明最後
-  /// 一行只剩一兩個字（2026-11-18 量 12 則真的說明）。窄手機收到螢幕寬減
-  /// 兩側留白。
-  static const double _width = 320;
-
-  /// 按鈕字左右各留的空間。
-  static const double _labelPadding = AppSpacing.md;
-
-  /// 按鈕字排成一行要多寬：照畫面上的字（介面語言、系統字級與粗體）量。
-  static double _labelWidth(
-    BuildContext context,
-    String label,
-    TextStyle style,
-  ) {
-    final painter = TextPainter(
-      text: skeletonTextSpan(
-        context,
-        text: UiLanguageText.convert(context, label),
-        style: style,
-      ),
-      textScaler: MediaQuery.textScalerOf(context),
-      textDirection: Directionality.of(context),
-      locale: Localizations.maybeLocaleOf(context),
-    )..layout();
-    final width = painter.maxIntrinsicWidth.ceilToDouble();
-    painter.dispose();
-    return width;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final chrome = AppChrome.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final media = MediaQuery.of(context);
     final danger = Theme.of(context).brightness == Brightness.dark
         ? AppPalette.rustDark
         : AppPalette.rust;
-    // 提示框裡只有兩種字級：標題與按鈕 17，其餘 15（說明、自訂內容）。
     final bodyStyle = AppTextStyles.bodyBase.copyWith(color: scheme.onSurface);
-    final labelStyle = AppTextStyles.bodyMd.copyWith(
-      height: 1.2,
-      fontWeight: FontWeight.w600,
-    );
 
-    Widget actionButton(AppAlertAction<T> action) {
-      return InkWell(
-        onTap: action.enabled
-            ? () {
-                if (onAction != null) {
-                  onAction!(action.value);
-                } else {
-                  Navigator.of(context).pop(action.value);
-                }
-              }
-            : null,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            minHeight: AppGrouped.rowMinHeight + AppSpacing.xs,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: _labelPadding,
-              vertical: AppSpacing.sm,
-            ),
-            child: Center(
-              child: UiText(
-                action.label,
-                textAlign: TextAlign.center,
-                style: labelStyle.copyWith(
-                  color: context.actionColor(
-                    scheme.primary,
-                    enabled: action.enabled,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final separator = chrome.popupSeparator;
-
-    // 按鈕排得下就橫排，有一顆的字排不下就上下排（照這個寬度與系統字級量）。
-    bool fitsInRow(double width) {
-      final count = actions.length;
-      if (count > 3) return false;
-      final room =
-          (width - AppGlass.hairline * (count - 1)) / count - _labelPadding * 2;
-      return actions.every(
-        (action) => _labelWidth(context, action.label, labelStyle) <= room,
-      );
-    }
-
-    Widget buttons({required bool horizontal}) {
-      if (horizontal) {
-        return IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (var i = 0; i < actions.length; i++) ...[
-                if (i > 0)
-                  Container(width: AppGlass.hairline, color: separator),
-                Expanded(child: actionButton(actions[i])),
-              ],
-            ],
-          ),
-        );
-      }
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < actions.length; i++) ...[
-            if (i > 0) Container(height: AppGlass.hairline, color: separator),
-            actionButton(actions[i]),
-          ],
-        ],
-      );
-    }
-
-    final body = Padding(
-      // 文字區上下一樣，到下面的按鈕分隔線和到頂端同一段。
-      padding: const EdgeInsets.all(AppSpacing.xl),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (title != null)
-            Semantics(
+    final hasContent = message != null || irreversible || content != null;
+    return CupertinoAlertDialog(
+      title: title == null
+          ? null
+          : Semantics(
               header: true,
               child: UiText(
                 title!,
                 translate: translateTitle,
                 textAlign: TextAlign.center,
-                style: AppTextStyles.titleMd.copyWith(color: scheme.onSurface),
               ),
             ),
-          if (message != null) ...[
-            if (title != null) const SizedBox(height: AppSpacing.sm),
-            ClauseText(
-              message!,
-              translate: translateMessage,
-              textAlign: TextAlign.center,
-              style: bodyStyle,
-            ),
-          ],
-          if (irreversible) ...[
-            if (title != null || message != null)
-              const SizedBox(height: AppSpacing.sm),
-            _IrreversibleLine(color: danger),
-          ],
-          if (content != null) ...[
-            const SizedBox(height: AppSpacing.md),
-            DefaultTextStyle.merge(style: bodyStyle, child: content!),
-          ],
-        ],
-      ),
-    );
-    final line = Container(height: AppGlass.hairline, color: separator);
-
-    return Center(
-      child: Padding(
-        padding: EdgeInsets.only(
-          bottom: media.viewInsets.bottom,
-          left: AppSpacing.xxl,
-          right: AppSpacing.xxl,
-        ),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: _width,
-            maxHeight: math.max(
-              0,
-              media.size.height -
-                  media.viewInsets.bottom -
-                  media.padding.vertical -
-                  AppSpacing.xxxl * 2,
-            ),
-          ),
-          child: GlassSurface(
-            borderRadius: AppRadius.cardXl,
-            grouped: false,
-            tint: chrome.popupTint(0.94),
-            child: Material(
+      content: !hasContent
+          ? null
+          : Material(
               type: MaterialType.transparency,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  // 上下排的按鈕可能比鍵盤上方剩的高度還高：連同說明整框一起
-                  // 捲，才不會擠掉說明或按鈕。橫排時按鈕固定在底下。
-                  if (actions.isNotEmpty && !fitsInRow(constraints.maxWidth)) {
-                    return SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [body, line, buttons(horizontal: false)],
+              child: Padding(
+                padding: EdgeInsets.only(top: title == null ? 0 : AppSpacing.sm),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (message != null)
+                      ClauseText(
+                        message!,
+                        translate: translateMessage,
+                        textAlign: TextAlign.center,
+                        style: bodyStyle,
                       ),
-                    );
-                  }
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Flexible(child: SingleChildScrollView(child: body)),
-                      line,
-                      buttons(horizontal: true),
+                    if (irreversible) ...[
+                      if (message != null) const SizedBox(height: AppSpacing.sm),
+                      _IrreversibleLine(color: danger),
                     ],
-                  );
-                },
+                    if (content != null) ...[
+                      if (message != null || irreversible)
+                        const SizedBox(height: AppSpacing.md),
+                      DefaultTextStyle.merge(style: bodyStyle, child: content!),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+      actions: [
+        for (final action in actions)
+          CupertinoDialogAction(
+            onPressed: action.enabled
+                ? () {
+                    if (onAction != null) {
+                      onAction!(action.value);
+                    } else {
+                      Navigator.of(context).pop(action.value);
+                    }
+                  }
+                : null,
+            child: UiText(
+              action.label,
+              style: TextStyle(
+                color: context.actionColor(
+                  scheme.primary,
+                  enabled: action.enabled,
+                ),
               ),
             ),
           ),
-        ),
-      ),
+      ],
     );
   }
 }
@@ -727,7 +583,7 @@ class AppSheetAction<T> {
   final bool enabled;
 }
 
-/// iOS 式底部動作表：動作卡片＋獨立的「取消」卡片，取代簡單的選擇對話框。
+/// 原生 Cupertino 底部動作表（`CupertinoActionSheet`）。
 Future<T?> showAppActionSheet<T>({
   required BuildContext context,
   String? title,
@@ -735,179 +591,77 @@ Future<T?> showAppActionSheet<T>({
   required List<AppSheetAction<T>> actions,
   String cancelLabel = '取消',
 }) {
-  // 面板裡的 MediaQuery 已被移除頂端內距，狀態列高度要先從外層取。
-  final topInset = MediaQuery.paddingOf(context).top;
   final origin = PopupOrigin.of(context);
-  return pushAppSheet<T>(
-    origin: origin,
+  return showCupertinoModalPopup<T>(
+    context: origin.context,
     useRootNavigator: true,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    elevation: 0,
-    builder: (context) => origin.wrap(
-      _AppActionSheet<T>(
-        title: title,
-        message: message,
-        actions: actions,
-        cancelLabel: cancelLabel,
-        topInset: topInset,
-      ),
-    ),
-  );
-}
-
-class _AppActionSheet<T> extends StatelessWidget {
-  const _AppActionSheet({
-    required this.title,
-    required this.message,
-    required this.actions,
-    required this.cancelLabel,
-    required this.topInset,
-  });
-
-  final String? title;
-  final String? message;
-  final List<AppSheetAction<T>> actions;
-  final String cancelLabel;
-
-  /// 外層的狀態列高度；項目很多時卡片頂端才不會頂到狀態列。
-  final double topInset;
-
-  @override
-  Widget build(BuildContext context) {
-    final chrome = AppChrome.of(context);
-    final media = MediaQuery.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final hasHeader = title != null || message != null;
-    final anySelected = actions.any((a) => a.selected);
-
-    return Padding(
-      // 左右和頁面上的卡片、分頁列同一條線。
-      padding: EdgeInsets.fromLTRB(
-        AppGrouped.margin,
-        topInset + AppSpacing.xxxl,
-        AppGrouped.margin,
-        media.padding.bottom + AppSpacing.md,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Flexible(
-            child: GlassSurface(
-              borderRadius: AppRadius.cardXl,
-              grouped: false,
-              tint: chrome.popupTint(0.94),
-              child: Material(
-                type: MaterialType.transparency,
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
+    builder: (sheetContext) {
+      final scheme = Theme.of(sheetContext).colorScheme;
+      final chrome = AppChrome.of(sheetContext);
+      final anySelected = actions.any((a) => a.selected);
+      return CupertinoActionSheet(
+        title: title == null ? null : UiText(title),
+        message: message == null ? null : UiText(message),
+        actions: [
+          for (final action in actions)
+            CupertinoActionSheetAction(
+              isDestructiveAction: action.destructive,
+              onPressed: action.enabled
+                  ? () => Navigator.of(sheetContext).pop(action.value)
+                  : () {},
+              child: Opacity(
+                opacity: action.enabled ? 1 : AppDisabled.opacity,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (hasHeader)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.xl,
-                          vertical: AppSpacing.lg,
-                        ),
-                        child: Column(
-                          children: [
-                            if (title != null)
-                              UiText(
-                                title!,
-                                textAlign: TextAlign.center,
-                                style: AppTextStyles.uiSm.copyWith(
-                                  color: chrome.sectionText,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            if (message != null) ...[
-                              if (title != null)
-                                const SizedBox(height: AppSpacing.xs),
-                              UiText(
-                                message!,
-                                textAlign: TextAlign.center,
-                                style: AppTextStyles.bodySm.copyWith(
-                                  color: chrome.sectionText,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
+                    if (action.icon != null) ...[
+                      Icon(
+                        action.icon,
+                        size: 20,
+                        color: action.destructive
+                            ? CupertinoColors.destructiveRed
+                            : scheme.primary,
                       ),
-                    for (var i = 0; i < actions.length; i++) ...[
-                      if (i > 0 || hasHeader)
-                        Container(
-                          height: AppGlass.hairline,
-                          color: chrome.popupSeparator,
-                        ),
-                      GroupedRow(
-                        title: actions[i].label,
-                        subtitle: actions[i].subtitle,
-                        destructive: actions[i].destructive,
-                        enabled: actions[i].enabled,
-                        showChevron: false,
-                        leading: actions[i].icon == null
-                            ? null
-                            : Icon(
-                                actions[i].icon,
-                                size: 22,
-                                // 危險項目的圖示和文字同為危險色。
-                                color: actions[i].destructive
-                                    ? (Theme.of(context).brightness ==
-                                              Brightness.dark
-                                          ? AppPalette.rustDark
-                                          : AppPalette.rust)
-                                    : scheme.onSurface.withValues(alpha: 0.8),
+                      const SizedBox(width: 8),
+                    ],
+                    Flexible(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          UiText(action.label, textAlign: TextAlign.center),
+                          if (action.subtitle != null &&
+                              action.subtitle!.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            UiText(
+                              action.subtitle!,
+                              textAlign: TextAlign.center,
+                              style: AppTextStyles.bodySm.copyWith(
+                                color: chrome.sectionText,
                               ),
-                        trailing: anySelected
-                            ? SizedBox(
-                                width: 22,
-                                child: actions[i].selected
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        size: 22,
-                                        color: scheme.primary,
-                                      )
-                                    : null,
-                              )
-                            : null,
-                        onTap: () =>
-                            Navigator.of(context).pop(actions[i].value),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (anySelected && action.selected) ...[
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.check_rounded,
+                        size: 18,
+                        color: scheme.primary,
                       ),
                     ],
                   ],
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          PressScale(
-            scale: 0.95,
-            onTap: () => Navigator.of(context).pop(),
-            child: GlassSurface(
-              borderRadius: AppRadius.cardXl,
-              grouped: false,
-              tint: chrome.popupTint(0.94),
-              child: Material(
-                type: MaterialType.transparency,
-                child: SizedBox(
-                  height: AppGrouped.rowMinHeight + AppSpacing.md,
-                  child: Center(
-                    child: UiText(
-                      cancelLabel,
-                      style: AppTextStyles.bodyMd.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ],
-      ),
-    );
-  }
+        cancelButton: CupertinoActionSheetAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.of(sheetContext).pop(),
+          child: UiText(cancelLabel),
+        ),
+      );
+    },
+  );
 }

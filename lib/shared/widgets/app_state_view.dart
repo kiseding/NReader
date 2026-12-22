@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:night_reader/core/chinese/ui_language.dart';
@@ -189,29 +190,30 @@ class _StateActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final child = action.icon == null
+        ? UiText(action.label)
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(action.icon, size: 18),
+              const SizedBox(width: 6),
+              UiText(action.label),
+            ],
+          );
     switch (emphasis) {
       case _ActionEmphasis.filled:
-        return action.icon == null
-            ? FilledButton(
-                onPressed: action.onPressed,
-                child: UiText(action.label),
-              )
-            : FilledButton.icon(
-                onPressed: action.onPressed,
-                icon: Icon(action.icon),
-                label: UiText(action.label),
-              );
+        return CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+          borderRadius: AppRadius.cardMd,
+          onPressed: action.onPressed,
+          child: child,
+        );
       case _ActionEmphasis.text:
-        return action.icon == null
-            ? TextButton(
-                onPressed: action.onPressed,
-                child: UiText(action.label),
-              )
-            : TextButton.icon(
-                onPressed: action.onPressed,
-                icon: Icon(action.icon),
-                label: UiText(action.label),
-              );
+        return CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          onPressed: action.onPressed,
+          child: child,
+        );
     }
   }
 }

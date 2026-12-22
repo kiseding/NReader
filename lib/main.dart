@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:night_reader/core/app_lock/app_lock.dart';
 import 'package:night_reader/shared/widgets/text/ui_text.dart';
 import 'package:night_reader/shared/widgets/app_lock_scope.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -429,6 +430,7 @@ class NightReaderApp extends StatelessWidget {
         builder: (context, themeSettings, child) {
           return MaterialApp(
             title: kAppDisplayName,
+            scrollBehavior: const CupertinoScrollBehavior(),
             navigatorKey: rootNavigatorKey,
             scaffoldMessengerKey: scaffoldMessengerKey,
             navigatorObservers: [
