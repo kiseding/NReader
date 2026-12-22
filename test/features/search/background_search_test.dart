@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:night_reader/core/constant/prefer_key.dart';
@@ -188,6 +189,45 @@ void main() {
 
   List<String> names(SearchProvider provider) =>
       provider.results.map((book) => book.name).toList();
+
+  test('預建的搜尋分頁不讀走背景結果，切回才接回，離開後釋放', () async {
+    final background = searches();
+    final loader = _Loader();
+    final visible = ValueNotifier(false);
+    final first = await page(background, loader);
+    unawaited(first.search('night'));
+    await until(() => loader.sent.length == 3);
+    first.moveToBackground();
+    final run = background.current!;
+    first.dispose();
+    final tab = SearchProvider(
+      entrance: Future.value(),
+      backgroundSearches: background,
+      resumeBackground: true,
+      tabVisible: visible,
+    );
+    await tab.ready;
+    expect(tab.lastSearchKey, isEmpty);
+    visible.value = true;
+    await settle();
+    expect(tab.lastSearchKey, 'night');
+    visible.value = false;
+    await settle();
+    for (final source in loader.sent) {
+      loader.answer(source);
+    }
+    await until(() => run.isFinished);
+    expect(background.resumable, run);
+    visible.value = true;
+    await settle();
+    expect(names(tab), hasLength(3));
+    visible.value = false;
+    await settle();
+    expect(background.current, isNull);
+    expect(tab.lastSearchKey, isEmpty);
+    tab.dispose();
+    visible.dispose();
+  });
 
   test('a search moved to the background finishes after its page closes, '
       'and a blank search page shows the same results', () async {

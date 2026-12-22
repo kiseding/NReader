@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:night_reader/core/background_work/work_phase.dart';
 import 'package:night_reader/core/source_switch/same_book.dart';
@@ -121,6 +122,7 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
   late SearchRun _run;
   BackgroundSearchRun? _background;
   final BackgroundSearches _backgroundSearches;
+  final ValueListenable<bool>? _tabVisible;
   final SearchBookLoader? _loader;
   late SearchScope _searchScope;
   final SearchScope? _initialScope;
@@ -316,15 +318,20 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
     BookSourceKind? initialKind,
     SearchBookLoader? searchLoader,
     BackgroundSearches? backgroundSearches,
+    ValueListenable<bool>? tabVisible,
     bool resumeBackground = false,
-  }) : _bookshelfTracker = bookshelfTracker ?? BookshelfStateTracker(),
+  }) : _tabVisible = tabVisible,
+       _bookshelfTracker = bookshelfTracker ?? BookshelfStateTracker(),
        _initialScope = initialScope,
        _loader = searchLoader,
        _backgroundSearches = backgroundSearches ?? BackgroundSearches.instance,
        _chosenKind = initialKind ?? BookSourceKind.novel {
     _searchScope = initialScope ?? SearchScope();
     _readPreferences(getIt<SharedPreferences>());
-    final resumable = resumeBackground ? _backgroundSearches.resumable : null;
+    if (resumeBackground) _tabVisible?.addListener(_tabChanged);
+    final resumable = resumeBackground && (tabVisible?.value ?? true)
+        ? _backgroundSearches.resumable
+        : null;
     if (resumable != null) {
       _attach(resumable);
     } else {
@@ -395,6 +402,11 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
     if (_attachment == _Attachment.holding) await _reveal();
     if (_disposed) return;
     await _bookshelfTracker.initialize(onChanged: notifyListeners);
+    if (_disposed) return;
+    await _refreshSourcesAndHistory();
+  }
+
+  Future<void> _refreshSourcesAndHistory() async {
     await _loadGroups();
     if (_disposed) return;
     // 兩段都讀完才一起套用：紀錄讀完才決定畫不畫空頁，兩段同一次出現。
@@ -876,9 +888,36 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
     }
   }
 
+  /// 分頁切走時交還背景工作，避免未讀結果被標成已讀。一般搜尋和草稿保留。
+  void _tabChanged() {
+    // PageView 可能在排版時通知，等這一輪建完才通知畫面。
+    scheduleMicrotask(() {
+      if (_disposed) return;
+      if (_tabVisible!.value) {
+        _attachLate();
+        if (_entered) unawaited(_refreshSourcesAndHistory());
+        return;
+      }
+      final background = _background;
+      if (background == null) return;
+      _background = null;
+      _release(background);
+      _unlisten(_run);
+      _listen(_run = _newRun());
+      _heldOrder = null;
+      _resetCovers();
+      clearResultFilters();
+    });
+  }
+
   /// 開 App 後馬上打開的搜尋頁：讀回好了、使用者還沒開始搜，就接回。
   void _attachLate() {
-    if (_disposed || _background != null || lastSearchKey.isNotEmpty) return;
+    if (_disposed ||
+        _tabVisible?.value == false ||
+        _background != null ||
+        lastSearchKey.isNotEmpty) {
+      return;
+    }
     final background = _backgroundSearches.resumable;
     if (background == null) return;
     _unlisten(_run);
@@ -1068,6 +1107,7 @@ class SearchProvider extends ChangeNotifier implements SearchModelCallback {
   @override
   void dispose() {
     _disposed = true;
+    _tabVisible?.removeListener(_tabChanged);
     _progressNotify?.cancel();
     _progressUpdates.dispose();
     _coverSubscription?.cancel();

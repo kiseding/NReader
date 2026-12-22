@@ -34,6 +34,7 @@ class BackupService {
   /// 空間的種類、帳密（別人分享的備份一還原就送到對方的伺服器）。
   static final Set<String> deviceOnlyKeys = {
     'reader_agent.config',
+    PreferKey.aiMode,
     'reader_agent.site_blacklist',
     'ai_repair.service',
     'ai_repair.concurrency',

@@ -26,14 +26,14 @@ import '../support/screenshot.dart';
 
 /// 「我的」第一層的每一列，順序同 `settings_page.dart`。
 const _rows = <(String, Type)>[
-  ('閱讀偏好', ReadingSettingsPage),
-  ('外觀與主題', AppearanceSettingsPage),
-  ('朗讀與語音', TtsSettingsPage),
-  ('閱讀紀錄', BookmarksPage),
-  ('書源管理', SourceManagerPage),
-  ('AI 服務', AgentSettingsPage),
-  ('備份與同步', BackupSyncPage),
-  ('關於 NReader', AboutPage),
+  ('阅读偏好', ReadingSettingsPage),
+  ('外观与主题', AppearanceSettingsPage),
+  ('朗读与语音', TtsSettingsPage),
+  ('阅读记录', BookmarksPage),
+  ('书源管理', SourceManagerPage),
+  ('AI 服务', AgentSettingsPage),
+  ('备份与同步', BackupSyncPage),
+  ('关于 NReader', AboutPage),
 ];
 
 void main() {
@@ -70,7 +70,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(FloatingTabBar),
-        matching: find.text('我的'),
+        matching: find.text('设置'),
       ),
     );
     await rest(tester);

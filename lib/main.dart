@@ -23,6 +23,7 @@ import 'core/chinese/ui_language.dart';
 import 'core/di/injection.dart';
 import 'core/database/dao/book_dao.dart';
 import 'core/local_book/local_book_service.dart';
+import 'core/reader_agent/agent_mode.dart';
 import 'core/storage/app_storage_paths.dart';
 import 'core/storage/reader_layout_cache.dart';
 import 'core/storage/temp_files.dart';
@@ -149,6 +150,7 @@ Future<void> _startApp() async {
     AppLog.i('Configuring Dependencies...');
     await configureDependencies();
     AppLog.i('Dependencies Configured Successfully');
+    await AgentMode.load();
     // 同步可能在進場前就刪掉書源：先開始接收，進場播完才換（ADR 0069）。
     AutoSourceSwitch.instance.listen();
 

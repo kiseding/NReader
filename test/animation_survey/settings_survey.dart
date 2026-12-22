@@ -31,7 +31,7 @@ class SettingsSurvey {
     () => tester.tap(
       find.descendant(
         of: find.byType(FloatingTabBar),
-        matching: find.text('我的'),
+        matching: find.text('设置'),
       ),
     ),
   );

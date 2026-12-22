@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show listEquals, precisionErrorTolerance;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -36,7 +37,10 @@ abstract final class LegadoExploreKindFlowMetrics {
     required double nextWidth,
     required double maxWidth,
     required FlexChildStyle style,
-  }) => !rowIsEmpty && (style.layoutWrapBefore || nextWidth > maxWidth);
+  }) =>
+      !rowIsEmpty &&
+      (style.layoutWrapBefore ||
+          nextWidth - maxWidth > precisionErrorTolerance);
 }
 
 /// A Flutter-side flexbox approximation for Legado discover categories.

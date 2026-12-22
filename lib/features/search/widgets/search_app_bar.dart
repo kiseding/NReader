@@ -15,7 +15,7 @@ import 'package:night_reader/core/chinese/ui_language.dart';
 /// SearchAppBar - 搜尋頁面頂部欄
 /// (對標 Legado SearchActivity 的 TitleBar + SearchView)
 ///
-/// Telegram 式搜尋頁首：上排是返回、圓角搜尋框與 ✦（AI 找書），下排是玻璃膠囊，
+/// 搜尋頁首：上排是返回與圓角搜尋框，下排是玻璃膠囊，
 /// 字都是兩個字（docs/design/screens.md「搜尋」）：
 /// - 搜哪一類書（書源不只一類時才有）
 /// - 搜尋範圍（點擊觸發 onScopePressed）
@@ -29,9 +29,6 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback? onScopePressed;
   final VoidCallback onBack;
 
-  /// 保留可選參數供舊呼叫端相容；頂部欄不再顯示 AI 找書按鈕。
-  final VoidCallback? onAiFind;
-
   const SearchAppBar({
     super.key,
     required this.controller,
@@ -39,7 +36,6 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.provider,
     required this.onSearch,
     required this.onBack,
-    this.onAiFind,
     this.onScopePressed,
   });
 
@@ -94,9 +90,7 @@ class SearchAppBar extends StatelessWidget implements PreferredSizeWidget {
         padding: EdgeInsets.symmetric(
           horizontal: ReadableWidth.sideOf(MediaQuery.sizeOf(context).width),
         ),
-        // 左右各一顆（docs/design/components.md）：只有圖示、和搜尋框同高，
-        // 搜尋框在標題的位置。兩顆鈕的 44 寬把圖示到搜尋框的間隔與圖示外側
-        // 到卡片邊的內距算在裡面，圖示的位置不變。
+        // 返回鈕的 44 寬包含圖示到搜尋框的間隔與外側內距。
         child: Row(
           children: [
             _BareAction(
@@ -235,11 +229,7 @@ class _BareAction extends StatelessWidget {
                 end: _inner,
               ),
               child: Center(
-                child: Icon(
-                  icon,
-                  size: iconSize,
-                  color: scheme.onSurface,
-                ),
+                child: Icon(icon, size: iconSize, color: scheme.onSurface),
               ),
             ),
           ),

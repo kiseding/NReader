@@ -16,6 +16,7 @@ import 'package:provider/provider.dart';
 import 'package:night_reader/features/explore/explore_provider.dart';
 import 'package:night_reader/features/book_detail/book_detail_page.dart';
 
+import '../support/agent_mode.dart';
 import '../support/app_harness.dart';
 import '../support/navigation_budget.dart';
 import '../support/screenshot.dart';
@@ -85,21 +86,24 @@ void main() {
 
     await runSurvey(
       tester,
-      seed: _seedExtraSources,
+      seed: () async {
+        await enableTestAgentMode();
+        await _seedExtraSources();
+      },
       steps: () async {
         await surveyStep(
           tester,
           area: _area,
           key: 'explore01',
-          label: '點「發現」分頁',
+          label: '點「AI」分頁',
           action: () => tester.tap(
             find.descendant(
               of: find.byType(FloatingTabBar),
-              matching: find.text('發現'),
+              matching: find.text('AI'),
             ),
           ),
         );
-        expect(find.text('AI 找書'), findsOneWidget);
+        expect(find.text('AI 找书'), findsOneWidget);
         await surveyStep(
           tester,
           area: _area,
@@ -112,7 +116,7 @@ void main() {
           area: _area,
           key: 'explore01sources',
           label: '瀏覽書源',
-          action: () => tester.tap(find.text('瀏覽書源')),
+          action: () => tester.tap(find.text('浏览书源')),
         );
         final provider = tester
             .element(find.byType(ExplorePage))

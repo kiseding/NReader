@@ -11,6 +11,7 @@ import 'package:night_reader/features/explore/explore_page.dart';
 import 'package:night_reader/features/explore/explore_show_page.dart';
 import 'package:night_reader/shared/widgets/glass/floating_tab_bar.dart';
 
+import '../support/agent_mode.dart';
 import '../support/app_harness.dart';
 import '../support/navigation_budget.dart';
 import '../support/screenshot.dart';
@@ -22,6 +23,7 @@ void main() {
     setUpPhone(tester);
     await tester.runAsync(() async {
       await setUpApp(databaseInIsolate: true);
+      await enableTestAgentMode();
       await seedLibrary();
       await seedSiteSource();
       await installFakeSite();
@@ -31,13 +33,13 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(FloatingTabBar),
-        matching: find.text('發現'),
+        matching: find.text('AI'),
       ),
     );
     await rest(tester);
     await tester.tap(find.byTooltip('更多'));
     await rest(tester);
-    await tester.tap(find.text('瀏覽書源'));
+    await tester.tap(find.text('浏览书源'));
     await rest(tester);
     await tester.tap(find.text(kSiteName));
     await rest(tester);

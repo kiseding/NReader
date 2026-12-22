@@ -1,4 +1,4 @@
-// 點分頁換頁（書架、發現、我的）的每一幀成本，從點下去到換頁播完、骨架
+// 點分頁換頁（書架、搜尋、設定）的每一幀成本，從點下去到換頁播完、骨架
 // 換成內容後再觀察 60 幀（ADR 0018）。用法見 `test/support/frame_budget.dart`；帶
 // `frame_budget` 標籤，平常的全套測試跳過。
 @Tags(['frame_budget'])
@@ -25,25 +25,31 @@ void main() {
     await pumpApp(tester);
     await rest(tester);
 
+    final items = tester
+        .widget<FloatingTabBar>(find.byType(FloatingTabBar))
+        .items;
+    // 比較舊版與新版時，依同一個位置操作，即使第二個分頁的用途不同。
+    final middle = items[1].label;
+    final settings = items.last.label;
+    String position(String label) => label == middle ? '中間分頁' : label;
     Finder tab(String label) => find.descendant(
       of: find.byType(FloatingTabBar),
       matching: find.text(label),
     );
     Future<void> tapTab(String label) => tester.tap(tab(label));
-    // 發現在開 App 的進場播完就預先建好，我的第一次到時才建起來；來回兩輪，
     // 第二輪是建好之後的樣子。
     for (final round in ['第一輪', '第二輪']) {
       for (final (from, to) in [
-        ('書架', '發現'),
-        ('發現', '書架'),
-        ('書架', '我的'),
-        ('我的', '發現'),
-        ('發現', '書架'),
+        ('書架', middle),
+        (middle, '書架'),
+        ('書架', settings),
+        (settings, middle),
+        (middle, '書架'),
       ]) {
         expect(tabSettled(tester, from), isTrue, reason: '應從$from 出發');
         await measureNavigation(
           tester,
-          '$round $from→$to',
+          '$round ${position(from)}→${position(to)}',
           action: () => tapTab(to),
           settled: () => tabSettled(tester, to),
         );
@@ -51,16 +57,16 @@ void main() {
       }
     }
 
-    // 先到「我的」，從點「發現」起量，換頁還沒播完就點回書架。
-    await tapTab('我的');
+    // 換頁還沒播完就點回書架。
+    await tapTab(settings);
     await rest(tester);
-    expect(selectedTab(tester), '我的');
+    expect(selectedTab(tester), settings);
     var returned = false;
     var switching = false;
     await measureNavigation(
       tester,
-      '我的→發現後立刻→書架',
-      action: () => tapTab('發現'),
+      '設定→中間分頁後立刻→書架',
+      action: () => tapTab(middle),
       onFrame: (frame) async {
         if (frame != 12) return;
         await tapTab('書架');
@@ -68,22 +74,23 @@ void main() {
       },
       settled: () {
         if (returned) return tabSettled(tester, '書架');
-        switching = selectedTab(tester) == '發現' && !tabSettled(tester, '發現');
+        switching =
+            selectedTab(tester) == middle && !tabSettled(tester, middle);
         return false;
       },
     );
-    expect(switching, isTrue, reason: '切回書架前應仍在切換到發現');
+    expect(switching, isTrue, reason: '切回書架前應仍在切換到$middle');
 
-    // 每格送一次移動，量到中途切進發現和放手後的換頁。
+    // 每格送一次移動，量到中途切進第二頁和放手後的換頁。
     await rest(tester);
     final from = tester.getCenter(tab('書架'));
-    final to = tester.getCenter(tab('我的'));
+    final to = tester.getCenter(tab(settings));
     late TestGesture gesture;
     var visited = false;
     var released = false;
     await measureNavigation(
       tester,
-      '拖著膠囊 書架→發現→我的',
+      '拖著膠囊 書架→中間分頁→設定',
       action: () async {
         gesture = await tester.startGesture(from);
       },
@@ -96,11 +103,11 @@ void main() {
         }
       },
       settled: () {
-        if (!released) visited |= selectedTab(tester) == '發現';
-        return released && tabSettled(tester, '我的');
+        if (!released) visited |= selectedTab(tester) == middle;
+        return released && tabSettled(tester, settings);
       },
     );
-    expect(visited, isTrue, reason: '拖曳途中應切進發現');
+    expect(visited, isTrue, reason: '拖曳途中應切進$middle');
 
     await tearDownApp(tester);
   });

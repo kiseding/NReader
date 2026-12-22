@@ -66,6 +66,9 @@ class PreferKey {
   static const String clickActionBR = 'clickActionBottomRight';
 
   static const String precisionSearch = 'precisionSearch';
+
+  /// Whether the main search tab offers the AI discovery chat mode.
+  static const String aiMode = 'search_ai_mode';
   static const String readAloudByPage = 'readAloudByPage';
   static const String ttsEngine = 'appTtsEngine';
   static const String ttsVoice = 'appTtsVoice';

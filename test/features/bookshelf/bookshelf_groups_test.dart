@@ -269,6 +269,9 @@ void main() {
       if (index == 1) {
         expect(await AiShelf(provider).books(), isEmpty);
         await t.tap(find.text('加入书架'));
+        // 入架提示短暫蓋住輸入列，等它收起再操作下一次指令。
+        await t.pumpAndSettle();
+        await t.pump(const Duration(seconds: 5));
         await t.pumpAndSettle();
       }
     }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:night_reader/core/app_lock/app_lock.dart';
+import 'package:night_reader/core/reader_agent/agent_mode.dart';
 import 'package:flutter/material.dart';
 import 'package:night_reader/shared/widgets/glass/tab_bar_look.dart';
 import 'package:flutter/rendering.dart';
@@ -34,23 +35,27 @@ import 'package:night_reader/shared/widgets/skeleton/launch_entrance.dart';
 Color _groupedBackground(BuildContext context) =>
     AppChrome.of(context).groupedBackground;
 
-// 聊天分頁沒有開場資料，沿用分頁預建流程但不讀任何書源。
-Future<void> _chatReady(BuildContext _) => Future<void>.value();
+Future<void> _tabReady(BuildContext _) => Future<void>.value();
 
-const List<MainDestination> _defaultDestinations = [
-  MainDestination(
+List<MainDestination> _destinationsForMode(
+  bool aiMode,
+  MainDestination search,
+) => [
+  const MainDestination(
     icon: Icons.auto_stories_outlined,
     label: '書架',
     page: BookshelfPage(),
   ),
-  MainDestination(
-    icon: Icons.auto_awesome_outlined,
-    label: '發現',
-    page: DiscoveryChat(),
-    prebuild: _chatReady,
-    background: _groupedBackground,
-  ),
-  MainDestination(
+  search,
+  if (aiMode)
+    const MainDestination(
+      icon: Icons.auto_awesome_outlined,
+      label: 'AI',
+      page: DiscoveryChat(),
+      prebuild: _tabReady,
+      background: _groupedBackground,
+    ),
+  const MainDestination(
     icon: Icons.settings_outlined,
     label: '设置',
     page: SettingsPage(),
@@ -261,8 +266,17 @@ class _MainPageState extends State<MainPage>
     if (progress != null) _switch.value = progress;
   });
 
-  late final List<MainDestination> _destinations =
-      widget.destinations ?? _defaultDestinations;
+  final _searchVisible = ValueNotifier(false);
+  late final _searchTab = MainDestination(
+    icon: Icons.search_rounded,
+    label: '搜尋',
+    page: SearchPage(tabVisible: _searchVisible),
+    prebuild: _tabReady,
+    background: _groupedBackground,
+  );
+  late List<MainDestination> _destinations =
+      widget.destinations ??
+      _destinationsForMode(AgentMode.enabled.value, _searchTab);
 
   /// 分頁進入整頁編輯時由分頁設為 true（見 [FloatingTabBarScope]）。
   final ValueNotifier<bool> _tabBarHidden = ValueNotifier(false);
@@ -276,12 +290,13 @@ class _MainPageState extends State<MainPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    AgentMode.enabled.removeListener(_onAgentModeChanged);
     for (final controller in _scrollToTopControllers.values) {
       controller.dispose();
     }
     _backTicker.dispose();
     _holdTimer?.cancel();
-    _prebuildTimer?.cancel();
+    _cancelPrebuilds();
     _disposeRetiring();
     final outgoing = _scene.outgoing;
     _scene.dispose();
@@ -294,6 +309,7 @@ class _MainPageState extends State<MainPage>
     _pageController.dispose();
     _tabBarHidden.dispose();
     _selection.dispose();
+    _searchVisible.dispose();
     super.dispose();
   }
 
@@ -316,6 +332,10 @@ class _MainPageState extends State<MainPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.destinations == null) {
+      AgentMode.enabled.addListener(_onAgentModeChanged);
+      _selection.addListener(() => _searchVisible.value = _currentIndex == 1);
+    }
     if (_scrollToTopControllers.isNotEmpty) {
       _pageController.addListener(_scrollLeftTabsToTop);
     }
@@ -327,6 +347,34 @@ class _MainPageState extends State<MainPage>
         unawaited(_initDeferredStartupData());
       });
     }
+  }
+
+  void _onAgentModeChanged() {
+    if (!mounted || widget.destinations != null) return;
+    final oldCurrent = _destinations[_currentIndex].label;
+    final next = _destinationsForMode(AgentMode.enabled.value, _searchTab);
+    final nextIndex = next.indexWhere(
+      (destination) => destination.label == oldCurrent,
+    );
+    // Removing the current AI tab returns the reader to search.
+    final fallback = nextIndex >= 0 ? nextIndex : 1;
+    final settings = _scrollToTopControllers.remove(_destinations.length - 1)!;
+    _queuedIndex = null;
+    _cancelPrebuilds();
+    _prebuilding = null;
+    _endSwitch();
+    setState(() {
+      _scrollToTopControllers[next.length - 1] = settings;
+      _destinations = next;
+      _visited.removeWhere((index) => index >= 2);
+      _visited.add(fallback);
+      _selection.value = fallback;
+      // 保留同一個 PageView，讓書架位置、搜尋內容與進行中的搜尋跟著原分頁。
+      if (_pageController.hasClients) _pageController.jumpToPage(fallback);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _startPrebuilds();
+    });
   }
 
   /// 開 App 的進場播完：啟動維護、書架補下載與檢查更新、接著上次沒下載完
@@ -406,6 +454,7 @@ class _MainPageState extends State<MainPage>
             }
             // 分頁保留內容，但離開後不能再接收輸入或在返回主頁時取回焦點。
             return _KeepAliveWrapper(
+              key: ObjectKey(_destinations[index]),
               child: ValueListenableBuilder<int>(
                 valueListenable: _selection,
                 child: page,
@@ -461,16 +510,15 @@ class _MainPageState extends State<MainPage>
                 ),
               ),
             ),
-            // 離開播放器還在播時，搜尋鈕上方的圓鈕（ADR 0055）。
+            // 離開播放器還在播時，分頁列右上方的圓鈕（ADR 0055）。
             if (widget.destinations == null)
-              // 分頁列的樣子改了（置中、搜尋鈕大小）時搜尋鈕跟著移，圓鈕照樣
-              // 疊在它正上方。
               ValueListenableBuilder<TabBarLook>(
                 valueListenable: TabBarLook.current,
                 builder: (context, _, _) {
                   final right = FloatingTabBar.searchRightOf(
                     context,
                     tabCount: _destinations.length,
+                    search: false,
                   );
                   return Positioned(
                     right: right,
@@ -507,7 +555,6 @@ class _MainPageState extends State<MainPage>
                   label: destination.label,
                 ),
             ],
-            onSearch: widget.destinations == null ? _openSearch : null,
             onTap: (index) {
               if (_scene.outgoing == null && _currentIndex == index) {
                 _queuedIndex = null;
@@ -607,7 +654,15 @@ class _MainPageState extends State<MainPage>
   /// 預先建分頁時畫面不靜止（換頁中、手指正在左右滑、被別的頁蓋住、整頁
   /// 編輯中）就隔這麼久再看一次。
   static const Duration _prebuildRetry = Duration(milliseconds: 250);
-  Timer? _prebuildTimer;
+  // 搜尋與 AI 都可能等同一次轉場結束，重試時各自保留排程。
+  final _prebuildTimers = <int, Timer>{};
+
+  void _cancelPrebuilds() {
+    for (final timer in _prebuildTimers.values) {
+      timer.cancel();
+    }
+    _prebuildTimers.clear();
+  }
 
   /// 等各個要預先建的分頁讀好資料（[MainDestination.prebuild]），再在畫面
   /// 靜止時建好。
@@ -653,8 +708,7 @@ class _MainPageState extends State<MainPage>
   /// 書架上有動畫時會一直輪不到（ADR 0029）。這一幀裡點了別的分頁，就照
   /// 一般換頁接著換過去（[_retarget]），這次預先建作廢。
   void _prebuildNow(int index, {bool retake = false}) {
-    _prebuildTimer?.cancel();
-    _prebuildTimer = null;
+    _prebuildTimers.remove(index)?.cancel();
     if (!_needsPrebuild(index)) return;
     final boundary = _pagesKey.currentContext?.findRenderObject();
     if (!_canPrebuild() || boundary is! RenderRepaintBoundary) {
@@ -686,7 +740,11 @@ class _MainPageState extends State<MainPage>
   }
 
   bool _needsPrebuild(int index) =>
-      mounted && !_visited.contains(index) && _currentIndex != index;
+      mounted &&
+      index < _destinations.length &&
+      _destinations[index].prebuild != null &&
+      !_visited.contains(index) &&
+      _currentIndex != index;
 
   /// 畫面靜止、停在某個分頁上：沒在換頁、手指沒在左右滑、沒被別的頁蓋住、
   /// 不在整頁編輯中。
@@ -708,9 +766,9 @@ class _MainPageState extends State<MainPage>
   /// 隔 [_prebuildRetry] 再看；畫面還不靜止就再等，不為了看而多畫一幀
   /// （例如開 App 後馬上開書，讀書的整段時間都不必多畫）。
   void _retryPrebuild(int index) {
-    _prebuildTimer?.cancel();
-    _prebuildTimer = Timer(_prebuildRetry, () {
-      _prebuildTimer = null;
+    _prebuildTimers.remove(index)?.cancel();
+    _prebuildTimers[index] = Timer(_prebuildRetry, () {
+      _prebuildTimers.remove(index);
       if (!_needsPrebuild(index)) return;
       if (!_canPrebuild()) {
         _retryPrebuild(index);
@@ -1053,22 +1111,6 @@ class _MainPageState extends State<MainPage>
     }
   }
 
-  bool _openingSearch = false;
-
-  /// 換頁動畫期間舊頁面還能點，連點兩下會疊兩個搜尋頁；開啟中就忽略。
-  Future<void> _openSearch() async {
-    if (_openingSearch) return;
-    _openingSearch = true;
-    try {
-      await Navigator.push(
-        context,
-        MaterialPageRoute<void>(builder: (_) => const SearchPage()),
-      );
-    } finally {
-      _openingSearch = false;
-    }
-  }
-
   Future<void> _handleBackIntent() async {
     // 路由會通知所有 PopScope；主頁先於分頁註冊，此時分頁仍在整頁編輯中，
     // 返回鍵留給分頁的 PopScope 退出編輯。
@@ -1157,7 +1199,7 @@ class _TicksWhenShown extends StatelessWidget {
 }
 
 class _KeepAliveWrapper extends StatefulWidget {
-  const _KeepAliveWrapper({required this.child});
+  const _KeepAliveWrapper({super.key, required this.child});
   final Widget child;
   @override
   State<_KeepAliveWrapper> createState() => _KeepAliveWrapperState();

@@ -77,11 +77,11 @@ void main() {
           );
         }
 
-        await step('點分頁：書架→我的', () => tapTab('我的'));
+        await step('點分頁：書架→設定', () => tapTab('设置'));
         await step('進入書源管理', () async {
           final row = find.descendant(
             of: find.byType(GroupedListView).last,
-            matching: find.text('書源管理'),
+            matching: find.text('书源管理'),
           );
           await tester.tap(row.first);
         });
@@ -244,7 +244,7 @@ void main() {
         expect(find.text('開始除錯'), findsNothing);
 
         await step('返回我的（離開書源管理）', () => goBack(tester));
-        expect(tabSettled(tester, '我的'), isTrue);
+        expect(tabSettled(tester, '设置'), isTrue);
       },
     );
   });
