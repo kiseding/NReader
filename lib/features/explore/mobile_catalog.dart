@@ -9,6 +9,7 @@ import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 import 'package:night_reader/core/models/book/book.dart';
 import 'package:night_reader/core/models/source/book_source.dart';
+import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
 import 'package:night_reader/core/source/public_pages.dart';
@@ -303,6 +304,7 @@ class MobileCatalog {
       Timer? alternativesTimer;
       var stopped = false;
       AgentFailure? failure;
+      final autoBlocked = <Uri, String>{};
       onActivity?.call(
         AgentActivity(
           kind: AgentActivityKind.verifying,
@@ -343,6 +345,19 @@ class MobileCatalog {
               try {
                 final hit = await deliver(agent == null ? urls : urls.take(6));
                 if (local.accepts(hit)) return hit;
+              } on PublicReadingGate catch (e) {
+                if (urls.isNotEmpty) {
+                  autoBlocked.putIfAbsent(urls.first, () => e.message);
+                }
+                if (child.isCancelled || agent == null) rethrow;
+              } on PublicPageHttpException catch (e) {
+                if (e.blocked == BlockedPage.blocked) {
+                  autoBlocked.putIfAbsent(
+                    e.uri,
+                    () => '访问受限（HTTP ${e.statusCode}）',
+                  );
+                }
+                if (child.isCancelled || agent == null) rethrow;
               } on Exception {
                 if (child.isCancelled || agent == null) rethrow;
               }
@@ -361,6 +376,7 @@ class MobileCatalog {
               session,
               local,
               child,
+              rejectedSites: autoBlocked,
               onActivity: (event) {
                 if (!child.isCancelled && !token.isCancelled) {
                   onActivity?.call(event);
@@ -448,6 +464,34 @@ class MobileCatalog {
                 query.accepts(result),
           )
           .toList();
+      if (autoBlocked.isNotEmpty) {
+        final usableHosts = <String>{
+          for (final catalog in usable)
+            for (final entry in catalog.entries)
+              if (entry.url != null) ?SiteBlacklist.normalize(entry.url!.host),
+        };
+        final toBlock = <Uri, String>{
+          for (final entry in autoBlocked.entries)
+            if (!usableHosts.contains(SiteBlacklist.normalize(entry.key.host)))
+              entry.key: entry.value,
+        };
+        if (toBlock.isNotEmpty) {
+          try {
+            final added = await SiteBlacklist.addFromAi(toBlock, token);
+            if (added > 0 && !token.isCancelled) {
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.verifying,
+                  title: '已自动将 $added 个不可用站点加入网站过滤',
+                  done: true,
+                ),
+              );
+            }
+          } on Exception {
+            if (token.isCancelled) rethrow;
+          }
+        }
+      }
       onActivity?.call(
         AgentActivity(
           kind: AgentActivityKind.verifying,

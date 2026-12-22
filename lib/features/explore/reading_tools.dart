@@ -3,11 +3,13 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:night_reader/core/models/book/book_chapter.dart';
+import 'package:night_reader/core/network/cloudflare.dart';
 import 'package:night_reader/core/reader_agent/agent_services.dart';
 import 'package:night_reader/core/reader_agent/night_reader_chat_model.dart';
 import 'package:night_reader/core/reader_agent/site_blacklist.dart';
 import 'package:night_reader/core/source/public_book.dart';
 import 'package:night_reader/core/source/public_chapter_page.dart';
+import 'package:night_reader/core/source/public_pages.dart';
 
 import 'chat_catalog.dart';
 import 'chat_reply.dart';
@@ -23,6 +25,7 @@ class ReadingTools {
     this.token, {
     this.excludedHost,
     this.onActivity,
+    this.rejectedSites,
   });
   final String? excludedHost;
   final AgentServices services;
@@ -30,6 +33,13 @@ class ReadingTools {
   final CatalogQuery query;
   final CancelToken token;
   final AgentActivityCallback? onActivity;
+  final Map<Uri, String>? rejectedSites;
+  final _autoBlock = <Uri, String>{};
+
+  void _recordAutoBlock(Uri url, String reason) {
+    _autoBlock.putIfAbsent(url, () => reason);
+    rejectedSites?.putIfAbsent(url, () => reason);
+  }
   final _urls = <Uri>[];
   final _links = <int, List<({Uri? url, String label, String section})>>{};
   final _shown = <int, Set<int>>{};
@@ -228,11 +238,37 @@ class ReadingTools {
     return doc;
   }
 
+  static final _han = RegExp(r'[\u3400-\u9fff]');
+  static final _nonChineseScript = RegExp(r'[\u3040-\u30ff\uac00-\ud7af]');
+
+  /// 读者查找中文作品时，排除英文、日文、韩文等非中文站点。
+  bool _isNonChinesePage(PublicChapterPage target) {
+    if (!_han.hasMatch(query.book.title)) return false;
+    final sample = [
+      target.heading,
+      ...target.headings.take(6),
+      ...target.doc
+          .querySelectorAll('a[href]')
+          .take(40)
+          .map((a) => a.text.trim()),
+    ].join(' ');
+    if (sample.trim().isEmpty) return false;
+    final hanCount = _han.allMatches(sample).length;
+    final nonZhScriptCount = _nonChineseScript.allMatches(sample).length;
+    if (nonZhScriptCount >= 8 && nonZhScriptCount * 2 >= hanCount) return true;
+    return hanCount < 4;
+  }
+
   Future<Map> _view(int id) async {
     final url = _urls[id];
     try {
       // 單頁探測限時 8 秒：兼顧稍慢的免費站，同時避免死站拖慢整批 inspect_pages。
       var page = await _open(url).timeout(const Duration(seconds: 8));
+      if (_isNonChinesePage(page)) {
+        _links.remove(id);
+        _recordAutoBlock(url, '非中文站点');
+        return _gate(id, '非中文站点');
+      }
       Map? buildLinks(PublicChapterPage target) {
         final links = _links[id] = [
           (url: url, label: _label(target.heading), section: ''),
@@ -290,7 +326,11 @@ class ReadingTools {
         }
         if (lockedChapters >= 2 && openChapters == 0) {
           _links.remove(id);
+          _recordAutoBlock(url, '目录章节均已锁定');
           return _gate(id, '目录章节均已锁定');
+        }
+        if (target.forum && openChapters == 0) {
+          _recordAutoBlock(url, '论坛或问答页，非阅读站');
         }
         return null;
       }
@@ -317,7 +357,17 @@ class ReadingTools {
       return _window(id, 1);
     } on PublicReadingGate catch (error) {
       if (token.isCancelled) rethrow;
+      _recordAutoBlock(url, error.message);
       return _gate(id, error.message);
+    } on PublicPageHttpException catch (error) {
+      _links.remove(id);
+      if (token.isCancelled) rethrow;
+      if (error.blocked == BlockedPage.blocked) {
+        final reason = '访问受限（HTTP ${error.statusCode}）';
+        _recordAutoBlock(url, reason);
+        return _gate(id, reason);
+      }
+      return {'id': id, 'status': 'unavailable'};
     } on Exception {
       _links.remove(id);
       if (token.isCancelled) rethrow;
@@ -796,7 +846,7 @@ ${siteAgent ? '你是單站核對子代理，只處理分配給你的頁面。�
 numeric_runs 只列標題第一串數字連續的區段（至少兩筆，格式同 ranges）。先核對數字含義與各段交界，確定是正文章號才採用，補上落單的正文，按閱讀順序排列。日期、頁數、卷數、半話及不同版本必須另行判斷。
 讀者只指定作品、未指定分冊或卷數時，把整部作品視為一本，只編排逐話正文，不要只取第1卷或其中幾話。指定分冊時才優先選能直接證明分冊名的目錄，不能混入其他分冊。排除導覽、推薦、評論、廣告，以及番外、特別篇、單行本、外傳、投票、賀圖、宣傳、重複版本等非正文。同一目錄同時有分卷和單話時，選能逐話核對的正文清單，不要重複收錄。自行判斷標題、閱讀順序、章號及缺號。unavailable 佔位但不可讀。只有書名時從第一個正文章節開始。核對傳回的實際 chapter_headings 與目標一致，並依段落、長度或圖片順序挑選完整內容組。若不符請重新編排或換來源，勿選簡介、封面或試讀。
 chapter 是讀者要看的章，count 是要驗證的章數，入架一律編排完整目錄。先依原標題找出 target 的連結編號，選完整清單中的那一筆，勿選「開始閱讀」。目錄清晰時直接一次性 arrange_chapters 編排完整目錄並省略 probe（省去多餘輪次）；僅在超大目錄且極不確定時才用 probe=true。groups 空就立即換來源。
-ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、半話或重複版本請分段，保留正文章號，勿讓半話擠佔下一個整數章號。例如連結 8 至 12 依次是第 1、1.5、2、舊版 2、4 話，則用 [[8,8,1],[10,10,2],[12,12,4]]。超過 50 章必填 last_number，依末章原標題填寫。回傳 ranges 為各段首尾連結、標題和編號，逐段核對後再送出。核對目標章名與頁數。漫畫優先選 page_number 連續頁碼或頁數相符的 document 整話，勿選零散圖示、App 下載引導圖或僅 1–3 張的試讀/封面。優先選擇可完整免費閱讀的公開站點；若站點為官方付費牆、VIP 鎖章或試讀頁，請立即 reject_selection 並換其他來源。核對成功立即 send_to_reader，choices 填完整目錄的 choice。''',
+ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、半話或重複版本請分段，保留正文章號，勿讓半話擠佔下一個整數章號。例如連結 8 至 12 依次是第 1、1.5、2、舊版 2、4 話，則用 [[8,8,1],[10,10,2],[12,12,4]]。超過 50 章必填 last_number，依末章原標題填寫。回傳 ranges 為各段首尾連結、標題和編號，逐段核對後再送出。核對目標章名與頁數。漫畫優先選 page_number 連續頁碼或頁數相符的 document 整話，勿選零散圖示、App 下載引導圖或僅 1–3 張的試讀/封面。優先選擇可完整免費閱讀的中文公開站點，只看中文站點，跳過英文、日文、韓文等外文網站；若站點為官方付費牆、VIP 鎖章或試讀頁，請立即 reject_selection 並換其他來源。核對成功立即 send_to_reader，choices 填完整目錄的 choice。''',
       },
       {
         'role': 'user',
@@ -1118,7 +1168,43 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
         return result;
       },
     );
-    if (output is AgentDone<ChatCatalog>) return output.value;
+    if (output is AgentDone<ChatCatalog>) {
+      if (!siteAgent && !token.isCancelled && _autoBlock.isNotEmpty) {
+        final winnerHosts = {
+          for (final entry in output.value.entries)
+            if (entry.url != null) ?SiteBlacklist.normalize(entry.url!.host),
+        };
+        final toBlock = <Uri, String>{
+          for (final entry in _autoBlock.entries)
+            if (!winnerHosts.contains(SiteBlacklist.normalize(entry.key.host)))
+              entry.key: entry.value,
+        };
+        if (toBlock.isNotEmpty) {
+          try {
+            final count = await SiteBlacklist.addFromAi(toBlock, token);
+            if (count > 0 && !token.isCancelled) {
+              onActivity?.call(
+                AgentActivity(
+                  kind: AgentActivityKind.verifying,
+                  title: '已自动将 $count 个不可用站点加入网站过滤',
+                  done: true,
+                ),
+              );
+            }
+          } on Exception {
+            if (token.isCancelled) rethrow;
+          }
+        }
+      }
+      return output.value;
+    }
+    if (!siteAgent && !token.isCancelled && _autoBlock.isNotEmpty) {
+      try {
+        await SiteBlacklist.addFromAi(_autoBlock, token);
+      } on Exception {
+        if (token.isCancelled) rethrow;
+      }
+    }
     throw failure();
   }
 }

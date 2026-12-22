@@ -352,7 +352,7 @@ abstract final class SiteBlacklist {
   static Future<int> addFromAi(Map<Uri, String> inspected, CancelToken token) =>
       _change((next, removed) {
         if (token.isCancelled) throw token.cancelError!;
-        for (final entry in inspected.entries.take(4)) {
+        for (final entry in inspected.entries.take(12)) {
           final host = normalize(entry.key.host);
           if (host == null ||
               removed.contains(host) ||
