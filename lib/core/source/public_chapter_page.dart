@@ -85,6 +85,19 @@ class PublicChapterPage {
           _hiddenStyle.hasMatch(e.attributes['style'] ?? '')) {
         return e;
       }
+      // Some mobile layouts hide a dismissible login dialog with a CSS
+      // utility class. A bare `none` on a form or a login wall is ambiguous.
+      final mask = e.parent;
+      if (element.localName == 'input' &&
+          e.classes.contains('login-modal') &&
+          mask != null &&
+          mask.classes.contains('mask') &&
+          mask.classes.contains('none') &&
+          !mask.attributes.containsKey('style') &&
+          !mask.attributes.containsKey('aria-hidden') &&
+          e.querySelector('.login-close') != null) {
+        return mask;
+      }
     }
     return null;
   }

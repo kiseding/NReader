@@ -683,6 +683,48 @@ Disallow: /users/*/private''';
       ),
     );
 
+    test('隱藏登入彈窗不阻斷漫畫目錄與第一話圖片核對', () async {
+      const origin = 'https://tuku.example';
+      results.add(Uri.parse('$origin/manga/67615'));
+      html['$origin/manga/67615'] = '''
+        <title>拳愿阿修罗-在线漫画</title>
+        <div id="login" class="mask none"><div class="login-modal">
+          <div class="login-close"></div><input type="password">
+        </div></div>
+        <div class="chapter-wrap">
+          <a href="/chapter636456/"><p>第1话 修罗</p></a>
+          <a href="/chapter636457/"><p>第2话 拳愿</p></a>
+        </div>''';
+      html['$origin/chapter636456/'] = '''
+        <title>拳愿阿修罗第1话-修罗</title>
+        <main class="comic-list">
+          <img data-original="/page/1.jpg" src="/blank.gif">
+          <img data-original="/page/2.jpg" src="/blank.gif">
+          <img data-original="/page/3.jpg" src="/blank.gif">
+        </main>''';
+      final found = await mobile.lookup(
+        CatalogQuery(
+          const ChatReply(
+            '',
+            [(title: '拳愿阿修罗', author: '', kind: 'comic')],
+            catalog: true,
+            chapter: 1,
+            count: 1,
+          ),
+        ),
+        CancelToken(),
+      );
+      expect(found?.source, 'tuku.example');
+      expect(found?.entries.single.title, '第1话 修罗');
+      expect(found?.entries.single.url?.path, '/chapter636456/');
+      expect(found?.entries.single.pages.map((page) => page.path), [
+        '/page/1.jpg',
+        '/page/2.jpg',
+        '/page/3.jpg',
+      ]);
+      expect(calls, contains('$origin/chapter636456/'));
+    });
+
     test('指定章先核對排隊站點，保留備選並取消慢站，不必等其他站的模型', () async {
       final model = _Model([
         for (final host in ['bad', 'slow1', 'slow2', 'slow3', 'a', 'b'])
