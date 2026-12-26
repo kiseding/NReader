@@ -717,12 +717,20 @@ class AgentServices {
   }
 
   static final _cjk = RegExp(r'[\u3400-\u9fff]');
+  static final _bingNoiseToken = RegExp(
+    r'^(?:'
+    r'小[说說]|漫[画畫]|有[声聲][书書]?|免[费費]|在[线線]|[线線]上|[阅閱][读讀]|[观觀]看|'
+    r'全本|完本|全集|全文|[无無][弹彈]窗|[无無][删刪][减減]|精校版?|最新|'
+    r'章[节節]|目[录錄]|列表|'
+    r'第?\d+[话話章卷回集篇]?'
+    r')+$',
+  );
 
-  /// Bing RSS reduces some multi-part Chinese queries to the first character.
-  /// Keep one leading name phrase; when the known title prefixes a compact
-  /// query, collapse it to title plus kind.
+  /// Bing RSS reduces verbose multi-part Chinese queries to the first character.
+  /// Strip generic reading boilerplate while preserving a distinctive qualifier
+  /// (such as an author name or source keyword) so retries remain effective.
   static String bingQuery(String query, {String title = '', bool? comic}) {
-    const brackets = r'[\s《》「」『』“”"]+';
+    const brackets = r'[\s《》「」『』“”"（）()]+';
     final kind = comic == null
         ? ''
         : comic
@@ -730,17 +738,131 @@ class AgentServices {
         : '小说';
     final text = ChineseUtils.t2s(query.trim());
     if (!_cjk.hasMatch(text)) return text;
-    final name = ChineseUtils.t2s(title.trim())
-        .replaceAll(RegExp(brackets), '');
-    if (_cjk.hasMatch(name) && name.runes.length >= 2) {
-      final compact = text.replaceAll(RegExp(brackets), '');
-      if (compact.startsWith(name)) return '$name$kind';
-    }
-    final first = text
+    final name = ChineseUtils.t2s(
+      title.trim(),
+    ).replaceAll(RegExp(brackets), '');
+    final tokens = text
         .split(RegExp(r'\s+'))
-        .first
-        .replaceAll(RegExp(r'^[《「『“"（(]+|[》」』”"）)]+$'), '');
-    return first.runes.length >= 2 ? first : text;
+        .map((t) => t.replaceAll(RegExp(brackets), ''))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return text;
+    final extra = tokens
+        .skip(1)
+        .where((t) => !_bingNoiseToken.hasMatch(t))
+        .take(1)
+        .toList();
+    if (_cjk.hasMatch(name) && name.runes.length >= 2) {
+      final compact = tokens.join();
+      if (compact.startsWith(name)) {
+        final rest = compact.substring(name.length);
+        if (rest.isEmpty || _bingNoiseToken.hasMatch(rest)) {
+          return '$name$kind';
+        }
+        return extra.isNotEmpty ? '$name ${extra.first}' : compact;
+      }
+    }
+    final first = tokens.first;
+    if (first.runes.length >= 2) {
+      return extra.isEmpty ? first : '$first ${extra.first}';
+    }
+    return text;
+  }
+
+  static List<String> _cjkCoreTerms(String query) {
+    final cleaned = ChineseUtils.t2s(
+      query.trim(),
+    ).replaceAll(RegExp(r'[《》「」『』“”"（）()]+'), ' ');
+    final terms = <String>[];
+    for (final raw in cleaned.split(RegExp(r'\s+'))) {
+      if (!_cjk.hasMatch(raw) || raw.runes.length < 2) continue;
+      if (_bingNoiseToken.hasMatch(raw)) continue;
+      final stripped = raw.replaceFirst(
+        RegExp(
+          r'(?:小[说說]|漫[画畫]|有[声聲][书書]?|在[线線][阅閱][读讀]|免[费費][阅閱][读讀]|全文[阅閱][读讀]|章[节節]目[录錄]|在[线線]|免[费費]|全文|目[录錄])$',
+        ),
+        '',
+      );
+      if (stripped.runes.length >= 2 && _cjk.hasMatch(stripped)) {
+        terms.add(stripped);
+      } else {
+        terms.add(raw);
+      }
+    }
+    return terms;
+  }
+
+  /// Detects when cn.bing.com RSS degrades a Chinese query into unrelated
+  /// single-character dictionary/encyclopedia/spam results.
+  static bool isBingPoisoned(String query, List<Object?> results) {
+    if (results.length < 5) return false;
+    final terms = _cjkCoreTerms(query);
+    if (terms.isEmpty) return false;
+    for (final row in results) {
+      if (row is! Map) continue;
+      final title = ChineseUtils.t2s((row['title'] ?? '').toString());
+      if (title.isEmpty) continue;
+      if (terms.any(title.contains)) return false;
+    }
+    return true;
+  }
+
+  Future<List<Map<String, String>>> _search360Fallback(
+    String query,
+    CancelToken token, {
+    int page = 1,
+  }) async {
+    try {
+      final response = await _client.getUri<ResponseBody>(
+        Uri.https('www.so.com', '/s', {
+          'q': query,
+          if (page > 1) 'pn': '$page',
+        }),
+        cancelToken: token,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(seconds: 8),
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+          },
+          validateStatus: (s) => s == 200,
+        ),
+      );
+      final bytes = <int>[];
+      await for (final block in response.data!.stream) {
+        if (token.isCancelled) return const [];
+        if (bytes.length + block.length > 1500000) break;
+        bytes.addAll(block);
+      }
+      final html = utf8.decode(bytes, allowMalformed: true);
+      if (html.contains('访问异常') || html.contains('验证码')) {
+        return const [];
+      }
+      final out = <Map<String, String>>[];
+      final itemRe = RegExp(
+        r'<li[^>]+class="[^"]*res-list[^"]*"[^>]*>[\s\S]*?</li>',
+        caseSensitive: false,
+      );
+      final urlRe = RegExp(r'data-mdurl="(https?://[^"]+)"');
+      final titleRe = RegExp(r'<h3[^>]*>([\s\S]*?)</h3>', caseSensitive: false);
+      for (final m in itemRe.allMatches(html)) {
+        final block = m[0]!;
+        final urlMatch = urlRe.firstMatch(block);
+        if (urlMatch == null) continue;
+        final rawTitle = titleRe.firstMatch(block)?[1] ?? '';
+        final title = rawTitle
+            .replaceAll(RegExp(r'<[^>]+>'), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        out.add({'url': urlMatch[1]!, 'title': title});
+        if (out.length >= 12) break;
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
   }
 
   final _unsupportedSearch = <NativeSearch>{};
@@ -794,10 +916,36 @@ class AgentServices {
     final results = data['results'];
     if (results is! List) throw const AgentFailure('搜索服务未返回结果列表。');
     final urls = <Uri>{};
-    for (final row in results) {
-      if (row is Map) {
+    final poisoned =
+        config.engine == SearchEngine.bing && isBingPoisoned(query, results);
+    if (!poisoned) {
+      for (final row in results) {
+        if (row is Map) {
+          _addSearchUrl(urls, row['url'], row['title']);
+          if (urls.length >= 16) break;
+        }
+      }
+    }
+    if (config.engine == SearchEngine.bing &&
+        results.length >= 5 &&
+        (poisoned || urls.length < 4) &&
+        !token.isCancelled) {
+      final cleanQuery = query.trim();
+      final fallbackRows = await _search360Fallback(cleanQuery, token, page: 1);
+      for (final row in fallbackRows) {
         _addSearchUrl(urls, row['url'], row['title']);
         if (urls.length >= 16) break;
+      }
+      if (fallbackRows.isNotEmpty && urls.length < 3 && !token.isCancelled) {
+        final hasIntent = RegExp(r'在线|免费|全文|目录|章节|阅读').hasMatch(cleanQuery);
+        final page2Query = hasIntent || !_cjk.hasMatch(cleanQuery)
+            ? cleanQuery
+            : '$cleanQuery 在线阅读';
+        final moreRows = await _search360Fallback(page2Query, token, page: 2);
+        for (final row in moreRows) {
+          _addSearchUrl(urls, row['url'], row['title']);
+          if (urls.length >= 16) break;
+        }
       }
     }
     return urls.toList();

@@ -105,8 +105,9 @@ class PublicChapterPage {
   static final _part = RegExp(
     r'(?:[（(【\[]\s*|分段\s*|\s+)(\d{1,2})\s*[/／]\s*(\d{1,2})(?!\d)',
   );
-  late final bool split = RegExp(r'\d+\s*[/／]\s*\d+|[（(【\[][上中下][)）】\]]|分段')
-      .hasMatch(heading);
+  late final bool split =
+      RegExp(r'\d+\s*[/／]\s*\d+|分段').hasMatch(heading) ||
+      (forum && RegExp(r'[（(【\[][上中下][)）】\]]').hasMatch(heading));
   ({int index, int total, String owner})? get part {
     if (!split || !forum) return null;
     final match = _part.allMatches(heading).singleOrNull;
@@ -169,13 +170,20 @@ class PublicChapterPage {
           lower.contains('logo') ||
           lower.contains('favicon') ||
           lower.contains('icon.') ||
+          lower.contains('icon-') ||
+          lower.contains('icon_') ||
           lower.contains('placeholder') ||
           lower.contains('loading') ||
           lower.endsWith('.svg')) {
         return null;
       }
       try {
-        return link(trimmed);
+        var resolved = uri.resolve(trimmed).removeFragment();
+        // 許多 HTTPS 小說站模板仍在 og:image / <img src> 寫 http://，升級為 https://。
+        if (resolved.scheme == 'http' && !resolved.hasPort) {
+          resolved = resolved.replace(scheme: 'https');
+        }
+        return PublicPages.valid(resolved) ? resolved : null;
       } on FormatException {
         return null;
       }
@@ -300,8 +308,17 @@ class PublicChapterPage {
       'meta[name="description"]',
       'meta[property="og:novel:description"]',
     ]) {
-      final text = doc.querySelector(selector)?.attributes['content']?.trim();
-      if (text != null && text.length >= 8) {
+      final raw = doc.querySelector(selector)?.attributes['content'];
+      if (raw == null) continue;
+      final text = raw
+          .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+          .replaceAll(RegExp(r'<[^>]+>'), '')
+          .replaceAll('\u00A0', ' ')
+          .replaceAll(RegExp(r'[ \t]+'), ' ')
+          .replaceAll(RegExp(r' *\n *'), '\n')
+          .replaceAll(RegExp(r'\n{2,}'), '\n')
+          .trim();
+      if (text.length >= 8) {
         return text.length > 600 ? text.substring(0, 600) : text;
       }
     }
@@ -440,6 +457,37 @@ class PublicChapterPage {
     return false;
   }
 
+  /// Looks for a same-site "all chapters / full catalog" entry link on a
+  /// mobile or paginated book page (e.g. `m.example.com` -> `www.example.com`).
+  Uri? fullDirectoryLink() {
+    String? siteKey(String host) {
+      final h = host.toLowerCase();
+      final stripped = h.replaceFirst(RegExp(r'^(?:www|m|wap)\.'), '');
+      return stripped.contains('.') ? stripped : h;
+    }
+
+    final baseKey = siteKey(uri.host);
+    for (final a in doc.querySelectorAll('a[href]')) {
+      final label = a.text.trim();
+      if (!RegExp(
+        r'^(?:查看)?(?:全部章[节節](?:列表)?|完整目[录錄]|章[节節]目[录錄]|全部目[录錄]|所有章[节節])$',
+      ).hasMatch(label)) {
+        continue;
+      }
+      final href = a.attributes['href']?.trim() ?? '';
+      if (href.isEmpty || href.startsWith('#')) continue;
+      final path = Uri.tryParse(href);
+      if (path == null) continue;
+      final target = uri.resolveUri(path).removeFragment();
+      if (!PublicPages.valid(target) || target == uri) continue;
+      if (target.scheme != uri.scheme || target.port != uri.port) continue;
+      if (target.origin == uri.origin || siteKey(target.host) == baseKey) {
+        return target;
+      }
+    }
+    return null;
+  }
+
   /// Link labels and targets stay paired, including when a page lists chapters
   /// newest first. An ambiguous chapter number never picks an arbitrary URL.
   List<BookChapter> directory({required bool comic}) {
@@ -468,9 +516,13 @@ class PublicChapterPage {
     final volumeNames = <int, String>{};
     var volume = 0;
     var volumeLocked = false;
+    var inLatestPreview = false;
+    var flatOffset = 0;
+    var maxFlat = 0;
+    var flatPartCount = 0;
     final seen = <Uri, int>{};
     final ambiguous = <int>{};
-    for (final a in doc.querySelectorAll('h2,h3,h4,a[href]')) {
+    for (final a in doc.querySelectorAll('h2,h3,h4,dt,a[href]')) {
       if (a.localName != 'a') {
         final label = a.text.trim();
         final v = _volume.firstMatch(label);
@@ -478,8 +530,26 @@ class PublicChapterPage {
           volume = _volumeNumber(v);
           volumeNames[volume] = label;
           volumeLocked = _locked(a);
+          inLatestPreview = false;
         } else if (volume > 0 && RegExp(r'^(番外|外傳|外传|相關|相关)').hasMatch(label)) {
           volume = -1;
+        } else if (label.length <= 80 &&
+            RegExp(r'最新').hasMatch(label) &&
+            !RegExp(r'全部章[节節]|完整目[录錄]').hasMatch(label)) {
+          inLatestPreview = true;
+        } else if (label.length <= 80 &&
+            RegExp(
+              r'全部章[节節]|正文|章[节節]目[录錄]|目[录錄]列表|章[节節]列表',
+            ).hasMatch(label)) {
+          if (inLatestPreview && volumes.isEmpty && rows.length <= 30) {
+            rows.clear();
+            seen.clear();
+            ambiguous.clear();
+            flatOffset = 0;
+            maxFlat = 0;
+            flatPartCount = 0;
+          }
+          inLatestPreview = false;
         }
         continue;
       }
@@ -520,19 +590,51 @@ class PublicChapterPage {
       if (!PublicPages.valid(url) || url.origin != uri.origin || url == uri) {
         continue;
       }
-      if (seen.containsKey(url) && seen[url] != n) {
+      var effectiveN = n;
+      var effectiveTitle = label;
+      var localRestarts = false;
+      if (volume == 0 && !inLatestPreview) {
+        // Multi-part serials (e.g. a second arc restarting at 第1章 after
+        // 1,000+ chapters without an explicit <h2>第2卷</h2> heading) should
+        // continue sequentially rather than marking chapters 1..N ambiguous.
+        if (n == 1 &&
+            flatPartCount >= 20 &&
+            maxFlat >= 20 &&
+            rows[1 + flatOffset] != null &&
+            rows[1 + flatOffset]!.url != '$url') {
+          flatOffset = maxFlat;
+          flatPartCount = 0;
+        }
+        if (flatOffset > 0) {
+          effectiveN = n + flatOffset;
+          effectiveTitle = '第$effectiveN${comic ? '話' : '章'} · $label';
+          localRestarts = true;
+        }
+      }
+      if (seen.containsKey(url) && seen[url] != effectiveN) {
         throw const FormatException();
       }
-      seen[url] = n;
+      seen[url] = effectiveN;
       if (seen.length > 10000) throw const FormatException();
       final bucket = volume > 0 ? volumes.putIfAbsent(volume, () => {}) : rows;
-      if (bucket[n] != null && bucket[n]!.url != '$url') ambiguous.add(n);
-      bucket[n] = BookChapter(
-        title: label,
+      if (bucket[effectiveN] != null && bucket[effectiveN]!.url != '$url') {
+        ambiguous.add(effectiveN);
+      }
+      final chapterRow = BookChapter(
+        title: effectiveTitle,
         url: '$url',
         baseUrl: '$uri',
-        isVip: volumeLocked || _locked(a) || bucket[n]?.isVip == true,
+        isVip:
+            volumeLocked || _locked(a) || bucket[effectiveN]?.isVip == true,
       );
+      if (localRestarts) {
+        chapterRow.putVariable(_localKey, '$n');
+      }
+      bucket[effectiveN] = chapterRow;
+      if (volume == 0 && !inLatestPreview) {
+        if (effectiveN > maxFlat) maxFlat = effectiveN;
+        flatPartCount++;
+      }
     }
     // Numbered volumes sometimes restart at 1. Keep the local number for
     // verification, and only compute offsets for an unbroken run of volumes.

@@ -27,6 +27,16 @@ void main() {
     );
     expect(AgentServices.bingQuery('一拳超人 漫画 章节列表', comic: true), '一拳超人');
     expect(
+      AgentServices.bingQuery('剑来 烽火戏诸侯', title: '剑来', comic: false),
+      '剑来 烽火戏诸侯',
+    );
+    expect(
+      AgentServices.bingQuery('剑来 笔趣阁', title: '剑来', comic: false),
+      '剑来 笔趣阁',
+    );
+    expect(AgentServices.bingQuery('剑来 笔趣阁'), '剑来 笔趣阁');
+    expect(AgentServices.bingQuery('剑来笔趣阁'), '剑来笔趣阁');
+    expect(
       AgentServices.bingQuery(
         'One Punch Man manga',
         title: 'One Punch Man',
@@ -103,6 +113,92 @@ void main() {
       ).directory(comic: false),
       hasLength(2),
     );
+  });
+  test('跳过最新章节预览并衔接无卷标题的第二部重编号目录', () {
+    final buf = StringBuffer()
+      ..writeln('<h2>《剑来》最新九章</h2>')
+      ..writeln('<a href="/c/2002">第2章 鱼龙变</a>')
+      ..writeln('<a href="/c/2001">第1章 少年游</a>')
+      ..writeln('<h2>《剑来》全部章节</h2>');
+    for (var i = 1; i <= 25; i++) {
+      buf.writeln('<a href="/c/$i">第$i章 正文$i</a>');
+    }
+    buf
+      ..writeln('<a href="/c/2001">第1章 少年游</a>')
+      ..writeln('<a href="/c/2002">第2章 鱼龙变</a>');
+    final page = PublicChapterPage(novel, buf.toString());
+    final rows = page.directory(comic: false);
+    expect(rows, hasLength(27));
+    expect(rows.first.title, '第1章 正文1');
+    expect(rows.first.url, '${novel.origin}/c/1');
+    expect(rows.last.title, '第27章 · 第2章 鱼龙变');
+    expect(
+      PublicChapterPage(
+        Uri.parse(rows.last.url),
+        '<title>剑来_第2章 鱼龙变</title><h1>第2章 鱼龙变</h1>',
+      ).confirms('剑来', '', rows.last),
+      isTrue,
+    );
+  });
+  test('移动端分页目录可提取同站桌面端全部章节入口', () {
+    final mobile = Uri.https('m.xbiquge345.com', '/shu/10002/');
+    final page = PublicChapterPage(
+      mobile,
+      '<a href="https://www.xbiquge345.com/book/10002/">全部章节列表</a>'
+      '<a href="/shu/10002_2/">下一页</a>',
+    );
+    expect(page.incomplete, isTrue);
+    expect(
+      page.fullDirectoryLink(),
+      Uri.https('www.xbiquge345.com', '/book/10002/'),
+    );
+  });
+  test('HTTPS 页面中的 http:// 封面自动升级为 https://，并清理简介里的 HTML 标签', () {
+    final page = PublicChapterPage(
+      Uri.https('www.biquge500.com', '/Book/22/22673/'),
+      '''
+      <meta property="og:description" content="&nbsp;&nbsp;诡异的天道。<br/>陷入迷惘的李火旺。<br/>"/>
+      <meta property="og:image" content="http://www.biquge500.com/files/article/image/22/22673/22673s.jpg"/>
+      <h1>道诡异仙</h1>
+      <img alt="道诡异仙" src="http://www.biquge500.com/files/article/image/22/22673/22673s.jpg"/>
+      ''',
+    );
+    expect(
+      page.coverUrlFor('道诡异仙'),
+      Uri.https('www.biquge500.com', '/files/article/image/22/22673/22673s.jpg'),
+    );
+    expect(page.intro, '诡异的天道。\n陷入迷惘的李火旺。');
+  });
+  test('普通小说站标题带（上）（下）不是残缺分页章，论坛帖仍视为分段', () {
+    final chapter = PublicChapterPage(
+      Uri.https('www.xbiquge345.com', '/chapter/5331/160767.html'),
+      '<h1>第一章：醒来（上）</h1><div id="txt">${'正文内容。' * 40}</div>',
+    );
+    expect(chapter.split, isFalse);
+    expect(chapter.text().length, greaterThanOrEqualTo(100));
+
+    final forumPost = PublicChapterPage(
+      Uri.https('forum.example', '/threads/100'),
+      '<h1>星河 第1话（上）</h1><div data-floor="1" data-user-id="1"><div class="post-body">${'正文内容。' * 40}</div></div>',
+    );
+    expect(forumPost.split, isTrue);
+  });
+  test('识别 Bing RSS 单字退化污染结果，避免把无关词典/百科送进子代理', () {
+    final poisoned = [
+      {'title': '地球（太阳系八大行星之一）_百度百科', 'url': 'https://baike.baidu.com/1'},
+      {'title': 'Facts About Earth - Science@NASA', 'url': 'https://science.nasa.gov/'},
+      {'title': 'Google 地球', 'url': 'https://earth.google.com/'},
+      {'title': '星图地球', 'url': 'https://online.geovisearth.com/'},
+      {'title': '地球介绍', 'url': 'https://example.com/earth'},
+    ];
+    expect(AgentServices.isBingPoisoned('地球往事小说', poisoned), isTrue);
+
+    final valid = [
+      {'title': '三体 1：地球往事 - 百度百科', 'url': 'https://baike.baidu.com/2'},
+      ...poisoned.skip(1),
+    ];
+    expect(AgentServices.isBingPoisoned('地球往事小说', valid), isFalse);
+    expect(AgentServices.isBingPoisoned('星河', [{'title': 'Bing'}]), isFalse);
   });
   test('只用公開卷，排除重號，拒絕跨作品連結', () {
     const html = '''<div class="volume-wrap"><div class="volume">

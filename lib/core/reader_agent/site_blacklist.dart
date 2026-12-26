@@ -51,9 +51,12 @@ abstract final class SiteBlacklist {
     'comic.naver.com': 'Naver Webtoon',
     'webtoon.kakao.com': 'Kakao Webtoon',
     'qidian.com': '起点中文网',
+    'qdmm.com': '起点女生网',
     'jjwxc.net': '晋江文学城',
     'fanqienovel.com': '番茄小说',
     'fqnovel.com': '番茄小说',
+    'qimao.com': '七猫免费小说',
+    'tadu.com': '塔读文学',
     'zongheng.com': '纵横中文网',
     'faloo.com': '飞卢小说',
     '17k.com': '17K 小说',
@@ -66,6 +69,9 @@ abstract final class SiteBlacklist {
     'weread.qq.com': '微信读书',
     'book.qq.com': 'QQ 阅读',
     'novel.qq.com': 'QQ 阅读',
+    'reader.qq.com': 'QQ 阅读',
+    'read.qq.com': 'QQ 阅读',
+    'xiaoshuo.qq.com': 'QQ 阅读',
     'yunqi.qq.com': '云起书院',
     'chuangshi.qq.com': '创世中文网',
     'yuedu.163.com': '网易云阅读',
@@ -75,9 +81,13 @@ abstract final class SiteBlacklist {
     'heiyan.com': '黑岩阅读',
     'motie.com': '磨铁文学',
     'baike.baidu.com': '百度百科',
+    'dushu.baidu.com': '百度小说',
     'zhidao.baidu.com': '百度知道',
     'baijiahao.baidu.com': '百家号',
     'wenku.baidu.com': '百度文库',
+    'docin.com': '豆丁网',
+    'kongfz.com': '孔夫子旧书网',
+    '360kan.com': '360 影视',
     'jingyan.baidu.com': '百度经验',
     'mbd.baidu.com': '百度资讯',
     'haokan.baidu.com': '好看视频',
@@ -99,7 +109,11 @@ abstract final class SiteBlacklist {
     'kuaishou.com': '快手',
     'toutiao.com': '今日头条',
     'sohu.com': '搜狐',
+    '163.com': '网易',
     'sina.com.cn': '新浪',
+    'sina.cn': '新浪',
+    'cctv.com': '央视网',
+    'news.qq.com': '腾讯新闻',
     'csdn.net': 'CSDN',
     'jianshu.com': '简书',
     'reddit.com': 'Reddit',
@@ -203,6 +217,25 @@ abstract final class SiteBlacklist {
       return null;
     }
     return host;
+  }
+
+  /// Canonical site key that folds mobile/desktop mirrors (`m.`, `wap.`,
+  /// `www.`) of the same site together for site-worker grouping and same-site
+  /// catalog navigation (e.g. `m.example.com` -> `www.example.com`).
+  static String? siteKey(String input) {
+    final host = normalize(input);
+    if (host == null) return null;
+    final stripped = host.replaceFirst(RegExp(r'^(?:m|wap)\.'), '');
+    if (stripped != host && normalize(stripped) != null) {
+      return stripped;
+    }
+    return host;
+  }
+
+  static bool sameSite(Uri a, Uri b) {
+    if (a.scheme != b.scheme || a.port != b.port) return false;
+    final ka = siteKey(a.host);
+    return ka != null && ka == siteKey(b.host);
   }
 
   static bool contains(Uri uri) {

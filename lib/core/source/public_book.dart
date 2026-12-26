@@ -528,7 +528,25 @@ class PublicBook {
           }
           continue;
         }
-        final rows = chosen ?? doc.directory(comic: comic);
+        var effectiveUrl = url;
+        var rows = chosen ?? doc.directory(comic: comic);
+        if (chosen == null && rows.isEmpty && doc.incomplete) {
+          final fullLink = doc.fullDirectoryLink();
+          if (fullLink != null && !urls.contains(fullLink)) {
+            final fullDoc = await readIndex(fullLink);
+            if (fullDoc != null && fullDoc.matches(book.name, book.author)) {
+              final fullRows = fullDoc.directory(comic: comic);
+              if (fullRows.isNotEmpty) {
+                effectiveUrl = fullLink;
+                rows = fullRows;
+                final fullCover = fullDoc.coverUrlFor(book.name);
+                if (fullCover != null) coversByUrl[fullLink] = fullCover;
+                final fullIntro = fullDoc.intro;
+                if (fullIntro != null) introsByUrl[fullLink] = fullIntro;
+              }
+            }
+          }
+        }
         if (rows.isEmpty) continue;
         if (chosen != null &&
             rows.any(
@@ -538,16 +556,16 @@ class PublicBook {
             )) {
           throw const FormatException('目錄順序已變更');
         }
-        if (rows.length == 1 && rows.single.url == url.toString()) {
-          cache[url.toString()] = doc;
+        if (rows.length == 1 && rows.single.url == effectiveUrl.toString()) {
+          cache[effectiveUrl.toString()] = doc;
         }
         // A self-contained post has one chapter whose URL is the page itself;
         // it cannot tell us whether a later chapter exists. A page linking to
         // a separate chapter URL is a directory, even when it has one row.
-        if (rows.any((row) => row.url != url.toString())) {
+        if (rows.any((row) => row.url != effectiveUrl.toString())) {
           hasCurrentDirectory = true;
         }
-        indexesFound.add(url);
+        indexesFound.add(effectiveUrl);
         for (final row in rows) {
           final n = number(row)!;
           if (existing.containsKey(row.url) && existing[row.url] != n) continue;

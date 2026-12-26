@@ -59,6 +59,16 @@ void main() {
       'example.com',
     );
     expect(SiteBlacklist.normalize('example.com'), 'example.com');
+    expect(SiteBlacklist.siteKey('m.xbiquge345.com'), 'xbiquge345.com');
+    expect(SiteBlacklist.siteKey('wap.biqige.info'), 'biqige.info');
+    expect(
+      SiteBlacklist.sameSite(
+        Uri.https('m.xbiquge345.com', '/shu/10002/'),
+        Uri.https('www.xbiquge345.com', '/book/10002/'),
+      ),
+      isTrue,
+    );
+    expect(SiteBlacklist.siteKey('m.co.uk'), 'm.co.uk');
     expect(SiteBlacklist.normalize('http://127.0.0.1'), isNull);
     expect(SiteBlacklist.normalize('example.com/path with spaces'), isNull);
 

@@ -309,7 +309,11 @@ class ReadingTools {
               ).hasMatch(label)) {
             try {
               final link = target.link(a.attributes['href']!);
-              if (link.origin == url.origin && link != url) dest = link;
+              if ((link.origin == url.origin ||
+                      SiteBlacklist.sameSite(link, url)) &&
+                  link != url) {
+                dest = link;
+              }
             } on FormatException {
               // This slot is still visible so unavailable links do not shift the sequence.
             }
@@ -382,7 +386,7 @@ class ReadingTools {
     final lines = <Object>[];
     var section = '';
     var end = start;
-    for (; end < links.length && end < start + 640; end++) {
+    for (; end < links.length && end < start + 1000; end++) {
       final link = links[end];
       if (section != link.section) {
         section = link.section;
@@ -726,9 +730,9 @@ class ReadingTools {
     String? excluded,
   ) {
     final groups = <String, List<Uri>>{};
-    final skip = excluded == null ? null : SiteBlacklist.normalize(excluded);
+    final skip = excluded == null ? null : SiteBlacklist.siteKey(excluded);
     for (final url in SiteBlacklist.filter(urls).toSet()) {
-      final host = SiteBlacklist.normalize(url.host);
+      final host = SiteBlacklist.siteKey(url.host);
       if (host == null || host == skip) continue;
       if (groups.length == 32 && !groups.containsKey(host)) continue;
       (groups[host] ??= []).add(url);
@@ -815,7 +819,7 @@ class ReadingTools {
       try {
         return await verifySites!(batch);
       } on CatalogFailure {
-        if (token.isCancelled || searches.length >= 3) rethrow;
+        if (token.isCancelled || searches.length >= 4) rethrow;
         // Only the parent may request another search. Never send the same
         // failed pages through the worker pool a second time.
         return null;
@@ -845,7 +849,7 @@ ${siteAgent ? '你是單站核對子代理，只處理分配給你的頁面。�
 工具回傳 restricted 且確認站點限制公開閱讀時，呼叫 block_sites，ids 填受限頁面編號，再換其他來源。單章收費、混合免費目錄、逾時、驗證或 unavailable 不要封站。
 numeric_runs 只列標題第一串數字連續的區段（至少兩筆，格式同 ranges）。先核對數字含義與各段交界，確定是正文章號才採用，補上落單的正文，按閱讀順序排列。日期、頁數、卷數、半話及不同版本必須另行判斷。
 讀者只指定作品、未指定分冊或卷數時，把整部作品視為一本，只編排逐話正文，不要只取第1卷或其中幾話。指定分冊時才優先選能直接證明分冊名的目錄，不能混入其他分冊。排除導覽、推薦、評論、廣告，以及番外、特別篇、單行本、外傳、投票、賀圖、宣傳、重複版本等非正文。同一目錄同時有分卷和單話時，選能逐話核對的正文清單，不要重複收錄。自行判斷標題、閱讀順序、章號及缺號。unavailable 佔位但不可讀。只有書名時從第一個正文章節開始。核對傳回的實際 chapter_headings 與目標一致，並依段落、長度或圖片順序挑選完整內容組。若不符請重新編排或換來源，勿選簡介、封面或試讀。
-chapter 是讀者要看的章，count 是要驗證的章數，入架一律編排完整目錄。先依原標題找出 target 的連結編號，選完整清單中的那一筆，勿選「開始閱讀」。目錄清晰時直接一次性 arrange_chapters 編排完整目錄並省略 probe（省去多餘輪次）；僅在超大目錄且極不確定時才用 probe=true。groups 空就立即換來源。
+chapter 是讀者要看的章，count 是要驗證的章數，入架一律編排完整目錄。先依原標題找出 target 的連結編號，選完整清單中的那一筆，勿選「開始閱讀」。若頁面是移動端分頁目錄且有「全部章節 / 完整目錄 / 章節列表」等入口，優先用 browse_links 追蹤該完整目錄頁；若無完整目錄入口，切勿對分頁目錄連續翻「下一頁 / 上一頁」超過 2 次，應直接用包含目標章的當前分頁呼叫 arrange_chapters 核對正文，確認正文可讀後立即 send_to_reader，避免為了翻完數十頁而超時。超大目錄（超過 200 章）切勿為了少數請假條、標題筆誤或後半部重回第 1 章而反覆用 browse_links 打開單章檢查，直接依 numeric_runs 用 1–4 段 ranges 接續編排並盡快呼叫 arrange_chapters 核對目標章正文，成功立即 send_to_reader。目錄清晰時直接一次性 arrange_chapters 編排完整目錄並省略 probe（省去多餘輪次）；僅在超大目錄且極不確定時才用 probe=true。groups 空就立即換來源。
 ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、半話或重複版本請分段，保留正文章號，勿讓半話擠佔下一個整數章號。例如連結 8 至 12 依次是第 1、1.5、2、舊版 2、4 話，則用 [[8,8,1],[10,10,2],[12,12,4]]。超過 50 章必填 last_number，依末章原標題填寫。回傳 ranges 為各段首尾連結、標題和編號，逐段核對後再送出。核對目標章名與頁數。漫畫優先選 page_number 連續頁碼或頁數相符的 document 整話，勿選零散圖示、App 下載引導圖或僅 1–3 張的試讀/封面。優先選擇可完整免費閱讀的中文公開站點，只看中文站點，跳過英文、日文、韓文等外文網站；若站點為官方付費牆、VIP 鎖章或試讀頁，請立即 reject_selection 並換其他來源。核對成功立即 send_to_reader，choices 填完整目錄的 choice。''',
       },
       {
@@ -912,14 +916,8 @@ ranges 每段起始章號必須大於前段末章號。遇到缺號、合刊、�
             if (keyword is! String || !validSearchTitle(keyword)) {
               result = 'invalid query';
             } else {
-              final queryText = services.config.engine == SearchEngine.bing
-                  ? AgentServices.bingQuery(
-                      keyword,
-                      title: query.book.title,
-                      comic: comic,
-                    )
-                  : keyword;
-              if (searches.length >= 3) {
+              final queryText = keyword.trim();
+              if (searches.length >= 4) {
                 result = 'search limit reached; inspect existing results or use another source';
               } else if (!searches.add(queryText)) {
                 result = 'search already used; inspect its results or try another alias';
