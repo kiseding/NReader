@@ -168,6 +168,8 @@ void main() {
     expect(fromA, contains(originA));
     expect(fromA, contains(url));
     expect(fromB, contains(originB));
+    expect(fromA, isNot(contains('\u0000')));
+    expect(fromB, isNot(contains('\u0000')));
   });
 
   test('兩個書源共用同一個封面網址時各照自己的書源抓、各存一份', () async {

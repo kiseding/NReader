@@ -2403,6 +2403,7 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
             .firstOrNull ??
         liveCatalog;
     return Column(
+      key: ValueKey(turn.id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _line(turn.question, true),
@@ -2540,6 +2541,9 @@ class _DiscoveryChatState extends State<DiscoveryChat> {
       }
       return DecoratedBox(
         decoration: BoxDecoration(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.09)
+              : Colors.black.withValues(alpha: 0.055),
           borderRadius: AppRadius.cardMd,
           border: Border.all(
             color: chrome.separator.withValues(alpha: isDark ? 0.7 : 0.65),

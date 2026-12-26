@@ -48,7 +48,7 @@ abstract final class SourceCoverLoader {
   /// （鍵就是網址）分開，照一般圖片抓下、沒解密或沒帶標頭的那份不會被當成
   /// 照書源抓的。
   static String sourceKey(String origin, String url) =>
-      'source\u0000$origin\u0000$url';
+      'source\n$origin\n$url';
 
   /// [url] 這張封面的位元組；[origin] 是書的書源網址，[book] 交給書源的解密
   /// 程式（`coverDecodeJs` 的 `book`；Legado 畫面上的封面不傳，存封面時才

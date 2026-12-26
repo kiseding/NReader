@@ -192,6 +192,10 @@ class AppGlass {
   /// 頁首遮罩下緣的淡出，接在工具列（與附加列）下面。
   static const double headerFadeHeight = headerGap;
 
+  /// 頁首毛玻璃底板在工具列（或附加列）下方保留的內距；剩餘的
+  /// `headerFadeHeight - headerBackdropBottomInset` 作為標題欄與首項內容之間的留白。
+  static const double headerBackdropBottomInset = AppSpacing.sm;
+
   /// 只有一列圓鈕的頁首下緣（淡出的下緣），從螢幕頂端算；第一個內容接在
   /// 這裡。[statusBarHeight] 是 `MediaQuery.paddingOf(context).top`。
   static double headerBottomOf(double statusBarHeight) =>

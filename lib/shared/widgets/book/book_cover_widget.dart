@@ -111,6 +111,12 @@ class _BookCoverWidgetState extends State<BookCoverWidget>
   void didUpdateWidget(BookCoverWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final next = _target;
+    if (oldWidget.bookUrl != widget.bookUrl ||
+        oldWidget.bookName != widget.bookName) {
+      _swapController?.stop();
+      _settle();
+      return;
+    }
     if (_sourceOf(oldWidget.coverUrl) == next) return;
     _swapController?.stop();
     if (MediaQuery.disableAnimationsOf(context)) {

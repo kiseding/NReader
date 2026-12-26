@@ -1105,8 +1105,11 @@ class GlassNavHeader extends StatelessWidget implements PreferredSizeWidget {
         ? ReadableWidth.headerInsetOf(size)
         : AppGrouped.margin;
     // 頁首背景照分頁列一樣用半透明漸層淡出（EdgeFade.chrome），內容捲上去時自然透出。
-    final totalHeight =
-        topPadding + _toolbarHeight + _bottomExtent + AppGlass.headerFadeHeight;
+    final contentBottom = topPadding + _toolbarHeight + _bottomExtent;
+    final totalHeight = contentBottom + AppGlass.headerFadeHeight;
+    final backdropHeight = _hasToolbar || bottom != null
+        ? contentBottom + AppGlass.headerBackdropBottomInset
+        : math.max(MediaQuery.paddingOf(context).top, topPadding);
     final toolbarTop = topPadding + AppGlass.headerGap;
     // 附加列比 44 矮時，上下各補到 44 的點擊範圍；夾在圓鈕列與它之間的
     // [AppGlass.headerGap] 兩邊補的加起來不能超過這一段。
@@ -1185,7 +1188,13 @@ class GlassNavHeader extends StatelessWidget implements PreferredSizeWidget {
         child: Stack(
           children: [
             if (shown > 0)
-              Positioned.fill(child: IgnorePointer(child: headerBackdrop)),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: backdropHeight,
+                child: IgnorePointer(child: headerBackdrop),
+              ),
             if (_hasToolbar)
               Positioned(
                 top: toolbarTop,
